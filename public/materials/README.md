@@ -98,3 +98,7 @@ Node.js 安裝路徑比較特殊、App 找不到——這時候請改用下面�
 | `oral-cavity-ag2` | 口腔、唾液腺與牙齒 | 21 個學習節點；36 題 |
 | `swallowing-esophagus-ag2` | 咽、吞嚥與食道 | 20 個學習節點；34 題 |
 | `stomach-ag2` | 胃：構造、胃液分泌與排空 | 32 個學習節點；37 題 |
+| `intestines-ag1` | 小腸與大腸：構造與運動 | 33 個學習節點；35 題 |
+| `liver-biliary-ag1` | 肝臟與膽汁路徑 | 37 個學習節點；44 題 |
+| `pancreas-gi-hormones-ag1` | 胰臟與胃腸激素 | 19 個學習節點；33 題 |
+| `nutrient-absorption-ag1` | 營養素的消化與吸收 | 18 個學習節點；29 題 |

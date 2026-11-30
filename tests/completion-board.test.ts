@@ -221,7 +221,10 @@ test('選看及不可計分單元不標逾期，也不影響逾期人數與CSV',
 });
 
 test('有紀錄的 Antigravity 教材：ag1、ag2、多位數 agN 計入；v1、缺連字號與非結尾不計', () => {
-  for (const version of ['kidney-anatomy-ag1', 'gi-wall-overview-ag2', 'stomach-ag12']) {
+  for (const version of [
+    'kidney-anatomy-ag1', 'gi-wall-overview-ag2', 'stomach-ag12',
+    'intestines-ag1', 'liver-biliary-ag1', 'pancreas-gi-hormones-ag1', 'nutrient-absorption-ag1',
+  ]) {
     assert.equal(recordedMaterial(version), true, version);
   }
   for (const version of ['stomach-v1', 'stomachag2', 'ag2', 'stomach-ag', 'stomach-ag2-extra', '', undefined]) {
