@@ -102,10 +102,12 @@ jobs:
           VITE_FIREBASE_PROJECT_ID: ${{ vars.VITE_FIREBASE_PROJECT_ID }}
           VITE_FIREBASE_APP_ID: ${{ vars.VITE_FIREBASE_APP_ID }}
           VITE_FUNCTIONS_REGION: asia-east1
+          VITE_SITE_ID: ${{ vars.VITE_SITE_ID || 'ap2' }}
         run: |
           set -euo pipefail
           npm ci
           npm --prefix functions ci
+          npx playwright install --with-deps chromium
           npm run check
 
       - name: 確認檢查期間版本沒變
