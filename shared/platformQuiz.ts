@@ -101,19 +101,17 @@ export function parseQuizHash(hash: string): { courseId: string; sittingId: stri
   }
 }
 
-export function platformScoreDistribution(scores: number[], maxScore: number) {
+export function platformScoreDistribution(scores: number[]) {
   const sorted = [...scores].sort((a, b) => a - b);
   const count = sorted.length;
-  const bins = ['0–59 分', '60–69 分', '70–79 分', '80–89 分', '90–100 分']
+  const bins = ['0–59 分', '60–69 分', '70–79 分', '80–89 分', '90 分以上']
     .map((label) => ({ label, count: 0 }));
   for (const score of sorted) {
-    const points = maxScore > 0 ? Math.round((score * 100) / maxScore) : 0;
-    const bin = points >= 60 ? Math.min(4, Math.floor(points / 10) - 5) : 0;
+    const bin = score >= 60 ? Math.min(4, Math.floor(score / 10) - 5) : 0;
     bins[bin].count++;
   }
   return {
     count,
-    maxScore,
     mean: count ? Math.round((sorted.reduce((sum, score) => sum + score, 0) / count) * 100) / 100 : null,
     median: count ? (sorted[Math.floor((count - 1) / 2)] + sorted[Math.floor(count / 2)]) / 2 : null,
     min: sorted[0] ?? null,

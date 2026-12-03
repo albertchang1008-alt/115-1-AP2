@@ -581,7 +581,6 @@ export function Report({ api, initial, moodEnabled = true, classScope, sittingSc
                   </div>;
                 })}
               </div>
-              {platformStats.maxScore !== 100 && <p className="pq-distribution-note">已換算為百分制</p>}
             </section>
           )}
           {!moodOn && !platform && (

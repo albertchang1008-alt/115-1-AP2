@@ -1,1 +1,1 @@
-var PLATFORM_VERSION = '1.17.6';
+var PLATFORM_VERSION = '1.17.7';

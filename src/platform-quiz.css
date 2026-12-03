@@ -121,7 +121,6 @@
 .pq-distribution i { background: #2774ac; width: min(100% - 4px, 42px); justify-self: center; }
 .pq-distribution > div > span { font-size: calc(12px * max(1, var(--font-scale, 1))); white-space: nowrap; }
 .pq-score-range { white-space: nowrap; }
-.pq-distribution-note { font-size: calc(14px * max(1, var(--font-scale, 1))); line-height: 1.6; }
 .pq-teacher fieldset { min-width: 0; }
 @container (max-width: 314px) {
   .pq-score-unit { display: block; }
