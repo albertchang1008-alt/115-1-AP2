@@ -121,10 +121,15 @@ export const ALL_MATERIAL_CATALOG: Record<string, MaterialCatalogEntry> = {
   'oral-cavity-ag2': { label: '口腔、唾液腺與牙齒', tracking: 'interactive', nodeTotal: 21, questionTotal: 36 },
   'swallowing-esophagus-ag2': { label: '咽、吞嚥與食道', tracking: 'interactive', nodeTotal: 20, questionTotal: 34 },
   'stomach-ag2': { label: '胃：構造、胃液分泌與排空', tracking: 'interactive', nodeTotal: 32, questionTotal: 37 },
+  // D5–D8 ag1：分母取自 ap2-materials 的 materials.json。
+  'intestines-ag1': { label: '小腸與大腸：構造與運動', tracking: 'interactive', nodeTotal: 33, questionTotal: 35 },
+  'liver-biliary-ag1': { label: '肝臟與膽汁路徑', tracking: 'interactive', nodeTotal: 37, questionTotal: 44 },
+  'pancreas-gi-hormones-ag1': { label: '胰臟與胃腸激素', tracking: 'interactive', nodeTotal: 19, questionTotal: 33 },
+  'nutrient-absorption-ag1': { label: '營養素的消化與吸收', tracking: 'interactive', nodeTotal: 18, questionTotal: 29 },
 
 };
 
-// 教師選教材版本時自動帶入網址；D1–D4 ag2 位於獨立 ap2-materials 站，其餘沿用本站網址。
+// 教師選教材版本時自動帶入網址；D1–D8 位於獨立 ap2-materials 站，其餘沿用本站網址。
 export const MATERIAL_CATALOG = siteId() === 'mi' ? Object.fromEntries(Object.entries(ALL_MATERIAL_CATALOG).filter(([slug]) => miMaterialSlugs.includes(slug))) : ALL_MATERIAL_CATALOG;
 export const MATERIALS_BASE_URL = SITE.materials;
 const AP2_MATERIAL_SLUGS: Record<string, string> = {
@@ -132,6 +137,10 @@ const AP2_MATERIAL_SLUGS: Record<string, string> = {
   'oral-cavity-ag2': 'oral-cavity',
   'swallowing-esophagus-ag2': 'swallowing-esophagus',
   'stomach-ag2': 'stomach',
+  'intestines-ag1': 'intestines',
+  'liver-biliary-ag1': 'liver-biliary',
+  'pancreas-gi-hormones-ag1': 'pancreas-gi-hormones',
+  'nutrient-absorption-ag1': 'nutrient-absorption',
 };
 export function materialPageUrl(slug: string) {
   if (Object.hasOwn(AP2_MATERIAL_SLUGS, slug)) {
