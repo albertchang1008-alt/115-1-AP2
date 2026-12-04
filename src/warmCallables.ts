@@ -15,6 +15,7 @@ export const CLASSROOM_WARM_CALLABLES = [
 
 export const CLASS_WARM_INTERVAL_MS = 5 * 60_000;
 export const TEACHER_WARM_INTERVAL_MS = 8 * 60_000;
+const TEACHER_DASHBOARD_PAGE = 'teacher-dashboard';
 
 type WarmState = {
   callables: Map<string, number>;
@@ -33,7 +34,8 @@ function stateFor(api: Pick<API, 'call'>): WarmState {
 }
 
 /**
- * 預熱指定課堂可呼叫函式；每個函式與頁面在 intervalMs 內不重複送出 { warm: true }。
+ * 預熱指定課堂可呼叫函式；後台 8 分鐘週期不因班級 5 分鐘預熱而略過，
+ * 進班級預熱在 intervalMs 內不重複送出剛預熱過的函式。
  */
 export function warmCallables(
   api: Pick<API, 'call'> & Partial<Pick<API, 'preview'>>,
@@ -46,13 +48,18 @@ export function warmCallables(
   const state = stateFor(api);
   const lastPage = state.pages.get(page);
   if (lastPage !== undefined && now - lastPage < intervalMs) return;
-  state.pages.set(page, now);
+  const respectCallableThrottle = page !== TEACHER_DASHBOARD_PAGE;
+  let sent = false;
   for (const name of names) {
-    const lastCallable = state.callables.get(name);
-    if (lastCallable !== undefined && now - lastCallable < intervalMs) continue;
+    if (respectCallableThrottle) {
+      const lastCallable = state.callables.get(name);
+      if (lastCallable !== undefined && now - lastCallable < intervalMs) continue;
+    }
+    sent = true;
     state.callables.set(name, now);
     void api.call(name, { warm: true }).catch(() => {});
   }
+  if (sent) state.pages.set(page, now);
 }
 
 /**
@@ -66,7 +73,7 @@ export function startClassroomWarmup(
   if (api.preview) return () => {};
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const page = 'teacher-dashboard';
+  const page = TEACHER_DASHBOARD_PAGE;
   const isVisible = () => typeof document === 'undefined' || document.visibilityState !== 'hidden';
   const clear = () => {
     if (timer !== undefined) {

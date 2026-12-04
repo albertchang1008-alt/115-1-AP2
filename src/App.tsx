@@ -221,8 +221,9 @@ export default function App({ initialApi = cloud }: { initialApi?: API } = {}) {
   const course = courses.find((c) => c.id === courseId) || courses[0];
   const teacherUid = profile?.teacher ? profile.uid : undefined;
   const currentCourseId = course?.id;
+  const attendPath = location.hash.replace(/^#/, '').split('?')[0] === '/attend';
   const attendRoute = !api.preview && !!parseAttendHash(location.hash);
-  const teacherDashboardActive = Boolean(profile?.teacher && !api.preview && !preview && !attendRoute);
+  const teacherDashboardActive = Boolean(profile?.teacher && !api.preview && !preview && !attendRoute && !attendPath);
   useEffect(() => {
     if (!teacherDashboardActive) return;
     return startClassroomWarmup(api);

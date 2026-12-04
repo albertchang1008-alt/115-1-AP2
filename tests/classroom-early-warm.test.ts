@@ -87,11 +87,14 @@ test('warmCallables：預熱 10 支函式、預覽不預熱、班級 5 分鐘節
     );
     assert.ok(calls.every((c) => JSON.stringify(c.data) === JSON.stringify({ warm: true })));
 
-    // 進班級現有預熱在 5 分鐘內不重複送出已被預熱的函式
+    // 進班級現有預熱在 5 分鐘內不重複送出已被預熱的函式，且略過不影響滿 5 分鐘後進班預熱
     now += 30_000;
     warmCallables(teacherApi, 'attendance-class', ['attendanceStart', 'attendanceLive', 'attendanceCheckIn']);
     warmCallables(teacherApi, 'quiz-class', ['quizTeacherGet', 'quizControl', 'quizGet', 'quizStart', 'quizSave']);
     assert.equal(calls.length, 10);
+    now += CLASS_WARM_INTERVAL_MS - 30_000;
+    warmCallables(teacherApi, 'attendance-class', ['attendanceStart', 'attendanceLive', 'attendanceCheckIn']);
+    assert.equal(calls.length, 13, '滿 5 分鐘進班級仍可預熱點名 3 支');
 
     // 獨立測試進班級 5 分鐘節流
     const classOnlyApi: API = {
@@ -101,14 +104,15 @@ test('warmCallables：預熱 10 支函式、預覽不預熱、班級 5 分鐘節
         return { ok: true } as T;
       },
     };
+    const base = calls.length;
     warmCallables(classOnlyApi, 'attendance-class', ['attendanceStart', 'attendanceLive', 'attendanceCheckIn']);
-    assert.equal(calls.length, 13);
+    assert.equal(calls.length, base + 3);
     now += CLASS_WARM_INTERVAL_MS - 1;
     warmCallables(classOnlyApi, 'attendance-class', ['attendanceStart', 'attendanceLive', 'attendanceCheckIn']);
-    assert.equal(calls.length, 13, '5 分鐘內不重複預熱進班級函式');
+    assert.equal(calls.length, base + 3, '5 分鐘內不重複預熱進班級函式');
     now += 1;
     warmCallables(classOnlyApi, 'attendance-class', ['attendanceStart', 'attendanceLive', 'attendanceCheckIn']);
-    assert.equal(calls.length, 16, '超過 5 分鐘可再次預熱進班級函式');
+    assert.equal(calls.length, base + 6, '超過 5 分鐘可再次預熱進班級函式');
   } finally {
     Date.now = originalNow;
   }
@@ -168,6 +172,76 @@ test('startClassroomWarmup：可見每 8 分鐘重熱、8 分鐘內不重複、�
   assert.equal(doc.listenerCount(), 0);
   t.mock.timers.tick(TEACHER_WARM_INTERVAL_MS * 2);
   assert.equal(calls.length, 50, '停止後不再觸發');
+});
+
+test('交錯時序（持續可見）：第 5 分鐘進班預熱後，第 8 分鐘後台仍送齊 10 支，間隔不逾 8 分鐘', (t) => {
+  const minute = 60_000;
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 0 });
+  const doc = mockDocument('visible');
+  t.after(() => doc.restore());
+
+  const calls: { name: string; minute: number }[] = [];
+  const api: API = {
+    preview: false,
+    async call<T>(name: string, data?: unknown): Promise<T> {
+      assert.deepEqual(data, { warm: true });
+      calls.push({ name, minute: Date.now() / minute });
+      return { ok: true } as T;
+    },
+  };
+
+  t.after(startClassroomWarmup(api));
+  t.mock.timers.tick(5 * minute);
+  warmCallables(api, 'attendance-class', ['attendanceStart', 'attendanceLive', 'attendanceCheckIn']);
+  warmCallables(api, 'quiz-class', ['quizTeacherGet', 'quizControl', 'quizGet', 'quizStart', 'quizSave']);
+  t.mock.timers.tick(3 * minute);
+  t.mock.timers.tick(8 * minute);
+
+  const byMinute = new Map<number, string[]>();
+  for (const c of calls) {
+    byMinute.set(c.minute, [...(byMinute.get(c.minute) || []), c.name]);
+  }
+  assert.deepEqual(byMinute.get(0), EXPECTED_CALLABLES);
+  assert.equal(byMinute.get(5)?.length, 8);
+  assert.deepEqual(byMinute.get(8), EXPECTED_CALLABLES, '第 8 分鐘不得因第 5 分鐘進班預熱而漏發');
+  assert.deepEqual(byMinute.get(16), EXPECTED_CALLABLES);
+  for (const name of EXPECTED_CALLABLES) {
+    const times = calls.filter((c) => c.name === name).map((c) => c.minute);
+    const maxGap = Math.max(...times.slice(1).map((m, i) => m - times[i]));
+    assert.ok(maxGap <= 8, `${name} 最大間隔 ${maxGap} 分鐘（應 <= 8）：${times.join(', ')}`);
+  }
+});
+
+test('交錯時序（隱藏後切回）：第 5 分鐘進班預熱、6–10 分鐘隱藏，切回可見立即補齊 10 支', (t) => {
+  const minute = 60_000;
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 0 });
+  const doc = mockDocument('visible');
+  t.after(() => doc.restore());
+
+  const calls: { name: string; minute: number }[] = [];
+  const api: API = {
+    preview: false,
+    async call<T>(name: string, data?: unknown): Promise<T> {
+      assert.deepEqual(data, { warm: true });
+      calls.push({ name, minute: Date.now() / minute });
+      return { ok: true } as T;
+    },
+  };
+
+  t.after(startClassroomWarmup(api));
+  t.mock.timers.tick(5 * minute);
+  warmCallables(api, 'attendance-class', ['attendanceStart', 'attendanceLive', 'attendanceCheckIn']);
+  t.mock.timers.tick(1 * minute);
+  doc.setState('hidden');
+  t.mock.timers.tick(4 * minute);
+  assert.deepEqual(calls.filter((c) => c.minute > 5), [], '隱藏期間不應發送');
+  doc.setState('visible');
+  t.mock.timers.tick(8 * minute);
+
+  const at10 = calls.filter((c) => c.minute === 10).map((c) => c.name);
+  assert.deepEqual(at10, EXPECTED_CALLABLES, '切回可見逾 8 分鐘應立即補齊全部 10 支');
+  const starts = calls.filter((c) => c.name === 'attendanceStart').map((c) => c.minute);
+  assert.deepEqual(starts, [0, 5, 10, 18]);
 });
 
 const appFixtureBundle = buildSync({
@@ -281,7 +355,11 @@ test('教師後台整合測試：載入即預熱 10 支、切頁不重發、可�
   const browser = await chromium.launch(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : undefined);
   t.after(() => browser.close());
 
-  const openMode = async (mode: 'teacher' | 'student' | 'preview' | 'unauth', check: (page: Page) => Promise<void>) => {
+  const openMode = async (
+    mode: 'teacher' | 'student' | 'preview' | 'unauth',
+    check: (page: Page) => Promise<void>,
+    hash = '',
+  ) => {
     const page = await browser.newPage();
     try {
       const errors: string[] = [];
@@ -296,7 +374,7 @@ test('教師後台整合測試：載入即預熱 10 支、切頁不重發、可�
           body: '<!doctype html><html lang="zh-Hant"><div id="root"></div><script src="/app.js"></script></html>',
         });
       });
-      await page.goto(`http://early-warm.test/?mode=${mode}`);
+      await page.goto(`http://early-warm.test/?mode=${mode}${hash}`);
       await page.clock.runFor(50);
       await check(page);
       assert.deepEqual(errors, []);
@@ -382,4 +460,24 @@ test('教師後台整合測試：載入即預熱 10 支、切頁不重發、可�
       await page.clock.runFor(TEACHER_WARM_INTERVAL_MS + 1000);
       assert.deepEqual(await readWarmCalls(page), []);
     }));
+
+  await t.test('有效簽到連結 #/attend?c=… 不預熱', () =>
+    openMode(
+      'teacher',
+      async (page) => {
+        await page.clock.runFor(TEACHER_WARM_INTERVAL_MS + 1000);
+        assert.deepEqual(await readWarmCalls(page), []);
+      },
+      '#/attend?c=example-course',
+    ));
+
+  await t.test('缺少課程參數的裸 #/attend 亦不預熱', () =>
+    openMode(
+      'teacher',
+      async (page) => {
+        await page.clock.runFor(TEACHER_WARM_INTERVAL_MS + 1000);
+        assert.deepEqual(await readWarmCalls(page), []);
+      },
+      '#/attend',
+    ));
 });
