@@ -116,7 +116,7 @@ const reportApi = {
   listClassExams: async () => [listed.exam],
   fullReport: async () => ({
     report: { students: 1, questions: [], subunits: [], classes: [] }, compare: null, moodEnabled: false,
-    platformStats: platformScoreDistribution([4], 8),
+    platformStats: platformScoreDistribution([4]),
   }),
 } as unknown as ZuvioApi;
 Object.assign(window, {

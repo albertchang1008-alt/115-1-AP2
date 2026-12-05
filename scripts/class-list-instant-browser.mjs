@@ -72,15 +72,21 @@ async function measureList(page, target, scenario) {
 }
 
 async function verifyChart(page, scale, maxScore) {
-  const labels = ['0–59 分', '60–69 分', '70–79 分', '80–89 分', '90–100 分'];
+  const labels = ['0–59 分', '60–69 分', '70–79 分', '80–89 分', '90 分以上'];
   const counts = [2, 1, 1, 1, 3];
   await page.goto(host + '/?chart&scale=' + scale + '&max=' + maxScore);
   const chart = page.getByRole('group', { name: '分數區間成績分布' });
   await chart.waitFor();
   const bins = chart.getByRole('group');
   assert.equal(await bins.count(), 5);
-  for (const [i, label] of labels.entries()) assert.equal(await bins.nth(i).getAttribute('aria-label'), label + '，' + counts[i] + ' 人');
-  assert.equal(await page.getByText('已換算為百分制', { exact: true }).count(), Number(maxScore !== 100));
+  for (const [i, label] of labels.entries()) {
+    assert.equal(await bins.nth(i).getAttribute('aria-label'), label + '，' + counts[i] + ' 人');
+    assert.equal(await bins.nth(i).locator('span[aria-hidden="true"]').textContent(), label);
+  }
+  const scoreReport = page.locator('.pq-score-report');
+  assert.equal(await scoreReport.getByText('已換算為百分制', { exact: true }).count(), 0);
+  assert.equal(await scoreReport.locator('.z-metric').filter({ hasText: '最高' }).locator('b').textContent(),
+    maxScore === 100 ? '100' : '132');
   const measured = await chart.evaluate((element) => {
     const rect = (node) => node.getBoundingClientRect();
     const size = (node) => parseFloat(getComputedStyle(node).fontSize);
@@ -90,7 +96,6 @@ async function verifyChart(page, scale, maxScore) {
       return range.getBoundingClientRect();
     };
     const section = element.closest('section');
-    const note = section.querySelector('.pq-distribution-note');
     const luminance = (color) => {
       const channels = color.match(/[\d.]+/g).slice(0, 3).map(Number);
       return channels.reduce((total, byte, i) => {
@@ -107,7 +112,6 @@ async function verifyChart(page, scale, maxScore) {
     return {
       pageWidth: document.documentElement.scrollWidth,
       titleSize: size(section.querySelector('h3')),
-      noteSize: note ? size(note) : null,
       bins: [...element.children].map((bin) => {
         const [count, bar, label] = bin.children;
         const [range, unit] = label.children;
@@ -124,7 +128,6 @@ async function verifyChart(page, scale, maxScore) {
   summary.chart.push({ scale, maxScore, ...measured });
   assert.equal(measured.pageWidth, 390);
   assert.ok(measured.titleSize + 0.01 >= 21 * scale);
-  if (maxScore !== 100) assert.ok(measured.noteSize + 0.01 >= 14 * scale);
   assert.deepEqual(measured.bins.map(({ count }) => count), counts);
   for (const bin of measured.bins) {
     assert.ok(bin.labelSize + 0.01 >= 12 * scale && bin.countSize + 0.01 >= 18 * scale, JSON.stringify(bin));

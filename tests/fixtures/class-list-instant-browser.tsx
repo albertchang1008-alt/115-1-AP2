@@ -37,7 +37,7 @@ const exam = {
   sittings: [{ id: 'fixture-sitting', label: '第一場', date: '2026-11-28', classIds: [classId] }],
 };
 const maxScore = Number(params.get('max') ?? 200);
-const scores = [0, 50, 60, 70, 80, 90, 92, 100].map((points) => points * maxScore / 100);
+const scores = [0, 59, 60, 70, 89.5, 90, 100, maxScore === 100 ? 99 : 132];
 const api: API = {
   preview: false,
   async call<T>(name: string, data: { warm?: boolean; classId?: string } = {}): Promise<T> {
@@ -59,7 +59,7 @@ const api: API = {
       case 'zuvioListExams': return (params.has('chart') ? [exam] : []) as T;
       case 'zuvioReport': return {
         report: { students: scores.length, questions: [], subunits: [], classes: [] },
-        compare: null, moodEnabled: false, platformStats: platformScoreDistribution(scores, maxScore),
+        compare: null, moodEnabled: false, platformStats: { ...platformScoreDistribution(scores), maxScore },
       } as T;
       default: throw Error('未預期的合成請求 ' + name);
     }

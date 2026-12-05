@@ -11,30 +11,39 @@ test('platform quiz deep link only carries valid scope and sitting identifiers',
   assert.equal(parseQuizHash('#/course/%zz/quiz/' + sittingId), null);
 });
 
-test('platform distribution rounds to whole points before counting the five score intervals', () => {
-  const scores = [0, 59.49, 59.5, 69.49, 69.5, 79.49, 79.5, 89.49, 89.5, 100];
-  const result = platformScoreDistribution(scores, 100);
-  assert.deepEqual(result.bins.map(({ label }) => label), [
-    '0–59 分', '60–69 分', '70–79 分', '80–89 分', '90–100 分',
-  ]);
-  assert.deepEqual(result.bins.map(({ count }) => count), [2, 2, 2, 2, 2]);
-  assert.equal(result.bins.reduce((total, bin) => total + bin.count, 0), scores.length);
-  assert.equal(platformScoreDistribution([119], 200).bins[1].count, 1);
-  assert.equal(platformScoreDistribution([80], 80).bins[4].count, 1);
-  assert.deepEqual(platformScoreDistribution([0, 10], 0).bins.map(({ count }) => count), [2, 0, 0, 0, 0]);
-  assert.equal(result.min, 0);
-  assert.equal(result.max, 100);
-  assert.equal(platformScoreDistribution([5, 15], 20).median, 10);
-  assert.equal(platformScoreDistribution([], 80).mean, null);
+test('platform distribution uses raw scores and includes every score of 90 or higher in the last bin', () => {
+  const scores = [132, 100, 90, 89.5, 59, 0];
+  assert.deepEqual(platformScoreDistribution(scores), {
+    count: 6,
+    mean: 78.42,
+    median: 89.75,
+    min: 0,
+    max: 132,
+    bins: [
+      { label: '0–59 分', count: 2 },
+      { label: '60–69 分', count: 0 },
+      { label: '70–79 分', count: 0 },
+      { label: '80–89 分', count: 1 },
+      { label: '90 分以上', count: 3 },
+    ],
+  });
+});
+
+test('platform distribution counts fractional scores below the next threshold without rounding', () => {
+  const scores = [0, 59.5, 60, 69.5, 70, 79.5, 80, 89.5, 90];
+  assert.deepEqual(platformScoreDistribution(scores).bins.map(({ count }) => count), [2, 2, 2, 2, 1]);
+  const { count, mean, median, min, max, bins } = platformScoreDistribution([]);
+  assert.deepEqual({ count, mean, median, min, max }, { count: 0, mean: null, median: null, min: null, max: null });
+  assert.deepEqual(bins.map((bin) => bin.count), [0, 0, 0, 0, 0]);
 });
 
 test('research CSV appends makeup and leaves legacy field order intact', () => {
   const example = { classId: 'fixture', sittingLabel: '練習', startsAt: null, mood: null,
-    preExamStatus: 'none' as const, correct: 1, score: 4, answers: {} };
+    preExamStatus: 'none' as const, correct: 1, score: 132, percentage: 66, answers: {} };
   const csv = researchCsv({ title: '示範', score: 4, items: [] }, [example, { ...example, makeup: 2 }], true);
   const [header, noMakeup, makeup] = csv.trimEnd().split(/\r?\n/);
   assert.match(header, /答對題數.*,.*補考/);
-  assert.match(noMakeup, /,""$/);
+  assert.match(noMakeup, /,132,66,1,""$/);
   assert.match(makeup, /,2$/);
 });
 

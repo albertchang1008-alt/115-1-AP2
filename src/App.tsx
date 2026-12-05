@@ -20,6 +20,7 @@ import { TeacherAssessments } from './Assessments';
 import CompletionBoard from './CompletionBoard';
 import { ZuvioTab } from './ZuvioExams';
 import { attendanceClassDirectory, onTeacherIdle, quizClassDirectory } from './teacherClassDirectories';
+import { startClassroomWarmup } from './warmCallables';
 import { ZuvioMoodOverlay, type ActiveMoodPrompt } from './ZuvioMoodCard';
 import type { MoodCode } from '../shared/zuvioExt';
 import { carryMessage, CarryResult } from '../shared/wrongCarry';
@@ -220,6 +221,13 @@ export default function App({ initialApi = cloud }: { initialApi?: API } = {}) {
   const course = courses.find((c) => c.id === courseId) || courses[0];
   const teacherUid = profile?.teacher ? profile.uid : undefined;
   const currentCourseId = course?.id;
+  const attendPath = location.hash.replace(/^#/, '').split('?')[0] === '/attend';
+  const attendRoute = !api.preview && !!parseAttendHash(location.hash);
+  const teacherDashboardActive = Boolean(profile?.teacher && !api.preview && !preview && !attendRoute && !attendPath);
+  useEffect(() => {
+    if (!teacherDashboardActive) return;
+    return startClassroomWarmup(api);
+  }, [api, teacherDashboardActive, profile?.uid]);
   const classDirectories = useMemo(() => {
     if (!teacherUid || !currentCourseId || api.preview) return;
     return {
@@ -366,7 +374,7 @@ export default function App({ initialApi = cloud }: { initialApi?: API } = {}) {
     }
   }
   // 課堂點名：掃 QR 打開 #/attend?c=…&t=… 時，登入前後都顯示簽到頁（登入後自動送出）。
-  if (!api.preview && parseAttendHash(location.hash))
+  if (attendRoute)
     return <AttendPage api={api} profile={profile} courses={courses} loading={loading} error={error} onLogin={() => { setError(''); login().catch((e) => setError(e.message)); }} />;
   const quizRoute = !api.preview ? parseQuizHash(location.hash) : null;
   if (quizRoute && !profile?.teacher) {
