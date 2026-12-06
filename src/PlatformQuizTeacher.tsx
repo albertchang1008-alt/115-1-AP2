@@ -7,6 +7,7 @@ import { quizDuration } from './PlatformQuizStudent';
 import type { API } from './service';
 import type { ClassExamSummary, ClassSitting } from './zuvioApi';
 import type { ClassDirectoryEntry } from './teacherClassDirectories';
+import { useVisibleInterval } from './useVisibleInterval';
 
 export type ListedQuiz = { exam: ClassExamSummary; sitting: ClassSitting };
 type TeacherAction = 'duration' | 'announce' | 'open' | 'extend' | 'extendStudent' | 'end' | 'makeup';
@@ -226,11 +227,7 @@ export function PlatformQuizTeacher({ api, live = quizLive, courseId, className,
   const stream = useQuizMonitor(live, courseId, sittingId, subscribed);
   const monitor = data && subscribed && stream.monitor && stream.monitor.ctl >= data.monitor.ctl ? stream.monitor : data?.monitor;
   const state = monitor?.state || data?.quiz.state;
-  useEffect(() => {
-    if (state !== 'open' && state !== 'announced' && state !== 'prepared') return;
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [state]);
+  useVisibleInterval(() => setNow(Date.now()), 1000, state === 'open' || state === 'announced' || state === 'prepared');
   const control = async (action: TeacherAction, values = {}) => {
     if (!data || !monitor || busy) return;
     setBusy(true);

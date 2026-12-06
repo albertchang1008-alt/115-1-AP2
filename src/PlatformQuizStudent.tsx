@@ -8,6 +8,7 @@ import { createLeaveTracker } from './leaveTracker';
 import { quizLive, quizStudent, type QuizLive } from './platformQuizApi';
 import { MoodLineIcon } from './ZuvioMoodCard';
 import FontSizePicker from './FontSizePicker';
+import { useVisibleInterval } from './useVisibleInterval';
 
 type Answers = Record<string, string>;
 export const quizDuration = (seconds: number) => [Math.floor(seconds / 60), seconds % 60]
@@ -240,11 +241,7 @@ function QuizRun({ api, courseId, sittingId, deep, signal, retry, recheck, close
     void refresh();
     return () => { reading.current++; };
   }, [refresh, signal?.state, signal?.deadline, retry]);
-  useEffect(() => {
-    if (!view || (view.state !== 'open' && !view.canStart)) return;
-    const timer = setInterval(() => setNow(Date.now()), 250);
-    return () => clearInterval(timer);
-  }, [view?.state, view?.canStart]);
+  useVisibleInterval(() => setNow(Date.now()), 250, Boolean(view && (view.state === 'open' || view.canStart)));
   const taking = deep && view?.session?.state === 'active';
   useEffect(() => {
     if (!taking || !view) return;

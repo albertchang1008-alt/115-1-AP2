@@ -21,6 +21,8 @@ import CompletionBoard from './CompletionBoard';
 import { ZuvioTab } from './ZuvioExams';
 import { attendanceClassDirectory, onTeacherIdle, quizClassDirectory } from './teacherClassDirectories';
 import { startClassroomWarmup } from './warmCallables';
+import { firestoreSignals, watchLiveSignal, type LiveSignalTransport } from './liveSignals';
+import type { MoodSignal, VersionSignal } from '../shared/liveSignals';
 import { ZuvioMoodOverlay, type ActiveMoodPrompt } from './ZuvioMoodCard';
 import type { MoodCode } from '../shared/zuvioExt';
 import { carryMessage, CarryResult } from '../shared/wrongCarry';
@@ -254,9 +256,12 @@ export default function App({ initialApi = cloud }: { initialApi?: API } = {}) {
       .catch((e) => setError(e.message))
       .finally(() => setLoading(false));
   }
+  const courseFocusAtRef = useRef(0);
   useEffect(() => {
     if (api.preview || !profile || profile.teacher || !(featureEnabled(courses.find(c => c.id === courseId), 'teachingConsole') || featureEnabled(courses.find(c => c.id === courseId), 'classroomInteraction') || featureEnabled(courses.find(c => c.id === courseId), 'zuvioMood'))) return;
     let alive = true, pending = false;
+    let initialized = false, seenVersion = 0;
+    courseFocusAtRef.current = Date.now();
     const refresh = async () => {
       if (pending) return;
       pending = true;
@@ -266,10 +271,27 @@ export default function App({ initialApi = cloud }: { initialApi?: API } = {}) {
       } catch { /* Existing course remains usable while temporarily offline. */ }
       finally { pending = false; }
     };
-    const timer = setInterval(() => void refresh(), 15000);
-    const focus = () => void refresh();
+    const stopSignal = watchLiveSignal<VersionSignal>(courseId, 'course', (sig) => {
+      if (!alive) return;
+      if (!initialized) {
+        initialized = true;
+        seenVersion = sig?.version ?? 0;
+        return;
+      }
+      if (sig && sig.version > seenVersion) {
+        seenVersion = sig.version;
+        void refresh();
+      }
+    });
+    const focus = () => {
+      if (document.hidden) return;
+      const now = Date.now();
+      if (now - courseFocusAtRef.current < 60000) return;
+      courseFocusAtRef.current = now;
+      void refresh();
+    };
     window.addEventListener('focus', focus);
-    return () => { alive = false; clearInterval(timer); window.removeEventListener('focus', focus); };
+    return () => { alive = false; stopSignal(); window.removeEventListener('focus', focus); };
   }, [api, profile?.uid, profile?.teacher, courseId]);
   useEffect(() => {
     if (!toast) return;
@@ -558,7 +580,12 @@ export default function App({ initialApi = cloud }: { initialApi?: API } = {}) {
         {course ? (
           <>
             {!api.preview && featureEnabled(course, 'zuvioMood') && (
-              <StudentMoodGate key={`mood-${course.id}`} api={api} courseId={course.id} />
+              <StudentMoodGate
+                key={`mood-${course.id}`}
+                api={api}
+                courseId={course.id}
+                enrollmentClassId={course.enrollmentClassId}
+              />
             )}
             {featureEnabled(course, 'classroomInteraction') && (
               <div className="student-interaction-host">
@@ -2183,12 +2210,28 @@ function QuestionDetail({
 }
 
 
-function StudentMoodGate({ api, courseId }: { api: { call<T = any>(name: string, data?: any): Promise<T> }; courseId: string }) {
+export function StudentMoodGate({
+  api,
+  courseId,
+  enrollmentClassId,
+  signals = firestoreSignals,
+}: {
+  api: { call<T = any>(name: string, data?: any): Promise<T> };
+  courseId: string;
+  enrollmentClassId?: string;
+  signals?: LiveSignalTransport;
+}) {
   const [prompt, setPrompt] = useState<ActiveMoodPrompt | null>(null);
   const [dismissedIds, setDismissedIds] = useState<string[]>([]);
+  const fetchedKeyRef = useRef('');
+  const fallbackCheckedRef = useRef(false);
+  const closesAtRef = useRef(0);
+  closesAtRef.current = prompt?.closesAt || 0;
 
   useEffect(() => {
     let alive = true;
+    fetchedKeyRef.current = '';
+    fallbackCheckedRef.current = false;
     const load = async () => {
       try {
         const res = await api.call<ActiveMoodPrompt>('zuvioGetActiveMood', { courseId });
@@ -2197,16 +2240,56 @@ function StudentMoodGate({ api, courseId }: { api: { call<T = any>(name: string,
         /* Keep student view usable if offline or feature disabled */
       }
     };
-    void load();
-    const timer = setInterval(() => void load(), 5000);
-    const onFocus = () => void load();
-    window.addEventListener('focus', onFocus);
+    if (!signals.available()) {
+      void load();
+      return () => {
+        alive = false;
+      };
+    }
+    const stopSignal = watchLiveSignal<MoodSignal>(
+      courseId,
+      'mood',
+      (sig) => {
+        if (!alive) return;
+        if (!sig) {
+          if (!fallbackCheckedRef.current) {
+            fallbackCheckedRef.current = true;
+            void load();
+          }
+          return;
+        }
+        const classMatch =
+          !enrollmentClassId || !sig.classIds?.length || sig.classIds.includes(enrollmentClassId);
+        const withinWindow = sig.active === true && (!sig.closesAt || Date.now() <= sig.closesAt);
+        if (!withinWindow || !classMatch) {
+          fetchedKeyRef.current = '';
+          setPrompt(null);
+          return;
+        }
+        const key = `${sig.sittingId}:${sig.version}`;
+        if (fetchedKeyRef.current === key) return;
+        fetchedKeyRef.current = key;
+        void load();
+      },
+      undefined,
+      signals,
+    );
+    const onVisibility = () => {
+      if (typeof document !== 'undefined' && !document.hidden && closesAtRef.current && Date.now() > closesAtRef.current) {
+        setPrompt(null);
+      }
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibility);
+    }
     return () => {
       alive = false;
-      clearInterval(timer);
-      window.removeEventListener('focus', onFocus);
+      stopSignal();
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibility);
+      }
     };
-  }, [api, courseId]);
+  }, [api, courseId, enrollmentClassId, signals]);
 
   if (!prompt?.active || !prompt.sittingId || dismissedIds.includes(prompt.sittingId)) return null;
 

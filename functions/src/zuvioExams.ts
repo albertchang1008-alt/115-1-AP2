@@ -7,6 +7,7 @@ import { HttpsError } from 'firebase-functions/v2/https';
 import { onCall, measure } from './callable';
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { featureAccess } from './features';
+import { liveSignalRef, writeSignalInTx } from './liveSignals';
 import { isTestClass } from '../../shared/answerIntegrity';
 import { createPlatformQuizHandlers, preparedQuiz, assertQuizClassSeparation } from './platformQuiz';
 import { platformScoreDistribution } from '../../shared/platformQuiz';
@@ -265,8 +266,9 @@ export function createZuvioHandlers(db: Firestore, access: (req: any, id: string
     if (typeof req.data.archived !== 'boolean') bad('archived 需為布林');
     const ref = examRef(courseId, id);
     const stRef = moodStateRef(courseId);
+    const moodSigRef = liveSignalRef(db, courseId, 'mood');
     await transaction(async (tx) => {
-      const [s, stSnap] = [await tx.get(ref), await tx.get(stRef)];
+      const [s, stSnap, moodSigSnap] = [await tx.get(ref), await tx.get(stRef), await tx.get(moodSigRef)];
       if (!s.exists) fail('找不到考卷');
       if (req.data.archived && s.data()?.answerMode === 'platform') {
         const controls: FirebaseFirestore.DocumentReference[] = (s.data()?.sittings || []).map((row: any) => db.doc('courses/' + courseId + '/platformQuizzes/' + row.id));
@@ -275,7 +277,15 @@ export function createZuvioHandlers(db: Firestore, access: (req: any, id: string
       }
       tx.update(ref, { archived: req.data.archived });
       if (req.data.archived === true && stSnap.exists && stSnap.data()?.examId === id && stSnap.data()?.open) {
-        tx.update(stRef, { open: false, closedAt: Date.now() });
+        const now = Date.now();
+        tx.update(stRef, { open: false, closedAt: now });
+        writeSignalInTx(tx, moodSigRef, moodSigSnap, {
+          active: false,
+          sittingId: stSnap.data()?.sittingId || '',
+          examId: id,
+          classIds: stSnap.data()?.classIds || [],
+          closesAt: stSnap.data()?.closesAt || 0,
+        }, now);
       }
     });
     return { ok: true };
@@ -604,9 +614,10 @@ export function createZuvioHandlers(db: Firestore, access: (req: any, id: string
     if (!sittingPre) fail('找不到場次');
     const roster = await classRosterDocs(courseId, c, sittingPre.classIds);
     const classroomStateRef = db.doc(`courses/${courseId}/classroomState/current`);
+    const moodSigRef = liveSignalRef(db, courseId, 'mood');
     let stateDoc: any;
     await transaction(async (tx) => {
-      const [exSnap, cs] = [await tx.get(exRef), await tx.get(classroomStateRef)];
+      const [exSnap, cs, moodSigSnap] = [await tx.get(exRef), await tx.get(classroomStateRef), await tx.get(moodSigRef)];
       if (!exSnap.exists) fail('找不到考卷');
       const e = exSnap.data()!;
       if (e.answerMode === 'platform') fail('平台小考會在交卷後自動邀請情緒簽到');
@@ -629,6 +640,13 @@ export function createZuvioHandlers(db: Firestore, access: (req: any, id: string
       const curUntil = cs.data()?.pollingActiveUntil || 0;
       tx.set(moodStateRef(courseId), stateDoc);
       tx.set(classroomStateRef, { pollingActiveUntil: Math.max(curUntil, now + 3 * 60 * 60 * 1000) }, { merge: true });
+      writeSignalInTx(tx, moodSigRef, moodSigSnap, {
+        active: true,
+        sittingId,
+        examId,
+        classIds: sitting.classIds || [],
+        closesAt,
+      }, now);
     });
     return stateDoc;
   });
@@ -638,14 +656,23 @@ export function createZuvioHandlers(db: Firestore, access: (req: any, id: string
     obj(req.data, ['courseId', 'sittingId'], '請求');
     const sittingId = req.data.sittingId === undefined ? undefined : examIdOf(req.data.sittingId);
     const ref = moodStateRef(courseId);
+    const moodSigRef = liveSignalRef(db, courseId, 'mood');
     let closed = false;
     await transaction(async (tx) => {
-      const s = await tx.get(ref);
+      const [s, moodSigSnap] = [await tx.get(ref), await tx.get(moodSigRef)];
       const d = s.data();
       if (!s.exists || !d) return;
       if (sittingId && d.sittingId !== sittingId) return;
       if (d.open) {
-        tx.update(ref, { open: false, closedAt: Date.now() });
+        const now = Date.now();
+        tx.update(ref, { open: false, closedAt: now });
+        writeSignalInTx(tx, moodSigRef, moodSigSnap, {
+          active: false,
+          sittingId: d.sittingId || '',
+          examId: d.examId || '',
+          classIds: d.classIds || [],
+          closesAt: d.closesAt || 0,
+        }, now);
         closed = true;
       }
     });
@@ -726,9 +753,19 @@ export function createZuvioHandlers(db: Firestore, access: (req: any, id: string
       await b.commit();
     }
     const stRef = moodStateRef(courseId);
+    const moodSigRef = liveSignalRef(db, courseId, 'mood');
     await transaction(async (tx) => {
-      const s = await tx.get(stRef);
-      if (s.exists && s.data()?.sittingId === sittingId) tx.delete(stRef);
+      const [s, moodSigSnap] = [await tx.get(stRef), await tx.get(moodSigRef)];
+      if (s.exists && s.data()?.sittingId === sittingId) {
+        tx.delete(stRef);
+        writeSignalInTx(tx, moodSigRef, moodSigSnap, {
+          active: false,
+          sittingId: '',
+          examId: '',
+          classIds: [],
+          closesAt: 0,
+        });
+      }
     });
     return { ok: true, deleted: snap.size };
   });

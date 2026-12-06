@@ -1,4 +1,5 @@
 import { featureAccess } from './features';
+import { liveSignalRef, writeSignalInTx } from './liveSignals';
 import { Firestore } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
 import { onCall } from './callable';
@@ -189,8 +190,12 @@ export function createAssessmentHandlers(
       fail('本班已有正式測驗；補考請指定原測驗及理由');
     await db.runTransaction(async (tx) => {
       const cr = db.doc(`courses/${req.data.courseId}`);
-      const locked = await tx.get(cr);
-      const active = await tx.get(root(req.data.courseId));
+      const sigRef = liveSignalRef(db, req.data.courseId, 'assessments');
+      const [locked, active, sigSnap] = await Promise.all([
+        tx.get(cr),
+        tx.get(root(req.data.courseId)),
+        tx.get(sigRef),
+      ]);
       if (
         !makeupOf &&
         active.docs.some(
@@ -218,6 +223,7 @@ export function createAssessmentHandlers(
         reason,
       });
       tx.update(cr, { assessmentUpdatedAt: at });
+      writeSignalInTx(tx, sigRef, sigSnap, { lastExamId: examId, lastState: 'prepared' }, at);
       audit(tx, ref, p.uid, 'prepare', at);
     });
     return { id: examId };
@@ -231,8 +237,8 @@ export function createAssessmentHandlers(
     // Use a course-level lock as well as the exam lock: opening and releasing cannot race.
     return db.runTransaction(async (tx) => {
       const cr = db.doc(`courses/${req.data.courseId}`),
-        course = await tx.get(cr),
-        all = await tx.get(root(req.data.courseId));
+        sigRef = liveSignalRef(db, req.data.courseId, 'assessments'),
+        [course, all, sigSnap] = await Promise.all([tx.get(cr), tx.get(root(req.data.courseId)), tx.get(sigRef)]);
       if (!course.data()?.teacherIds?.includes(p.uid)) fail('課程權限已變更');
       const e = all.docs.find((d) => d.id === ref.id)?.data();
       if (!e) fail('測驗不存在');
@@ -287,7 +293,9 @@ export function createAssessmentHandlers(
           fail('本班所有後測結束後才可公布成績與解析');
         tx.update(ref, { released: true, releasedAt: at });
       }
+      const nextState = action === 'open' ? 'open' : action === 'close' ? 'closed' : e.state;
       tx.update(cr, { assessmentUpdatedAt: at });
+      writeSignalInTx(tx, sigRef, sigSnap, { lastExamId: ref.id, lastState: nextState }, at);
       audit(tx, ref, p.uid, action, at);
       return { ok: true };
     });
