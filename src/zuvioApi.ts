@@ -36,10 +36,17 @@ export interface ZuvioApi {
   sample: boolean;
   pool(): Promise<{ entries: ZPoolEntry[]; excluded: Record<string, number>; usage: Record<string, { n: number; last: number }>; classes: string[]; unitClasses?: Record<string, string[]> }>;
   createExam(input: { examId: string; title: string; score: number; classIds: string[]; items: ZItem[]; answerMode?: QuizAnswerMode }): Promise<{ examId: string; csv: string | null }>;
-  listExams(): Promise<ExamSummary[]>;
+  listExams(includeArchived?: boolean): Promise<ExamSummary[]>;
   listClassExams(classId: string): Promise<ClassExamSummary[]>;
   getExam(examId: string): Promise<{ summary: ExamSummary; view: ZExamView; csv: string | null; classIds: string[]; masked?: number }>;
   createSitting(examId: string, s: { label: string; date: string; classIds: string[]; startsAt?: number; durationSeconds?: number }): Promise<Sitting>;
+  createSittingBatch(examId: string, input: {
+    requestId?: string;
+    items: { classId: string; label: string; date: string; startsAt?: number; durationSeconds?: number }[];
+  }): Promise<{ sittings: Sitting[]; idempotent?: boolean }>;
+  addExamClasses(examId: string, addClassIds: string[]): Promise<{ classIds: string[]; added: string[] }>;
+  deleteSitting(examId: string, sittingId: string): Promise<{ ok: boolean }>;
+  deleteExam(examId: string): Promise<{ ok: boolean }>;
   updateSittingStart(examId: string, sittingId: string, startsAt: number): Promise<{ ok: boolean; startsAt: number }>;
   previewImport(examId: string, sittingId: string, parsed: ZParsed): Promise<ImportPreview>;
   confirmImport(examId: string, sittingId: string, previewId: string): Promise<void>;
@@ -66,6 +73,7 @@ export function sampleZuvioApi(pool: ZPoolEntry[]): ZuvioApi {
   const exams = new Map<string, { summary: ExamSummary; view: ZExamView; classIds: string[]; results: Map<string, Map<string, ZResult>> }>();
   const usage: Record<string, { n: number; last: number }> = {};
   const previews = new Map<string, { examId: string; sittingId: string; results: Map<string, ZResult>; counts: ZCounts; matched: number }>();
+  const batchReqs = new Map<string, { payload: string; sittings: Sitting[] }>();
   const viewFor = (title: string, score: number, items: ZItem[]): ZExamView => ({
     title, score,
     items: items.map((it) => { const q = pool.find((e) => e.question.id === it.questionId)!.question; return { ...it, text: q.text, options: q.options, answer: q.answer }; }),
@@ -117,7 +125,9 @@ export function sampleZuvioApi(pool: ZPoolEntry[]): ZuvioApi {
       exams.set(examId, { summary: { id: examId, title, createdAt: Date.now(), count: items.length, score, archived: false, sittings: [] }, view, classIds, results: new Map() });
       return { examId, csv: examCsv(view) };
     },
-    async listExams() { return [...exams.values()].map((e) => e.summary).sort((a, b) => b.createdAt - a.createdAt); },
+    async listExams(includeArchived = false) {
+      return [...exams.values()].map((e) => e.summary).filter((e) => includeArchived || !e.archived).sort((a, b) => b.createdAt - a.createdAt);
+    },
     async listClassExams(classId) {
       return [...exams.values()].filter((e) => e.classIds.includes(classId) && !e.summary.archived)
         .map(({ summary }) => ({ ...summary, sittings: summary.sittings.filter((s) => s.classIds.includes(classId)) }))
@@ -130,6 +140,60 @@ export function sampleZuvioApi(pool: ZPoolEntry[]): ZuvioApi {
       e.summary.sittings.push(sitting);
       e.view.items.forEach((it) => (usage[it.questionId] = { n: (usage[it.questionId]?.n || 0) + 1, last: Date.now() }));
       return sitting;
+    },
+    async createSittingBatch(id, input) {
+      const e = get(id);
+      if (e.summary.archived) throw Error('考卷已封存');
+      const key = input.requestId ? `${id}:${input.requestId}` : '';
+      const payload = JSON.stringify(input.items);
+      if (key && batchReqs.has(key)) {
+        const cached = batchReqs.get(key)!;
+        if (cached.payload !== payload) throw Error('批次請求識別碼已被使用');
+        return { sittings: cached.sittings, idempotent: true };
+      }
+      for (const item of input.items) {
+        if (!e.classIds.includes(item.classId) || !classes.includes(item.classId)) throw Error(`班級「${item.classId}」不屬於這份考卷`);
+      }
+      if (e.summary.sittings.length + input.items.length > 30) throw Error('場次數超過上限 30');
+      const created = input.items.map((item) => ({
+        id: uuid(), label: item.label, date: item.date, startsAt: item.startsAt ?? Date.now(),
+        classIds: [item.classId], ...(e.summary.answerMode === 'platform' ? { platformState: 'prepared' as const } : {}),
+      }));
+      e.summary.sittings.push(...created);
+      e.view.items.forEach((it) => (usage[it.questionId] = { n: (usage[it.questionId]?.n || 0) + created.length, last: Date.now() }));
+      if (key) batchReqs.set(key, { payload, sittings: created });
+      return { sittings: created };
+    },
+    async addExamClasses(id, addClassIds) {
+      const e = get(id);
+      if (e.summary.archived) throw Error('已封存考卷不可追加班級');
+      for (const cl of addClassIds) if (!classes.includes(cl)) throw Error(`班級「${cl}」不在發布名單中`);
+      const added = addClassIds.filter((cl) => !e.classIds.includes(cl));
+      e.classIds = [...e.classIds, ...added];
+      return { classIds: e.classIds, added };
+    },
+    async deleteSitting(id, sittingId) {
+      const e = get(id);
+      const target = e.summary.sittings.find((s) => s.id === sittingId);
+      if (!target) throw Error('找不到場次');
+      if (target.results || target.pendingCleanup || (target.platformState && target.platformState !== 'prepared'))
+        throw Error('只有待公告且無使用紀錄的場次可以刪除');
+      e.summary.sittings = e.summary.sittings.filter((s) => s.id !== sittingId);
+      e.view.items.forEach((it) => {
+        if (usage[it.questionId]) usage[it.questionId].n = Math.max(0, usage[it.questionId].n - 1);
+      });
+      return { ok: true };
+    },
+    async deleteExam(id) {
+      const e = get(id);
+      if (e.summary.sittings.some((s) => s.results || s.pendingCleanup || (s.platformState && s.platformState !== 'prepared')))
+        throw Error('考卷已有使用紀錄，不能刪除');
+      const count = e.summary.sittings.length;
+      if (count) e.view.items.forEach((it) => {
+        if (usage[it.questionId]) usage[it.questionId].n = Math.max(0, usage[it.questionId].n - count);
+      });
+      exams.delete(id);
+      return { ok: true };
     },
     async updateSittingStart(id, sittingId, startsAt) {
       const e = get(id);
@@ -283,10 +347,14 @@ export function cloudZuvioApi(api: { call<T = any>(name: string, data?: any): Pr
     sample: false,
     pool: () => api.call('zuvioPool', { courseId }),
     createExam: (input) => api.call('zuvioCreateExam', { courseId, ...input }),
-    listExams: () => api.call('zuvioListExams', { courseId }),
+    listExams: (includeArchived) => api.call('zuvioListExams', { courseId, ...(includeArchived ? { includeArchived: true } : {}) }),
     listClassExams: (classId) => api.call('zuvioListExams', { courseId, classId }),
     getExam: (examId) => api.call('zuvioGetExam', { courseId, examId }),
     createSitting: (examId, s) => api.call('zuvioCreateSitting', { courseId, examId, ...s }),
+    createSittingBatch: (examId, input) => api.call('zuvioCreateSittingBatch', { courseId, examId, ...input }),
+    addExamClasses: (examId, addClassIds) => api.call('zuvioAddExamClasses', { courseId, examId, addClassIds }),
+    deleteSitting: (examId, sittingId) => api.call('zuvioDeleteSitting', { courseId, examId, sittingId }),
+    deleteExam: (examId) => api.call('zuvioDeleteExam', { courseId, examId }),
     updateSittingStart: (examId, sittingId, startsAt) => api.call('zuvioUpdateSittingStart', { courseId, examId, sittingId, startsAt }),
     async previewImport(examId, sittingId, parsed) {
       const r = await api.call<ImportPreview>('zuvioImportResults', { courseId, examId, sittingId, parsed });

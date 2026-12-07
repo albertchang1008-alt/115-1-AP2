@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import http from 'node:http';
+import path from 'node:path';
 import { test } from 'node:test';
 import { buildSync } from 'esbuild';
 import { chromium } from 'playwright';
@@ -285,11 +287,31 @@ test('第一段路由與開考流程：教師誤點學生連結不跳首頁、�
     await page.reload();
     await page.getByRole('heading', { name: '帳號或班級不符' }).waitFor();
 
-    // 390px 預設＋特大無溢出與按鈕高度檢查
-    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
-    assert.ok(overflow <= 1, `unexpected 390px overflow: ${overflow}`);
-    const btnHeights = await page.locator('.pq-student button').evaluateAll((els) => els.map((e) => e.getBoundingClientRect().height));
-    assert.ok(btnHeights.every((h) => h >= 44));
+    // 390px 預設＋特大（1.3x）閱讀規範檢查：文字字級、按鈕點擊高 >= 44px、無橫向溢出
+    for (const scale of ['default', 'xlarge'] as const) {
+      await page.evaluate((s) => {
+        document.documentElement.style.setProperty('--font-scale', s === 'xlarge' ? '1.3' : '1');
+      }, scale);
+      const metrics = await page.evaluate((s) => {
+        const minFactor = s === 'xlarge' ? 1.3 : 1;
+        const root = document.querySelector('[data-quiz-screen]')!;
+        const failed: string[] = [];
+        for (const el of root.querySelectorAll('h1,p,button')) {
+          const size = parseFloat(getComputedStyle(el).fontSize);
+          const req = el.matches('h1') ? 21 : 18;
+          if (size + 0.1 < req * minFactor) failed.push(`${el.tagName}:${size}`);
+          if (el.matches('button') && el.getBoundingClientRect().height < 44) failed.push(`btnH:${el.getBoundingClientRect().height}`);
+        }
+        if (document.documentElement.scrollWidth - innerWidth > 1) failed.push(`overflow:${document.documentElement.scrollWidth - innerWidth}`);
+        return failed;
+      }, scale);
+      assert.deepEqual(metrics, [], `390px ${scale} readability failed`);
+      const outDir = process.env.PQ_EVIDENCE_DIR;
+      if (outDir) {
+        fs.mkdirSync(outDir, { recursive: true });
+        await page.screenshot({ path: path.join(outDir, `student-error-390-${scale}.png`), animations: 'disabled' });
+      }
+    }
 
     assert.deepEqual(errors, []);
   } finally {

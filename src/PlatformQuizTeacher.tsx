@@ -12,7 +12,7 @@ import type { ClassExamSummary, ClassSitting } from './zuvioApi';
 import type { ClassDirectoryEntry } from './teacherClassDirectories';
 
 export type ListedQuiz = { exam: ClassExamSummary; sitting: ClassSitting };
-type TeacherAction = 'duration' | 'announce' | 'open' | 'extend' | 'extendStudent' | 'end' | 'makeup';
+type TeacherAction = 'duration' | 'announce' | 'withdraw' | 'open' | 'extend' | 'extendStudent' | 'end' | 'makeup';
 export const quizStatusLabels: Record<QuizState, string> = {
   prepared: '待公告', announced: '等待開放', open: '作答中', closing: '批改中', released: '成績已公布',
 };
@@ -375,7 +375,12 @@ export function PlatformQuizTeacher({ api, live = quizLive, courseId, className 
       <div className="pq-teacher-actions pq-primary-row">
         {state === 'prepared'
           ? <button type="button" className="primary" disabled={busy || unsavedDuration || !durationValid} onClick={() => void control('announce')}>公告給學生</button>
-          : <button type="button" className="primary" disabled={busy || unsavedDuration || !durationValid} onClick={() => void control('open')}>開放作答</button>}
+          : <>
+              <button type="button" className="primary" disabled={busy || unsavedDuration || !durationValid} onClick={() => void control('open')}>開放作答</button>
+              <button type="button" disabled={busy} onClick={() => {
+                if (window.confirm('確定撤回本場公告？學生將無法進入候考，但考卷與場次設定會保留。')) void control('withdraw');
+              }}>撤回公告</button>
+            </>}
         <span className="muted">現在開放將於 {time(now + data.quiz.baseSeconds * 1000)} 截止（限時 {formatQuizDurationText(data.quiz.baseSeconds)}）</span>
       </div>
       <div className="pq-student-entry">

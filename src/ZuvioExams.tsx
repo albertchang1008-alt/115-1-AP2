@@ -7,6 +7,7 @@ import { MOOD_STATES, type CareListEntry } from '../shared/zuvioExt';
 import { PlatformQuizTeacher, QuizClassDirectory, quizStatusLabels, type ListedQuiz } from './PlatformQuizTeacher';
 import { quizClassDirectory } from './teacherClassDirectories';
 import { formatQuizDurationText, parseTeacherQuizHash, teacherQuizHash, type QuizAnswerMode, type TeacherQuizOrigin } from '../shared/platformQuiz';
+import { isTestClass } from '../shared/answerIntegrity';
 import type { API } from './service';
 import { warmCallables } from './warmCallables';
 import { SAMPLE_POOL } from '../shared/zuvioSamplePool';
@@ -233,6 +234,7 @@ export default function ZuvioExams({ api, notify = () => {}, moodEnabled = true,
         syncHash('exams', '', id);
       }} />}
       {tab === 'exams' && !showingPlatformControl && <Exams api={api} notify={notify} open={openExam} revision={revision}
+        moodEnabled={moodEnabled}
         setOpen={(id) => { setOpenExam(id); syncHash('exams', '', id); }}
         onManageSitting={platform ? openSittingFromExam : undefined} />}
       {tab === 'report' && <Report api={api} initial={openExam} moodEnabled={moodEnabled} />}
@@ -415,39 +417,122 @@ function Make({ api, notify, done, platform }: { api: ZuvioApi; notify: (m: stri
 }
 
 // ---------------- 考卷與場次 ----------------
-function Exams({ api, notify, open, setOpen, revision = 0, onManageSitting }: {
+const isSittingDeletable = (s: Sitting, platform: boolean) =>
+  !s.results && !s.pendingCleanup && (!platform || !s.platformState || s.platformState === 'prepared');
+const canDeleteExamSummary = (e: ExamSummary) =>
+  e.sittings.every((s) => isSittingDeletable(s, e.answerMode === 'platform'));
+
+function Exams({ api, notify, open, setOpen, revision = 0, moodEnabled = true, onManageSitting }: {
   api: ZuvioApi; notify: (m: string) => void; open: string; setOpen: (id: string) => void;
-  revision?: number; onManageSitting?: (sitting: Sitting, exam: ExamSummary) => void;
+  revision?: number; moodEnabled?: boolean; onManageSitting?: (sitting: Sitting, exam: ExamSummary) => void;
 }) {
   const [list, setList] = useState<ExamSummary[]>();
-  const reload = () => api.listExams().then(setList);
+  const [filter, setFilter] = useState<'active' | 'archived'>('active');
+  const [confirmDelete, setConfirmDelete] = useState<ExamSummary | null>(null);
+  const [busy, setBusy] = useState(false);
+  const reload = () => api.listExams(true).then(setList);
   useEffect(() => { reload(); }, [api, revision]);
   if (!list) return <p className="muted">讀取中…</p>;
-  if (open) return <ExamDetail api={api} notify={notify} examId={open} revision={revision}
+  if (open) return <ExamDetail api={api} notify={notify} examId={open} revision={revision} moodEnabled={moodEnabled}
     onManageSitting={onManageSitting} back={() => { setOpen(''); reload(); }} />;
+  const activeExams = list.filter((e) => !e.archived);
+  const archivedExams = list.filter((e) => e.archived);
+  const shown = filter === 'active' ? activeExams : archivedExams;
   return (
     <section className="z-card">
-      <h3>考卷紀錄</h3>
-      {!list.length && <p className="muted">還沒有考卷。到「出題」建立第一份。</p>}
-      <table className="z-table"><thead><tr><th>建立日期</th><th>考卷名稱</th><th>題數</th><th>場次</th><th>已匯入成績</th><th /></tr></thead>
-        <tbody>{list.filter((e) => !e.archived).map((e) => (
+      <div className="z-row">
+        <h3 style={{ margin: 0 }}>考卷紀錄</h3>
+        <span className="z-sp" />
+        <button type="button" className={filter === 'active' ? 'primary' : ''} onClick={() => setFilter('active')}>
+          進行中（{activeExams.length}）
+        </button>
+        <button type="button" className={filter === 'archived' ? 'primary' : ''} onClick={() => setFilter('archived')}>
+          已封存（{archivedExams.length}）
+        </button>
+      </div>
+      {confirmDelete && (
+        <div className="z-warn" role="alertdialog" aria-label="確認刪除未使用考卷" style={{ marginBottom: 12 }}>
+          <p style={{ margin: '0 0 8px' }}>
+            確定要永久刪除未使用的考卷「<b>{confirmDelete.title}</b>」嗎？
+            {confirmDelete.sittings.length > 0
+              ? `將一併刪除 ${confirmDelete.sittings.length} 個未公告且無紀錄的場次（影響班級：${[...new Set(confirmDelete.sittings.flatMap((s) => s.classIds))].join('、')}）。`
+              : '目前尚無任何場次。'}
+          </p>
+          <div className="z-row" style={{ margin: 0 }}>
+            <button type="button" className="primary" disabled={busy} onClick={async () => {
+              setBusy(true);
+              try {
+                await api.deleteExam(confirmDelete.id);
+                setConfirmDelete(null);
+                notify('已刪除未使用考卷');
+                await reload();
+              } catch (error) {
+                notify((error as Error).message);
+              } finally {
+                setBusy(false);
+              }
+            }}>確認刪除考卷</button>
+            <button type="button" disabled={busy} onClick={() => setConfirmDelete(null)}>取消</button>
+          </div>
+        </div>
+      )}
+      {!shown.length && <p className="muted">{filter === 'active' ? '目前沒有進行中的考卷。到「出題」建立第一份。' : '目前沒有已封存的考卷。'}</p>}
+      {shown.length > 0 && <table className="z-table"><thead><tr><th>建立日期</th><th>考卷名稱</th><th>題數</th><th>場次</th><th>成績</th><th /></tr></thead>
+        <tbody>{shown.map((e) => (
           <tr key={e.id}><td>{new Date(e.createdAt).toLocaleDateString('zh-TW')}</td><td>{e.title}</td><td>{e.count}</td><td>{e.sittings.length}</td><td>{e.sittings.filter((s) => s.results).length}</td>
-            <td><button onClick={() => setOpen(e.id)}>開啟</button></td></tr>
-        ))}</tbody></table>
+            <td>
+              <div className="z-row" style={{ margin: 0, gap: 6 }}>
+                <button type="button" onClick={() => setOpen(e.id)}>開啟</button>
+                {e.archived
+                  ? <button type="button" disabled={busy} onClick={async () => {
+                    setBusy(true);
+                    try { await api.archive(e.id, false); notify('已還原考卷'); await reload(); }
+                    catch (err) { notify((err as Error).message); }
+                    finally { setBusy(false); }
+                  }}>還原</button>
+                  : <button type="button" disabled={busy} onClick={async () => {
+                    if (!confirm(`確定封存「${e.title}」？封存後仍可查看舊報表並隨時還原。`)) return;
+                    setBusy(true);
+                    try { await api.archive(e.id, true); notify('已封存考卷'); await reload(); }
+                    catch (err) { notify((err as Error).message); }
+                    finally { setBusy(false); }
+                  }}>封存</button>}
+                {canDeleteExamSummary(e) && (
+                  <button type="button" disabled={busy} onClick={() => setConfirmDelete(e)}>刪除考卷</button>
+                )}
+              </div>
+            </td></tr>
+        ))}</tbody></table>}
     </section>
   );
 }
 
-function ExamDetail({ api, notify, examId, back, classScope, sittingScope, className, onChanged, revision = 0, onManageSitting }: {
+type BatchDraftRow = { classId: string; label: string; date: string; durationSeconds: number };
+
+function ExamDetail({ api, notify, examId, back, classScope, sittingScope, className, onChanged, revision = 0, moodEnabled = true, onManageSitting }: {
   api: ZuvioApi; notify: (m: string) => void; examId: string; back: () => void;
   classScope?: string; sittingScope?: string; className?: string; onChanged?: () => void;
-  revision?: number; onManageSitting?: (sitting: Sitting, exam: ExamSummary) => void;
+  revision?: number; moodEnabled?: boolean; onManageSitting?: (sitting: Sitting, exam: ExamSummary) => void;
 }) {
   const [d, setD] = useState<Awaited<ReturnType<ZuvioApi['getExam']>>>();
   const [newS, setNewS] = useState({ label: '', date: today(), classIds: [] as string[] });
+  const [batchDefaults, setBatchDefaults] = useState({ date: today(), durationSeconds: 0 });
+  const [batchRows, setBatchRows] = useState<BatchDraftRow[]>([]);
+  const [batchRequestId, setBatchRequestId] = useState(() => uuid());
+  const [batchBusy, setBatchBusy] = useState(false);
+  const [addOpen, setAddOpen] = useState(false);
+  const [poolInfo, setPoolInfo] = useState<{ classes: string[]; unitClasses?: Record<string, string[]> }>();
+  const [addSelection, setAddSelection] = useState<string[]>([]);
+  const [confirmSitting, setConfirmSitting] = useState<Sitting | null>(null);
+  const [confirmDeleteExam, setConfirmDeleteExam] = useState(false);
+  const [showReport, setShowReport] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [importing, setImporting] = useState<string>('');
   const [durationSeconds, setDurationSeconds] = useState<number>();
-  const reload = () => api.getExam(examId).then(setD);
+  const reload = () => api.getExam(examId).then((res) => {
+    setD(res);
+    setBatchDefaults((prev) => prev.durationSeconds ? prev : { ...prev, durationSeconds: res.view.items.length * 30 });
+  });
   useEffect(() => { reload(); }, [examId, revision]);
   if (!d) return <p className="muted">讀取中…</p>;
   const platform = d.summary.answerMode === 'platform';
@@ -455,6 +540,72 @@ function ExamDetail({ api, notify, examId, back, classScope, sittingScope, class
   const effectiveDuration = durationSeconds ?? d.view.items.length * 30;
   const durMins = Math.floor(effectiveDuration / 60);
   const durSecs = effectiveDuration % 60;
+  const defaultBatchDur = batchDefaults.durationSeconds || d.view.items.length * 30;
+  const batchDefMins = Math.floor(defaultBatchDur / 60);
+  const batchDefSecs = defaultBatchDur % 60;
+  const nextLabelForClass = (cl: string) => {
+    const count = d.summary.sittings.filter((s) => s.classIds.includes(cl)).length + 1;
+    return `${cl} 第${count}次`;
+  };
+  const toggleBatchClass = (cl: string, checked: boolean) => {
+    setBatchRequestId(uuid());
+    setBatchRows((prev) => checked
+      ? (prev.some((r) => r.classId === cl) ? prev : [...prev, { classId: cl, label: nextLabelForClass(cl), date: batchDefaults.date, durationSeconds: defaultBatchDur }])
+      : prev.filter((r) => r.classId !== cl));
+  };
+  const updateBatchRow = (cl: string, patch: Partial<BatchDraftRow>) => {
+    setBatchRequestId(uuid());
+    setBatchRows((prev) => prev.map((r) => (r.classId === cl ? { ...r, ...patch } : r)));
+  };
+  const applyBatchDefaults = () => {
+    setBatchRequestId(uuid());
+    setBatchRows((prev) => prev.map((r) => ({ ...r, date: batchDefaults.date, durationSeconds: defaultBatchDur })));
+  };
+  async function createBatchSittings() {
+    if (!batchRows.length || batchBusy) return;
+    setBatchBusy(true);
+    try {
+      const res = await api.createSittingBatch(examId, {
+        requestId: batchRequestId,
+        items: batchRows.map((r) => ({ ...r, label: r.label.trim() })),
+      });
+      notify(res.idempotent ? `已載入 ${res.sittings.length} 個場次` : `已批次建立 ${res.sittings.length} 個待公告場次`);
+      setBatchRows([]);
+      setBatchRequestId(uuid());
+      await reload();
+      onChanged?.();
+    } catch (error) {
+      notify((error as Error).message);
+    } finally {
+      setBatchBusy(false);
+    }
+  }
+  async function openAddClasses() {
+    setAddOpen((v) => !v);
+    if (!poolInfo && typeof api.pool === 'function') {
+      try {
+        const p = await api.pool();
+        setPoolInfo({ classes: p.classes, unitClasses: p.unitClasses });
+      } catch (error) {
+        notify((error as Error).message);
+      }
+    }
+  }
+  async function submitAddClasses() {
+    if (!addSelection.length || busy) return;
+    setBusy(true);
+    try {
+      const res = await api.addExamClasses(examId, addSelection);
+      notify(res.added.length ? `已追加班級：${res.added.join('、')}` : '沒有新增班級');
+      setAddSelection([]);
+      setAddOpen(false);
+      await reload();
+    } catch (error) {
+      notify((error as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
   async function addSitting() {
     if (!newS.label.trim() || !newS.classIds.length) return notify('請填場次名稱並選班級');
     try {
@@ -475,14 +626,129 @@ function ExamDetail({ api, notify, examId, back, classScope, sittingScope, class
     }
     reload();
   }
+  const hasTestClass = d.classIds.some(isTestClass);
+  const hasFormalClass = d.classIds.some((c) => !isTestClass(c));
+  const addableClasses = (poolInfo?.classes || []).filter((cl) => !d.classIds.includes(cl));
+  const examUnitIds = [...new Set(d.view.items.map((it) => it.unitId))];
+  const deletableExam = !sittingScope && canDeleteExamSummary(d.summary);
+  const hasAnyResults = d.summary.sittings.some((s) => s.results);
   return (
     <>
-      <div className="z-row"><button onClick={back}>{className ? '← ' + className + '的小考' : '← 考卷列表'}</button><span className="z-sp" />{d.csv ? <button onClick={() => download(fileName(d.summary.title), d.csv!)}>重新下載 CSV</button> : !platform && <span className="z-warn">有 {d.masked} 題已列為正式測驗保留題，不能重新下載</span>}</div>
+      <div className="z-row">
+        <button onClick={back}>{className ? '← ' + className + '的小考' : '← 考卷列表'}</button>
+        <span className="z-sp" />
+        {!sittingScope && hasAnyResults && (
+          <button type="button" onClick={() => setShowReport((v) => !v)}>{showReport ? '收合報表' : '查看本卷報表'}</button>
+        )}
+        {!sittingScope && (
+          d.summary.archived
+            ? <button type="button" disabled={busy} onClick={async () => {
+              setBusy(true);
+              try { await api.archive(examId, false); notify('已還原考卷'); await reload(); }
+              catch (err) { notify((err as Error).message); }
+              finally { setBusy(false); }
+            }}>還原考卷</button>
+            : <button type="button" disabled={busy} onClick={async () => {
+              if (!confirm(`確定封存「${d.summary.title}」？封存後仍可查看舊報表並隨時還原。`)) return;
+              setBusy(true);
+              try { await api.archive(examId, true); notify('已封存考卷'); await reload(); }
+              catch (err) { notify((err as Error).message); }
+              finally { setBusy(false); }
+            }}>封存考卷</button>
+        )}
+        {deletableExam && <button type="button" disabled={busy} onClick={() => setConfirmDeleteExam(true)}>刪除考卷</button>}
+        {d.csv ? <button onClick={() => download(fileName(d.summary.title), d.csv!)}>重新下載 CSV</button> : !platform && <span className="z-warn">有 {d.masked} 題已列為正式測驗保留題，不能重新下載</span>}
+      </div>
+      {confirmDeleteExam && (
+        <section className="z-card z-warn" role="alertdialog" aria-label="確認刪除考卷">
+          <p style={{ margin: '0 0 8px' }}>
+            確定刪除「<b>{d.summary.title}</b>」？
+            {d.summary.sittings.length
+              ? `將同時移除 ${d.summary.sittings.length} 個尚未公告且無任何紀錄的場次（${d.summary.sittings.map((s) => s.label).join('、')}）。`
+              : '此考卷尚無任何場次。'}
+          </p>
+          <div className="z-row" style={{ margin: 0 }}>
+            <button type="button" className="primary" disabled={busy} onClick={async () => {
+              setBusy(true);
+              try {
+                await api.deleteExam(examId);
+                notify('已刪除未使用考卷');
+                back();
+              } catch (err) {
+                notify((err as Error).message);
+              } finally {
+                setBusy(false);
+              }
+            }}>確認刪除考卷</button>
+            <button type="button" disabled={busy} onClick={() => setConfirmDeleteExam(false)}>取消</button>
+          </div>
+        </section>
+      )}
       <section className="z-card">
-        <h3>{d.summary.title}</h3>
-        <p className="muted">{d.view.items.length} 題・每題 {d.view.score} 分・可使用班級：{d.classIds.join('、')}{platform ? '・平台作答' : '・重新下載的檔案與建立時完全相同'}</p>
+        <h3>{d.summary.title}{d.summary.archived ? '（已封存）' : ''}</h3>
+        <div className="z-row" style={{ marginTop: 0 }}>
+          <span className="muted">{d.view.items.length} 題・每題 {d.view.score} 分・可使用班級：{d.classIds.join('、')}{platform ? '・平台作答' : '・重新下載的檔案與建立時完全相同'}</span>
+          {!sittingScope && !d.summary.archived && (
+            <button type="button" onClick={() => void openAddClasses()}>{addOpen ? '取消追加班級' : '追加可使用班級'}</button>
+          )}
+        </div>
+        {addOpen && (
+          <div className="z-card" style={{ background: '#f8fafc' }}>
+            <h4 style={{ marginTop: 0 }}>追加可使用班級</h4>
+            <p className="muted" style={{ marginTop: 0 }}>保留既有題目、版本、配分與已建場次；系統會驗證各新增班級是否看得到這份考卷的所有次單元。</p>
+            {!poolInfo ? <p className="muted">讀取班級名單…</p>
+              : !addableClasses.length ? <p className="muted">目前沒有可追加的其他已發布班級。</p>
+              : <>
+                <div className="z-row">
+                  {addableClasses.map((cl) => {
+                    const mixBlocked = platform && ((hasTestClass && !isTestClass(cl)) || (hasFormalClass && isTestClass(cl)));
+                    const missingUnits = poolInfo.unitClasses
+                      ? examUnitIds.filter((uid) => !poolInfo.unitClasses![uid]?.includes(cl))
+                      : [];
+                    return (
+                      <label key={cl} className="z-check">
+                        <input type="checkbox" disabled={mixBlocked} checked={addSelection.includes(cl)}
+                          onChange={(e) => setAddSelection(e.target.checked ? [...addSelection, cl] : addSelection.filter((x) => x !== cl))} />
+                        <span>{cl}</span>
+                        {mixBlocked && <small className="muted">（測試班與正式班須分開）</small>}
+                        {!mixBlocked && missingUnits.length > 0 && <small className="z-warn">缺少 {missingUnits.length} 個次單元權限</small>}
+                      </label>
+                    );
+                  })}
+                </div>
+                <button type="button" className="primary" disabled={!addSelection.length || busy} onClick={() => void submitAddClasses()}>
+                  確認追加（{addSelection.length} 班）
+                </button>
+              </>}
+          </div>
+        )}
         <h4>場次</h4>
-        <table className="z-table"><thead><tr><th>場次</th><th>日期</th><th>{platform ? '狀態／開考時間' : '開考時間'}</th><th>班級</th><th>成績</th><th /></tr></thead>
+        {confirmSitting && (
+          <div className="z-warn" role="alertdialog" aria-label="確認刪除場次" style={{ marginBottom: 10 }}>
+            <p style={{ margin: '0 0 8px' }}>
+              確定刪除「<b>{confirmSitting.label}</b>」（班級：{confirmSitting.classIds.join('、')}）？
+              僅刪除這一個未公告且無使用紀錄的場次；共用考卷與其他班級場次不受影響。
+            </p>
+            <div className="z-row" style={{ margin: 0 }}>
+              <button type="button" className="primary" disabled={busy} onClick={async () => {
+                setBusy(true);
+                try {
+                  await api.deleteSitting(examId, confirmSitting.id);
+                  setConfirmSitting(null);
+                  notify('已刪除未使用場次');
+                  await reload();
+                  onChanged?.();
+                } catch (err) {
+                  notify((err as Error).message);
+                } finally {
+                  setBusy(false);
+                }
+              }}>確認刪除場次</button>
+              <button type="button" disabled={busy} onClick={() => setConfirmSitting(null)}>取消</button>
+            </div>
+          </div>
+        )}
+        <table className="z-table z-sittings-table"><thead><tr><th>場次</th><th>日期</th><th>{platform ? '狀態／開考時間' : '開考時間'}</th><th>班級</th><th>成績</th><th /></tr></thead>
           <tbody>{sittings.map((s) => (
             <tr key={s.id}><td>{s.label}</td><td>{s.date}</td>
               <td>
@@ -510,29 +776,88 @@ function ExamDetail({ api, notify, examId, back, classScope, sittingScope, class
               <td>{classScope || s.classIds.join('、')}</td>
               <td>{s.results ? (platform ? '已批改 ' : '已匯入 ') + s.results.matched + ' 人' : <span className="muted">{platform ? '尚無成績' : '尚未匯入'}</span>}</td>
               <td>{platform
-                ? (onManageSitting
-                    ? <button type="button" onClick={() => onManageSitting(s, d.summary)}>管理本班場次</button>
-                    : '從班級小考管理')
+                ? <div className="z-row" style={{ margin: 0, gap: 6 }}>
+                    {onManageSitting ? <button type="button" onClick={() => onManageSitting(s, d.summary)}>管理本班場次</button> : '從班級小考管理'}
+                    {!sittingScope && !d.summary.archived && isSittingDeletable(s, true) && (
+                      <button type="button" disabled={busy} onClick={() => setConfirmSitting(s)}>刪除場次</button>
+                    )}
+                  </div>
                 : <><button onClick={() => setImporting(s.id)}>{s.results ? '重新匯入' : '匯入成績'}</button>
                   {s.results && <button onClick={async () => { if (confirm('刪除這一場的成績？')) { await api.deleteResults(examId, s.id); reload(); onChanged?.(); } }}>刪除成績</button>}
                   {s.pendingCleanup && <button onClick={() => void cleanupResults(s.id)}>清理殘留成績</button>}
+                  {!sittingScope && !d.summary.archived && isSittingDeletable(s, false) && (
+                    <button type="button" disabled={busy} onClick={() => setConfirmSitting(s)}>刪除場次</button>
+                  )}
                   <button onClick={async () => { if (confirm('清除這一場的情緒簽到紀錄？')) { await api.deleteMood(examId, s.id); notify('已清除情緒紀錄'); } }}>刪情緒</button></>}</td></tr>
           ))}</tbody></table>
-        {!sittingScope && <div className="z-row z-new">
+        {!sittingScope && !d.summary.archived && platform && (
+          <div className="z-new">
+            <h4 style={{ marginTop: 8 }}>同卷批次建立場次（每班獨立場次，建立後停在待公告）</h4>
+            <div className="z-row">
+              <span>選取班級：</span>
+              {d.classIds.map((cl) => (
+                <label key={cl} className="z-check">
+                  <input type="checkbox" checked={batchRows.some((r) => r.classId === cl)}
+                    onChange={(e) => toggleBatchClass(cl, e.target.checked)} />
+                  {cl}
+                </label>
+              ))}
+              <button type="button" onClick={() => {
+                setBatchRequestId(uuid());
+                setBatchRows(d.classIds.map((cl) => ({ classId: cl, label: nextLabelForClass(cl), date: batchDefaults.date, durationSeconds: defaultBatchDur })));
+              }}>全選班級</button>
+              {batchRows.length > 0 && <button type="button" onClick={() => { setBatchRequestId(uuid()); setBatchRows([]); }}>清除</button>}
+            </div>
+            <div className="z-row">
+              <label>預設日期<input type="date" value={batchDefaults.date}
+                onChange={(e) => setBatchDefaults({ ...batchDefaults, date: e.target.value })} /></label>
+              <label>預設限時（分）<input type="number" min="0" max="240" value={batchDefMins}
+                onChange={(e) => setBatchDefaults({ ...batchDefaults, durationSeconds: Math.max(0, Math.min(240, Math.floor(Number(e.target.value) || 0))) * 60 + batchDefSecs })} /></label>
+              <label>預設限時（秒）<input type="number" min="0" max="59" value={batchDefSecs}
+                onChange={(e) => setBatchDefaults({ ...batchDefaults, durationSeconds: batchDefMins * 60 + Math.max(0, Math.min(59, Math.floor(Number(e.target.value) || 0))) })} /></label>
+              <span className="muted">{formatQuizDurationText(defaultBatchDur)}</span>
+              {batchRows.length > 0 && <button type="button" onClick={applyBatchDefaults}>套用預設到已選班級</button>}
+            </div>
+            {batchRows.length > 0 && (
+              <>
+                <table className="z-table" aria-label="批次建場預覽">
+                  <thead><tr><th>班級</th><th>場次名稱</th><th>日期</th><th>限時（分）</th><th>限時（秒）</th><th>預覽</th></tr></thead>
+                  <tbody>{batchRows.map((row) => {
+                    const rm = Math.floor(row.durationSeconds / 60);
+                    const rs = row.durationSeconds % 60;
+                    return <tr key={row.classId}>
+                      <td><b>{row.classId}</b></td>
+                      <td><input aria-label={`${row.classId} 場次名稱`} value={row.label} maxLength={40}
+                        onChange={(e) => updateBatchRow(row.classId, { label: e.target.value })} /></td>
+                      <td><input type="date" aria-label={`${row.classId} 日期`} value={row.date}
+                        onChange={(e) => updateBatchRow(row.classId, { date: e.target.value })} /></td>
+                      <td><input type="number" min="0" max="240" aria-label={`${row.classId} 限時（分）`} value={rm}
+                        onChange={(e) => updateBatchRow(row.classId, { durationSeconds: Math.max(0, Math.min(240, Math.floor(Number(e.target.value) || 0))) * 60 + rs })} /></td>
+                      <td><input type="number" min="0" max="59" aria-label={`${row.classId} 限時（秒）`} value={rs}
+                        onChange={(e) => updateBatchRow(row.classId, { durationSeconds: rm * 60 + Math.max(0, Math.min(59, Math.floor(Number(e.target.value) || 0))) })} /></td>
+                      <td className="muted">{formatQuizDurationText(row.durationSeconds)}</td>
+                    </tr>;
+                  })}</tbody>
+                </table>
+                <div className="z-row">
+                  <button type="button" className="primary" disabled={batchBusy || batchRows.some((r) => !r.label.trim() || r.durationSeconds < 1)}
+                    onClick={() => void createBatchSittings()}>
+                    批次建立場次（{batchRows.length} 班）
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        )}
+        {!sittingScope && !d.summary.archived && !platform && <div className="z-row z-new">
           <label>新增場次<input placeholder="例：乙班 第1次" value={newS.label} onChange={(e) => setNewS({ ...newS, label: e.target.value })} /></label>
           <label>日期<input type="date" value={newS.date} onChange={(e) => setNewS({ ...newS, date: e.target.value })} /></label>
-          {d.classIds.map((c) => <label key={c} className="z-check"><input type={platform ? 'radio' : 'checkbox'} name={platform ? 'platform-class' : undefined} checked={newS.classIds.includes(c)} onChange={(e) => setNewS({ ...newS, classIds: platform ? [c] : e.target.checked ? [...newS.classIds, c] : newS.classIds.filter((x) => x !== c) })} />{c}</label>)}
-          {platform && <>
-            <label>限時（分）<input type="number" min="0" max="240" value={durMins}
-              onChange={(event) => setDurationSeconds(Math.max(0, Math.min(240, Math.floor(Number(event.target.value) || 0))) * 60 + durSecs)} /></label>
-            <label>限時（秒）<input type="number" min="0" max="59" value={durSecs}
-              onChange={(event) => setDurationSeconds(durMins * 60 + Math.max(0, Math.min(59, Math.floor(Number(event.target.value) || 0))))} /></label>
-            <span className="muted">{formatQuizDurationText(effectiveDuration)}</span>
-          </>}
+          {d.classIds.map((c) => <label key={c} className="z-check"><input type="checkbox" checked={newS.classIds.includes(c)} onChange={(e) => setNewS({ ...newS, classIds: e.target.checked ? [...newS.classIds, c] : newS.classIds.filter((x) => x !== c) })} />{c}</label>)}
           <button onClick={addSitting}>新增</button>
         </div>}
         {!platform && <p className="muted">再考一次時，請在 Zuvio 複製一份新考卷或重新匯入同一個 CSV，不要重新開放舊考卷，以免匯出檔只剩最後一次作答。</p>}
       </section>
+      {showReport && !sittingScope && <Report api={api} initial={examId} moodEnabled={moodEnabled} />}
       {importing && <ImportPanel api={api} notify={notify} view={d.view} examId={examId} sitting={d.summary.sittings.find((s) => s.id === importing)!} close={() => { setImporting(''); reload(); onChanged?.(); }} />}
       <section className="z-card">
         <h4>{platform ? '題目（報表順序）' : '題目（依 Zuvio 顯示順序）'}</h4>
@@ -603,7 +928,7 @@ export function Report({ api, initial, moodEnabled = true, classScope, sittingSc
 
   useEffect(() => {
     let alive = true;
-    const request = classScope ? api.listClassExams(classScope) : api.listExams();
+    const request = classScope ? api.listClassExams(classScope) : api.listExams(true);
     request.then((l) => {
       if (!alive) return;
       setList(l);
@@ -675,7 +1000,7 @@ export function Report({ api, initial, moodEnabled = true, classScope, sittingSc
     <>
       <section className="z-card">
         <div className="z-row" style={{ flexWrap: 'wrap', gap: 8 }}>
-          {!classScope && <label>考卷<select value={examId} onChange={(e) => setExamId(e.target.value)}>{list.map((e) => <option key={e.id} value={e.id}>{e.title}</option>)}</select></label>}
+          {!classScope && <label>考卷<select value={examId} onChange={(e) => setExamId(e.target.value)}>{list.map((e) => <option key={e.id} value={e.id}>{e.title}{(e as ExamSummary).archived ? '（已封存）' : ''}</option>)}</select></label>}
           {!classScope && classes.length > 1 && <label>班級<select value={cls} onChange={(e) => setCls(e.target.value)}><option value="">全部</option>{classes.map((c) => <option key={c}>{c}</option>)}</select></label>}
           {moodOn && (
             <label>高分門檻 (%)<input type="number" min={0} max={100} value={threshold} onChange={(e) => setThreshold(Math.max(0, Math.min(100, Number(e.target.value) || 0)))} style={{ width: 64 }} /></label>

@@ -2,6 +2,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const path = require('node:path');
+const { randomUUID } = require('node:crypto');
 const { createZuvioHandlers } = require('../lib/functions/src/zuvioExams.js');
 const { parseZuvioMatrix } = require('../lib/shared/zuvio.js');
 const { fakeZuvioExport } = require('../lib/shared/zuvioSample.js');
@@ -26,13 +27,14 @@ function memoryDb() {
   function collection(p, filters = [], order = null, lim = Infinity) {
     const q = {
       path: p,
-      doc: (id) => ref(p + '/' + id),
+      doc: (id = randomUUID()) => ref(p + '/' + id),
       where: (f, op, v) => collection(p, [...filters, [f, op, v]], order, lim),
       orderBy: (f, dir = 'asc') => collection(p, filters, [f, dir], lim),
       limit: (n) => collection(p, filters, order, n),
       async get() {
         let docs = [...data.keys()].filter((k) => k.startsWith(p + '/') && k.split('/').length === p.split('/').length + 1).map(snap);
-        docs = docs.filter((d) => filters.every(([f, op, v]) => op === '==' && d.data()[f] === v));
+        docs = docs.filter((d) => filters.every(([f, op, v]) =>
+          op === '==' ? d.data()[f] === v : op === 'in' ? Array.isArray(v) && v.includes(d.data()[f]) : false));
         if (order) docs.sort((a, b) => (a.data()[order[0]] > b.data()[order[0]] ? 1 : -1) * (order[1] === 'desc' ? -1 : 1));
         docs = docs.slice(0, lim);
         ops.reads += Math.max(1, docs.length);
@@ -57,8 +59,9 @@ function memoryDb() {
         const w = [];
         const r = await fn({
           get: (x) => x.get(),
+          getAll: (...refs) => Promise.all(refs.map((x) => x.get())),
           create: (r, v) => { if (data.has(r.path)) throw Error('already exists'); w.push(() => data.set(r.path, clone(v))); },
-          set: (r, v) => w.push(() => data.set(r.path, clone(v))),
+          set: (r, v, opt) => w.push(() => data.set(r.path, opt?.merge ? { ...(data.get(r.path) || {}), ...clone(v) } : clone(v))),
           update: (r, v) => w.push(() => data.set(r.path, { ...data.get(r.path), ...clone(v) })),
           delete: (r) => w.push(() => data.delete(r.path)),
         });
@@ -265,4 +268,171 @@ test('輸入界限：超量學生、超大 payload、非法鍵', async () => {
   const evil = { title: 'x', summaryIds: [], problems: [], blocks: [{ n: 1, stem: 'x', score: '5', correctNo: 1, options: [], responses: [{ studentId: '__proto__', answerText: '', row: 1 }] }] };
   await assert.rejects(f.call('zuvioImportResults', f.T, { examId: uuid(1), sittingId: s.id, parsed: evil }), /學號/);
   await assert.rejects(f.call('zuvioImportResults', f.T, { examId: uuid(1), sittingId: s.id, parsed: { ...big, title: 'x'.repeat(1_100_000) } }), /1 MB/);
+});
+
+function setupPlatform() {
+  const f = setup();
+  const c = f.db.data.get('courses/C');
+  c.published.classIds = ['甲', '乙', '丙', 'test'];
+  c.published.classNames = { 甲: '甲班', 乙: '乙班', 丙: '丙班', test: '測試班' };
+  c.published.classUnits = {
+    甲: ['resp', 'kidney'],
+    乙: ['resp', 'kidney'],
+    丙: ['resp'], // 丙班看不到 kidney
+    test: ['resp', 'kidney'],
+  };
+  for (let i = 1; i <= 5; i++) {
+    const sid = 'P' + String(i).padStart(3, '0');
+    const email = `p${i}@ctcn.edu.tw`;
+    f.db.data.set(`courses/C/studentIds/${sid}`, { email });
+    f.db.data.set(`enrollments/C__${email}`, { courseId: 'C', studentId: sid, classId: '丙', enabled: true, email, name: '丙生' + i });
+  }
+  return f;
+}
+
+test('第二段：同卷三班批次建場、失敗原子回滾、冪等重送與使用統計', async () => {
+  const f = setupPlatform();
+  const pool = await f.call('zuvioPool', f.T, {});
+  const respItems = pool.entries.filter((e) => e.unitId === 'resp').slice(0, 3)
+    .map((e) => ({ questionId: e.question.id, unitId: e.unitId, version: e.version, optionOrder: ['a', 'b', 'c', 'd'] }));
+  const exId = uuid(10);
+  await f.call('zuvioCreateExam', f.T, { examId: exId, title: '三班小考', score: 5, classIds: ['甲', '乙', '丙'], items: respItems, answerMode: 'platform' });
+
+  // 含未發布班級或無效限時時，整批失敗且不留部分場次或控制文件
+  await assert.rejects(f.call('zuvioCreateSittingBatch', f.T, {
+    examId: exId,
+    requestId: uuid(11),
+    items: [
+      { classId: '甲', label: '甲 第1次', date: '2026-12-07', durationSeconds: 600 },
+      { classId: '丁', label: '丁 第1次', date: '2026-12-07', durationSeconds: 600 },
+    ],
+  }));
+  await assert.rejects(f.call('zuvioCreateSittingBatch', f.T, {
+    examId: exId,
+    requestId: uuid(12),
+    items: [
+      { classId: '甲', label: '甲 第1次', date: '2026-12-07', durationSeconds: 600 },
+      { classId: '乙', label: '乙 第1次', date: '2026-12-07', durationSeconds: 0 },
+    ],
+  }));
+  assert.equal((await f.call('zuvioGetExam', f.T, { examId: exId })).summary.sittings.length, 0);
+  assert.equal([...f.db.data.keys()].filter((k) => k.includes('/platformQuizzes/')).length, 0);
+
+  // 一次建三班，各班獨立 ID 與覆寫限時，皆停在 prepared；重送同 requestId 不重複
+  const batchReq = {
+    examId: exId,
+    requestId: uuid(13),
+    items: [
+      { classId: '甲', label: '甲 第1次', date: '2026-12-07', durationSeconds: 600 },
+      { classId: '乙', label: '乙 第1次', date: '2026-12-08', durationSeconds: 990 },
+      { classId: '丙', label: '丙 第1次', date: '2026-12-09', durationSeconds: 450 },
+    ],
+  };
+  const first = await f.call('zuvioCreateSittingBatch', f.T, batchReq);
+  assert.equal(first.sittings.length, 3);
+  assert.equal(new Set(first.sittings.map((s) => s.id)).size, 3);
+  assert.ok(first.sittings.every((s) => s.platformState === 'prepared'));
+  const retry = await f.call('zuvioCreateSittingBatch', f.T, batchReq);
+  assert.equal(retry.idempotent, true);
+  assert.deepEqual(retry.sittings.map((s) => s.id), first.sittings.map((s) => s.id));
+  const poolAfter = await f.call('zuvioPool', f.T, {});
+  assert.equal(poolAfter.usage[respItems[0].questionId].n, 3);
+});
+
+test('第二段：追加可使用班級驗證次單元權限與測試班隔離，並保留原建立冪等契約', async () => {
+  const f = setupPlatform();
+  const pool = await f.call('zuvioPool', f.T, {});
+  const kidneyItem = pool.entries.find((e) => e.unitId === 'kidney');
+  const respItem = pool.entries.find((e) => e.unitId === 'resp');
+  const items = [kidneyItem, respItem].map((e) => ({ questionId: e.question.id, unitId: e.unitId, version: e.version, optionOrder: ['a', 'b', 'c', 'd'] }));
+  const exId = uuid(20);
+  await f.call('zuvioCreateExam', f.T, { examId: exId, title: '腎臟加呼吸', score: 5, classIds: ['甲'], items, answerMode: 'platform' });
+
+  // 丙班看不到 kidney，錯誤應指出班級與次單元名稱
+  await assert.rejects(f.call('zuvioAddExamClasses', f.T, { examId: exId, addClassIds: ['丙'] }), /丙班.*腎臟/);
+  // 不可把測試班混入正式班平台考卷
+  await assert.rejects(f.call('zuvioAddExamClasses', f.T, { examId: exId, addClassIds: ['test'] }), /分開/);
+
+  // 乙班看得到所有次單元 -> 成功追加；既有建立請求重送仍冪等
+  const added = await f.call('zuvioAddExamClasses', f.T, { examId: exId, addClassIds: ['乙'] });
+  assert.deepEqual(added.classIds, ['甲', '乙']);
+  const retryCreate = await f.call('zuvioCreateExam', f.T, { examId: exId, title: '腎臟加呼吸', score: 5, classIds: ['甲'], items, answerMode: 'platform' });
+  assert.equal(retryCreate.examId, exId);
+  const got = await f.call('zuvioGetExam', f.T, { examId: exId });
+  assert.deepEqual(got.classIds, ['甲', '乙']);
+});
+
+test('第二段：刪除未使用場次與考卷、撤回公告、並發競態與封存還原', async () => {
+  const f = setupPlatform();
+  const pool = await f.call('zuvioPool', f.T, {});
+  const respItems = pool.entries.filter((e) => e.unitId === 'resp').slice(0, 2)
+    .map((e) => ({ questionId: e.question.id, unitId: e.unitId, version: e.version, optionOrder: ['a', 'b', 'c', 'd'] }));
+  const exId = uuid(30);
+  await f.call('zuvioCreateExam', f.T, { examId: exId, title: '清理測試卷', score: 5, classIds: ['甲', '乙'], items: respItems, answerMode: 'platform' });
+  const { sittings } = await f.call('zuvioCreateSittingBatch', f.T, {
+    examId: exId,
+    requestId: uuid(31),
+    items: [
+      { classId: '甲', label: '甲 場', date: '2026-12-07', durationSeconds: 600 },
+      { classId: '乙', label: '乙 場', date: '2026-12-07', durationSeconds: 600 },
+    ],
+  });
+  const [sA, sB] = sittings;
+
+  // 公告甲場與乙場後，甲場撤回公告只清甲場訊號，乙場訊號與資料保留
+  const tA = await f.call('quizTeacherGet', f.T, { sittingId: sA.id });
+  const tB = await f.call('quizTeacherGet', f.T, { sittingId: sB.id });
+  await f.call('quizControl', f.T, { sittingId: sA.id, action: 'announce', ctl: tA.quiz.ctl, round: 0 });
+  await f.call('quizControl', f.T, { sittingId: sB.id, action: 'announce', ctl: tB.quiz.ctl, round: 0 });
+  assert.ok(f.db.data.has('quizSignals/C_甲'));
+  assert.ok(f.db.data.has('quizSignals/C_乙'));
+
+  // 已公告時不得直接刪除場次或考卷
+  await assert.rejects(f.call('zuvioDeleteSitting', f.T, { examId: exId, sittingId: sA.id }), /撤回/);
+  await assert.rejects(f.call('zuvioDeleteExam', f.T, { examId: exId }), /撤回/);
+
+  // 撤回甲場公告 -> 清掉甲場訊號，乙場訊號仍存在；此時可刪除甲場且乙場不受影響
+  const tA2 = await f.call('quizTeacherGet', f.T, { sittingId: sA.id });
+  await f.call('quizControl', f.T, { sittingId: sA.id, action: 'withdraw', ctl: tA2.quiz.ctl, round: 0 });
+  assert.equal(f.db.data.has('quizSignals/C_甲'), false);
+  assert.equal(f.db.data.get('quizSignals/C_乙').sittingId, sB.id);
+
+  await f.call('zuvioDeleteSitting', f.T, { examId: exId, sittingId: sA.id });
+  const afterDelA = await f.call('zuvioGetExam', f.T, { examId: exId });
+  assert.deepEqual(afterDelA.summary.sittings.map((s) => s.id), [sB.id]);
+  assert.equal((await f.call('zuvioPool', f.T, {})).usage[respItems[0].questionId].n, 1);
+
+  // 甲場已無進行中訊號：測「公告」與「刪除」同時發生，只有一方可成功
+  const sA2 = await f.call('zuvioCreateSitting', f.T, { examId: exId, label: '甲 第2場', date: '2026-12-08', classIds: ['甲'], durationSeconds: 600 });
+  const tA2b = await f.call('quizTeacherGet', f.T, { sittingId: sA2.id });
+  const race = await Promise.allSettled([
+    f.call('zuvioDeleteSitting', f.T, { examId: exId, sittingId: sA2.id }),
+    f.call('quizControl', f.T, { sittingId: sA2.id, action: 'announce', ctl: tA2b.quiz.ctl, round: 0 }),
+  ]);
+  assert.equal(race.filter((r) => r.status === 'fulfilled').length, 1);
+  // 清理甲場（若公告勝出，先撤回再刪）
+  if (race[1].status === 'fulfilled') {
+    const tA2c = await f.call('quizTeacherGet', f.T, { sittingId: sA2.id });
+    await f.call('quizControl', f.T, { sittingId: sA2.id, action: 'withdraw', ctl: tA2c.quiz.ctl, round: 0 });
+    await f.call('zuvioDeleteSitting', f.T, { examId: exId, sittingId: sA2.id });
+  }
+
+  // 封存、篩選與還原（乙場先撤回再封存與還原，仍可開啟列表與報表）
+  const tBcur = await f.call('quizTeacherGet', f.T, { sittingId: sB.id });
+  await f.call('quizControl', f.T, { sittingId: sB.id, action: 'withdraw', ctl: tBcur.quiz.ctl, round: 0 });
+  await f.call('zuvioArchiveExam', f.T, { examId: exId, archived: true });
+  assert.equal((await f.call('zuvioListExams', f.T, {})).length, 0);
+  assert.equal((await f.call('zuvioListExams', f.T, { includeArchived: true })).length, 1);
+  await f.call('zuvioArchiveExam', f.T, { examId: exId, archived: false });
+  assert.equal((await f.call('zuvioListExams', f.T, {})).length, 1);
+
+  // 空卷或僅含未使用場次的誤建卷可整份刪除，使用次數歸零
+  const emptyExamId = uuid(32);
+  await f.call('zuvioCreateExam', f.T, { examId: emptyExamId, title: '誤建卷', score: 5, classIds: ['甲'], items: respItems, answerMode: 'platform' });
+  await f.call('zuvioCreateSitting', f.T, { examId: emptyExamId, label: '誤建場', date: '2026-12-08', classIds: ['甲'], durationSeconds: 600 });
+  const usageBeforeDel = (await f.call('zuvioPool', f.T, {})).usage[respItems[0].questionId].n;
+  await f.call('zuvioDeleteExam', f.T, { examId: emptyExamId });
+  await assert.rejects(f.call('zuvioGetExam', f.T, { examId: emptyExamId }), /找不到考卷/);
+  const usageAfterDel = (await f.call('zuvioPool', f.T, {})).usage[respItems[0].questionId].n;
+  assert.equal(usageAfterDel, usageBeforeDel - 1);
 });
