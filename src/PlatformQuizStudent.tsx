@@ -128,8 +128,27 @@ export function QuizStudentCard({
   </section>;
 }
 
-export function QuizEntry({ api, courseId, classId, sittingId, moodEnabled = false, live = quizLive }: {
-  api: API; courseId: string; classId: string; sittingId?: string; moodEnabled?: boolean; live?: QuizLive;
+function QuizErrorAction({ error, recheck, home, onSwitchAccount }: {
+  error: string; recheck: () => void; home: () => void; onSwitchAccount?: () => void;
+}) {
+  const mismatch = /不符|未列入|權限/.test(error);
+  const heading = /撤回/.test(error) ? '公告已撤回'
+    : /尚未公告/.test(error) ? '小考尚未公告'
+    : mismatch ? '帳號或班級不符'
+    : '無法進入小考';
+  return <section className="pq-student" data-quiz-screen="error" data-ui>
+    <h1>{heading}</h1>
+    <p className="pq-error" role="alert">{error}</p>
+    <div className="pq-actions">
+      <button type="button" onClick={recheck}>重新檢查</button>
+      {mismatch && onSwitchAccount && <button type="button" onClick={onSwitchAccount}>切換帳號</button>}
+      <button type="button" onClick={home}>回到課程</button>
+    </div>
+  </section>;
+}
+
+export function QuizEntry({ api, courseId, classId, sittingId, moodEnabled = false, live = quizLive, onSwitchAccount }: {
+  api: API; courseId: string; classId: string; sittingId?: string; moodEnabled?: boolean; live?: QuizLive; onSwitchAccount?: () => void;
 }) {
   const [signal, setSignal] = useState<QuizSignal | null>(null);
   const [hidden, setHidden] = useState(document.hidden);
@@ -189,11 +208,11 @@ export function QuizEntry({ api, courseId, classId, sittingId, moodEnabled = fal
   </section> : null;
   return <QuizRun key={activeId} api={api} courseId={courseId} sittingId={activeId}
     deep={!!sittingId} signal={signal?.sittingId === activeId ? signal : null} retry={retry} recheck={recheck}
-    closePending={pendingMood === activeId ? clearPendingMood : undefined} />;
+    closePending={pendingMood === activeId ? clearPendingMood : undefined} onSwitchAccount={onSwitchAccount} />;
 }
 
-function QuizRun({ api, courseId, sittingId, deep, signal, retry, recheck, closePending }: {
-  api: API; courseId: string; sittingId: string; deep: boolean; signal: QuizSignal | null; retry: number; recheck: () => void; closePending?: () => void;
+function QuizRun({ api, courseId, sittingId, deep, signal, retry, recheck, closePending, onSwitchAccount }: {
+  api: API; courseId: string; sittingId: string; deep: boolean; signal: QuizSignal | null; retry: number; recheck: () => void; closePending?: () => void; onSwitchAccount?: () => void;
 }) {
   const transport = useMemo(() => quizStudent(api, courseId, sittingId), [api, courseId, sittingId]);
   const [view, setView] = useState<QuizStudentView>();
@@ -232,7 +251,11 @@ function QuizRun({ api, courseId, sittingId, deep, signal, retry, recheck, close
     } catch (e) {
       if (request === reading.current) {
         if (closePending) closePending();
-        else setError(errorText(e));
+        else {
+          const message = errorText(e);
+          if (deep && /撤回|尚未公告|不符|未開放/.test(message)) setView(undefined);
+          setError(message);
+        }
       }
     }
   }, [transport, ingest, closePending]);
@@ -325,13 +348,11 @@ function QuizRun({ api, courseId, sittingId, deep, signal, retry, recheck, close
       .finally(() => { if (request === seq.current) setSaving(false); });
   };
 
-  if (!view) return deep ? <section className="pq-student" data-ui>
-    <h1>平台小考</h1>
-    {error ? <p role="alert">{error}</p> : <p role="status">正在確認小考…</p>}
-    {error && <button type="button" onClick={recheck}>重新檢查</button>}
-  </section> : null;
-
   const home = () => { location.hash = courseHash(courseId); };
+  if (!view) return deep ? (error
+    ? <QuizErrorAction error={error} recheck={recheck} home={home} onSwitchAccount={onSwitchAccount} />
+    : <section className="pq-student" data-ui><h1>平台小考</h1><p role="status">正在確認小考…</p></section>
+  ) : null;
   const open = () => { location.hash = quizHash(courseId, sittingId); };
   const screen: QuizStudentScreen = view.moodRequired && feedback ? 'feedback' :
     feedback ? 'feedback' : view.moodRequired ? 'mood' : view.result ? 'released' :
@@ -368,22 +389,29 @@ function QuizRun({ api, courseId, sittingId, deep, signal, retry, recheck, close
     aria-modal="true" aria-label="交卷後情緒簽到">{studentCard}</div> : studentCard;
 }
 
-export function QuizLinkPage({ api, courseId, classId, sittingId, signedIn, loading, error, login }: {
+export function QuizLinkPage({ api, courseId, classId, sittingId, signedIn, loading, error, accountEmail, login, onSwitchAccount }: {
   api: API; courseId: string; classId?: string; sittingId: string;
-  signedIn: boolean; loading: boolean; error: string; login: () => void;
+  signedIn: boolean; loading: boolean; error: string; accountEmail?: string; login: () => void; onSwitchAccount?: () => void;
 }) {
   const embedded = inAppBrowserName(navigator.userAgent);
   return <main className="pq-link-page">
     <FontSizePicker />
     {!signedIn ? <section className="pq-student" data-ui>
       <h1>進入小考</h1>
-      {error && <p role="alert">{error}</p>}
+      {error && <p className="pq-error" role="alert">{error}</p>}
       {embedded ? <>
         <p>請在 Safari 或 Chrome 開啟連結，再用學校 Google 帳號登入。</p>
         <button type="button" onClick={() => void navigator.clipboard.writeText(location.href)}>複製小考連結</button>
       </> : <button className="primary" type="button" disabled={loading} onClick={login}>使用學校 Google 帳號登入</button>}
     </section> : loading && !classId ? <section className="pq-student" data-ui><h1>正在確認課程</h1></section>
-      : classId ? <QuizEntry api={api} courseId={courseId} classId={classId} sittingId={sittingId} />
-      : <section className="pq-student" data-ui><h1>無法進入小考</h1><p>請確認課程與登入帳號。</p></section>}
+      : classId ? <QuizEntry api={api} courseId={courseId} classId={classId} sittingId={sittingId} onSwitchAccount={onSwitchAccount} />
+      : <section className="pq-student" data-quiz-screen="error" data-ui>
+        <h1>帳號或班級不符</h1>
+        <p className="pq-error" role="alert">{accountEmail ? `目前登入帳號（${accountEmail}）未列入此課程名冊，或此課程尚未開放小考。` : '請確認課程與登入帳號。'}</p>
+        <div className="pq-actions">
+          {onSwitchAccount && <button type="button" onClick={onSwitchAccount}>切換帳號</button>}
+          <button type="button" onClick={() => { location.hash = ''; }}>回到首頁</button>
+        </div>
+      </section>}
   </main>;
 }

@@ -4,9 +4,9 @@ import { fakeZuvioExport } from '../shared/zuvioSample';
 import { readXlsxFirstSheetMatrix } from './pptImportFiles';
 import { cloudZuvioApi, sampleZuvioApi, type ZuvioApi, type ExamSummary, type ClassExamSummary, type ImportPreview, type Sitting, type FullZuvioReport } from './zuvioApi';
 import { MOOD_STATES, type CareListEntry } from '../shared/zuvioExt';
-import { PlatformQuizTeacher, QuizClassDirectory, type ListedQuiz } from './PlatformQuizTeacher';
+import { PlatformQuizTeacher, QuizClassDirectory, quizStatusLabels, type ListedQuiz } from './PlatformQuizTeacher';
 import { quizClassDirectory } from './teacherClassDirectories';
-import type { QuizAnswerMode } from '../shared/platformQuiz';
+import { formatQuizDurationText, parseTeacherQuizHash, teacherQuizHash, type QuizAnswerMode, type TeacherQuizOrigin } from '../shared/platformQuiz';
 import type { API } from './service';
 import { warmCallables } from './warmCallables';
 import { SAMPLE_POOL } from '../shared/zuvioSamplePool';
@@ -41,20 +41,69 @@ export default function ZuvioExams({ api, notify = () => {}, moodEnabled = true,
   platform?: { api: API; courseId: string; directory: ReturnType<typeof quizClassDirectory> };
 }) {
   const directory = platform?.directory;
-  const [tab, setTab] = useState<Tab>(platform ? 'classes' : 'make');
-  const [openExam, setOpenExam] = useState<string>('');
+  type ActiveSitting = { sittingId: string; examId?: string; classId?: string; from: TeacherQuizOrigin; row?: ListedQuiz };
+  const initialRoute = platform ? parseTeacherQuizHash(location.hash) : null;
+  const route = initialRoute && (!initialRoute.courseId || initialRoute.courseId === platform?.courseId) ? initialRoute : null;
+  const [tab, setTab] = useState<Tab>((route?.subTab as Tab | undefined) || (platform ? 'classes' : 'make'));
+  const [openExam, setOpenExam] = useState<string>(route?.subTab === 'exams' ? route.examId || '' : '');
   const [classes, setClasses] = useState(() => directory?.snapshot());
   const [exams, setExams] = useState<{ classId: string; list: ClassExamSummary[] }>();
-  const [classId, setClassId] = useState('');
-  const [row, setRow] = useState<ListedQuiz>();
+  const [classId, setClassId] = useState(route?.classId || '');
+  const [activeSitting, setActiveSitting] = useState<ActiveSitting | undefined>(() =>
+    route?.sittingId
+      ? {
+          sittingId: route.sittingId,
+          examId: route.examId,
+          classId: route.classId,
+          from: route.from || (route.subTab === 'exams' ? 'exams' : 'classes'),
+        }
+      : undefined,
+  );
   const [loadError, setLoadError] = useState('');
   const [revision, setRevision] = useState(0);
-  const className = classes?.find((item) => item.classId === classId)?.name || classId;
+  const resolvedSittingClassId = activeSitting?.classId || activeSitting?.row?.sitting.classIds[0] || classId;
+  const className = classes?.find((item) => item.classId === (activeSitting ? resolvedSittingClassId : classId))?.name
+    || (activeSitting ? resolvedSittingClassId : classId);
   const list = exams?.classId === classId ? exams.list : undefined;
   const reloadDirectory = () => setRevision((value) => value + 1);
   const platformApi = platform?.api;
+  const syncHash = (nextTab: Tab, nextClassId: string, nextOpenExam: string, nextSitting?: ActiveSitting) => {
+    if (!platform) return;
+    const nextHash = teacherQuizHash({
+      courseId: platform.courseId,
+      subTab: nextTab,
+      classId: nextClassId || undefined,
+      examId: (nextTab === 'exams' ? nextOpenExam : undefined) || nextSitting?.examId || undefined,
+      sittingId: nextSitting?.sittingId,
+      from: nextSitting?.from,
+    });
+    if (location.hash !== nextHash) location.hash = nextHash;
+  };
   useEffect(() => {
-    if (tab !== 'classes' || !directory || classId) return;
+    if (!platform) return;
+    const onHash = () => {
+      const next = parseTeacherQuizHash(location.hash);
+      if (!next || (next.courseId && next.courseId !== platform.courseId)) return;
+      setTab((next.subTab as Tab | undefined) || 'classes');
+      setClassId(next.classId || '');
+      setOpenExam(next.subTab === 'exams' ? next.examId || '' : '');
+      setActiveSitting((prev) => next.sittingId
+        ? {
+            sittingId: next.sittingId,
+            examId: next.examId,
+            classId: next.classId,
+            from: next.from || (next.subTab === 'exams' ? 'exams' : 'classes'),
+            ...(prev?.sittingId === next.sittingId && prev.row ? { row: prev.row } : {}),
+          }
+        : undefined);
+    };
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, [platform?.courseId]);
+  useEffect(() => {
+    if (!directory) return;
+    if (tab !== 'classes' && !activeSitting) return;
+    if (tab === 'classes' && classId && classes) return;
     let alive = true;
     setLoadError('');
     setClasses(directory.snapshot());
@@ -62,7 +111,7 @@ export default function ZuvioExams({ api, notify = () => {}, moodEnabled = true,
       .then((result) => { if (alive) setClasses(result.classes); })
       .catch((error) => { if (alive) setLoadError(error.message); });
     return () => { alive = false; };
-  }, [tab, directory, classId, revision]);
+  }, [tab, directory, classId, activeSitting, revision]);
   useEffect(() => {
     if (tab !== 'classes' || !platformApi || !classId) return;
     let alive = true;
@@ -77,11 +126,69 @@ export default function ZuvioExams({ api, notify = () => {}, moodEnabled = true,
     setExams(undefined);
     setLoadError('');
     setClassId(id);
+    setActiveSitting(undefined);
+    syncHash('classes', id, '');
   };
-  const showTab = (next: Tab) => { setRow(undefined); setTab(next); };
+  const showTab = (next: Tab) => {
+    setActiveSitting(undefined);
+    setTab(next);
+    syncHash(next, next === 'classes' ? classId : '', next === 'exams' ? openExam : '');
+  };
+  const openSittingFromClass = (nextRow: ListedQuiz) => {
+    const next: ActiveSitting = {
+      sittingId: nextRow.sitting.id,
+      examId: nextRow.exam.id,
+      classId: classId || nextRow.sitting.classIds[0],
+      from: 'classes',
+      row: nextRow,
+    };
+    setActiveSitting(next);
+    syncHash('classes', next.classId || '', next.examId || '', next);
+  };
+  const openSittingFromExam = (sitting: Sitting, exam: ExamSummary) => {
+    const targetClassId = sitting.classIds[0] || '';
+    const listedRow: ListedQuiz = {
+      exam: { id: exam.id, title: exam.title, createdAt: exam.createdAt, answerMode: exam.answerMode, sittings: exam.sittings },
+      sitting,
+    };
+    const next: ActiveSitting = {
+      sittingId: sitting.id,
+      examId: exam.id,
+      classId: targetClassId,
+      from: 'exams',
+      row: listedRow,
+    };
+    setOpenExam(exam.id);
+    setActiveSitting(next);
+    syncHash('exams', targetClassId, exam.id, next);
+  };
+  const closeActiveSitting = () => {
+    if (!activeSitting) return;
+    if (activeSitting.from === 'exams') {
+      const targetExamId = activeSitting.examId || openExam;
+      setActiveSitting(undefined);
+      setOpenExam(targetExamId);
+      setTab('exams');
+      syncHash('exams', '', targetExamId);
+      reloadDirectory();
+      return;
+    }
+    const targetClassId = activeSitting.classId || classId;
+    setActiveSitting(undefined);
+    setClassId(targetClassId);
+    setTab('classes');
+    syncHash('classes', targetClassId, '');
+    reloadDirectory();
+  };
   const tabs: [Tab, string][] = platform
-    ? [['classes', '班級小考'], ['make', '出題'], ['exams', '考卷設定']]
+    ? [['classes', '班級小考'], ['make', '出題'], ['exams', '考卷與場次']]
     : [['make', '出題'], ['exams', '考卷與場次'], ['report', '報表']];
+  const showingPlatformControl = Boolean(
+    platform && activeSitting && (tab === 'classes' || tab === 'exams') && (!activeSitting.row || activeSitting.row.exam.answerMode === 'platform'),
+  );
+  const showingZuvioClassRow = Boolean(
+    platform && tab === 'classes' && activeSitting?.row && activeSitting.row.exam.answerMode !== 'platform',
+  );
   return (
     <div className="zuvio">
       <div className="sectionhead"><h2>試務中心</h2>{api.sample && <span className="z-badge">樣張：示範題目與合成學生</span>}</div>
@@ -90,24 +197,44 @@ export default function ZuvioExams({ api, notify = () => {}, moodEnabled = true,
           <button key={k} role="tab" aria-selected={tab === k} className={tab === k ? 'active' : ''} onClick={() => showTab(k)}>{l}</button>
         ))}
       </div>
-      {tab === 'classes' && platform && !row && <>
+      {tab === 'classes' && platform && !activeSitting && <>
         {loadError && <p className="z-warn" role="alert">{loadError} <button type="button" onClick={reloadDirectory}>重新整理</button></p>}
         {!loadError && (classId ? !list : !classes) && <p role="status">{classId ? '讀取小考…' : '載入中…'}</p>}
         <QuizClassDirectory classes={classes} exams={list} selected={classId}
-          select={selectClass} open={setRow} back={() => selectClass('')} />
+          select={selectClass} open={openSittingFromClass} back={() => selectClass('')} />
       </>}
-      {tab === 'classes' && platform && row && (row.exam.answerMode === 'platform'
-        ? <PlatformQuizTeacher key={row.sitting.id} api={platform.api} courseId={platform.courseId}
-          className={className} row={row} back={() => setRow(undefined)} reload={reloadDirectory}
-          report={() => <Report api={api} initial={row.exam.id} classScope={classId} sittingScope={row.sitting.id} moodEnabled={moodEnabled} />} />
-        : <>
-          <ExamDetail api={api} notify={notify} examId={row.exam.id} classScope={classId} sittingScope={row.sitting.id}
-            className={className} back={() => { setRow(undefined); reloadDirectory(); }} onChanged={reloadDirectory} />
-          <Report key={row.sitting.id + ':' + (list?.find((exam) => exam.id === row.exam.id)?.sittings.find((sitting) => sitting.id === row.sitting.id)?.results?.revision || 0)}
-            api={api} initial={row.exam.id} classScope={classId} sittingScope={row.sitting.id} moodEnabled={moodEnabled} />
-        </>)}
-      {tab === 'make' && <Make api={api} notify={notify} platform={!!platform} done={(id) => { setOpenExam(id); setTab('exams'); }} />}
-      {tab === 'exams' && <Exams api={api} notify={notify} open={openExam} setOpen={setOpenExam} />}
+      {showingPlatformControl && platform && activeSitting && (
+        <PlatformQuizTeacher
+          key={activeSitting.sittingId}
+          api={platform.api}
+          courseId={platform.courseId}
+          className={className}
+          row={activeSitting.row}
+          sittingId={activeSitting.sittingId}
+          backOrigin={activeSitting.from}
+          back={closeActiveSitting}
+          reload={reloadDirectory}
+          report={(resolvedExamId, resolvedClass) => (
+            <Report api={api} initial={resolvedExamId || activeSitting.examId || ''} classScope={resolvedClass || resolvedSittingClassId}
+              sittingScope={activeSitting.sittingId} moodEnabled={moodEnabled} />
+          )}
+        />
+      )}
+      {showingZuvioClassRow && platform && activeSitting?.row && <>
+        <ExamDetail api={api} notify={notify} examId={activeSitting.row.exam.id} classScope={classId} sittingScope={activeSitting.sittingId}
+          className={className} back={closeActiveSitting} onChanged={reloadDirectory} />
+        <Report key={activeSitting.sittingId + ':' + (list?.find((exam) => exam.id === activeSitting.row!.exam.id)?.sittings.find((sitting) => sitting.id === activeSitting.sittingId)?.results?.revision || 0)}
+          api={api} initial={activeSitting.row.exam.id} classScope={classId} sittingScope={activeSitting.sittingId} moodEnabled={moodEnabled} />
+      </>}
+      {tab === 'make' && <Make api={api} notify={notify} platform={!!platform} done={(id) => {
+        setActiveSitting(undefined);
+        setOpenExam(id);
+        setTab('exams');
+        syncHash('exams', '', id);
+      }} />}
+      {tab === 'exams' && !showingPlatformControl && <Exams api={api} notify={notify} open={openExam} revision={revision}
+        setOpen={(id) => { setOpenExam(id); syncHash('exams', '', id); }}
+        onManageSitting={platform ? openSittingFromExam : undefined} />}
       {tab === 'report' && <Report api={api} initial={openExam} moodEnabled={moodEnabled} />}
     </div>
   );
@@ -288,12 +415,16 @@ function Make({ api, notify, done, platform }: { api: ZuvioApi; notify: (m: stri
 }
 
 // ---------------- 考卷與場次 ----------------
-function Exams({ api, notify, open, setOpen }: { api: ZuvioApi; notify: (m: string) => void; open: string; setOpen: (id: string) => void }) {
+function Exams({ api, notify, open, setOpen, revision = 0, onManageSitting }: {
+  api: ZuvioApi; notify: (m: string) => void; open: string; setOpen: (id: string) => void;
+  revision?: number; onManageSitting?: (sitting: Sitting, exam: ExamSummary) => void;
+}) {
   const [list, setList] = useState<ExamSummary[]>();
   const reload = () => api.listExams().then(setList);
-  useEffect(() => { reload(); }, [api]);
+  useEffect(() => { reload(); }, [api, revision]);
   if (!list) return <p className="muted">讀取中…</p>;
-  if (open) return <ExamDetail api={api} notify={notify} examId={open} back={() => { setOpen(''); reload(); }} />;
+  if (open) return <ExamDetail api={api} notify={notify} examId={open} revision={revision}
+    onManageSitting={onManageSitting} back={() => { setOpen(''); reload(); }} />;
   return (
     <section className="z-card">
       <h3>考卷紀錄</h3>
@@ -307,19 +438,23 @@ function Exams({ api, notify, open, setOpen }: { api: ZuvioApi; notify: (m: stri
   );
 }
 
-function ExamDetail({ api, notify, examId, back, classScope, sittingScope, className, onChanged }: {
+function ExamDetail({ api, notify, examId, back, classScope, sittingScope, className, onChanged, revision = 0, onManageSitting }: {
   api: ZuvioApi; notify: (m: string) => void; examId: string; back: () => void;
   classScope?: string; sittingScope?: string; className?: string; onChanged?: () => void;
+  revision?: number; onManageSitting?: (sitting: Sitting, exam: ExamSummary) => void;
 }) {
   const [d, setD] = useState<Awaited<ReturnType<ZuvioApi['getExam']>>>();
   const [newS, setNewS] = useState({ label: '', date: today(), classIds: [] as string[] });
   const [importing, setImporting] = useState<string>('');
   const [durationSeconds, setDurationSeconds] = useState<number>();
   const reload = () => api.getExam(examId).then(setD);
-  useEffect(() => { reload(); }, [examId]);
+  useEffect(() => { reload(); }, [examId, revision]);
   if (!d) return <p className="muted">讀取中…</p>;
   const platform = d.summary.answerMode === 'platform';
   const sittings = d.summary.sittings.filter((row) => !sittingScope || row.id === sittingScope);
+  const effectiveDuration = durationSeconds ?? d.view.items.length * 30;
+  const durMins = Math.floor(effectiveDuration / 60);
+  const durSecs = effectiveDuration % 60;
   async function addSitting() {
     if (!newS.label.trim() || !newS.classIds.length) return notify('請填場次名稱並選班級');
     try {
@@ -347,37 +482,53 @@ function ExamDetail({ api, notify, examId, back, classScope, sittingScope, class
         <h3>{d.summary.title}</h3>
         <p className="muted">{d.view.items.length} 題・每題 {d.view.score} 分・可使用班級：{d.classIds.join('、')}{platform ? '・平台作答' : '・重新下載的檔案與建立時完全相同'}</p>
         <h4>場次</h4>
-        <table className="z-table"><thead><tr><th>場次</th><th>日期</th><th>開考時間</th><th>班級</th><th>成績</th><th /></tr></thead>
+        <table className="z-table"><thead><tr><th>場次</th><th>日期</th><th>{platform ? '狀態／開考時間' : '開考時間'}</th><th>班級</th><th>成績</th><th /></tr></thead>
           <tbody>{sittings.map((s) => (
             <tr key={s.id}><td>{s.label}</td><td>{s.date}</td>
               <td>
-                {s.startsAt && !['prepared', 'announced'].includes(s.platformState || '') ? new Date(s.startsAt).toLocaleString('zh-TW', { hour12: false }) : '未開放'}
-                {' '}
-                {!platform && <button type="button" onClick={async () => {
-                  const cur = new Date(s.startsAt || Date.now());
-                  const pad = (n: number) => String(n).padStart(2, '0');
-                  const def = `${cur.getFullYear()}-${pad(cur.getMonth() + 1)}-${pad(cur.getDate())}T${pad(cur.getHours())}:${pad(cur.getMinutes())}`;
-                  const v = prompt('修改開考時間（YYYY-MM-DDTHH:mm，台北時間）', def);
-                  if (!v) return;
-                  const ms = Date.parse(v);
-                  if (!Number.isFinite(ms)) return notify('時間格式無效');
-                  await api.updateSittingStart(examId, s.id, ms);
-                  reload();
-                }}>改時間</button>}
+                {platform
+                  ? <>
+                      <span>{quizStatusLabels[s.platformState || 'prepared']}</span>
+                      {s.startsAt && !['prepared', 'announced'].includes(s.platformState || '') && `・${new Date(s.startsAt).toLocaleString('zh-TW', { hour12: false })}`}
+                    </>
+                  : <>
+                      {s.startsAt ? new Date(s.startsAt).toLocaleString('zh-TW', { hour12: false }) : '未開放'}
+                      {' '}
+                      <button type="button" onClick={async () => {
+                        const cur = new Date(s.startsAt || Date.now());
+                        const pad = (n: number) => String(n).padStart(2, '0');
+                        const def = `${cur.getFullYear()}-${pad(cur.getMonth() + 1)}-${pad(cur.getDate())}T${pad(cur.getHours())}:${pad(cur.getMinutes())}`;
+                        const v = prompt('修改開考時間（YYYY-MM-DDTHH:mm，台北時間）', def);
+                        if (!v) return;
+                        const ms = Date.parse(v);
+                        if (!Number.isFinite(ms)) return notify('時間格式無效');
+                        await api.updateSittingStart(examId, s.id, ms);
+                        reload();
+                      }}>改時間</button>
+                    </>}
               </td>
               <td>{classScope || s.classIds.join('、')}</td>
               <td>{s.results ? (platform ? '已批改 ' : '已匯入 ') + s.results.matched + ' 人' : <span className="muted">{platform ? '尚無成績' : '尚未匯入'}</span>}</td>
-              <td>{platform ? '從班級小考管理' : <><button onClick={() => setImporting(s.id)}>{s.results ? '重新匯入' : '匯入成績'}</button>
-                {s.results && <button onClick={async () => { if (confirm('刪除這一場的成績？')) { await api.deleteResults(examId, s.id); reload(); onChanged?.(); } }}>刪除成績</button>}
-                {s.pendingCleanup && <button onClick={() => void cleanupResults(s.id)}>清理殘留成績</button>}
-                <button onClick={async () => { if (confirm('清除這一場的情緒簽到紀錄？')) { await api.deleteMood(examId, s.id); notify('已清除情緒紀錄'); } }}>刪情緒</button></>}</td></tr>
+              <td>{platform
+                ? (onManageSitting
+                    ? <button type="button" onClick={() => onManageSitting(s, d.summary)}>管理本班場次</button>
+                    : '從班級小考管理')
+                : <><button onClick={() => setImporting(s.id)}>{s.results ? '重新匯入' : '匯入成績'}</button>
+                  {s.results && <button onClick={async () => { if (confirm('刪除這一場的成績？')) { await api.deleteResults(examId, s.id); reload(); onChanged?.(); } }}>刪除成績</button>}
+                  {s.pendingCleanup && <button onClick={() => void cleanupResults(s.id)}>清理殘留成績</button>}
+                  <button onClick={async () => { if (confirm('清除這一場的情緒簽到紀錄？')) { await api.deleteMood(examId, s.id); notify('已清除情緒紀錄'); } }}>刪情緒</button></>}</td></tr>
           ))}</tbody></table>
         {!sittingScope && <div className="z-row z-new">
           <label>新增場次<input placeholder="例：乙班 第1次" value={newS.label} onChange={(e) => setNewS({ ...newS, label: e.target.value })} /></label>
           <label>日期<input type="date" value={newS.date} onChange={(e) => setNewS({ ...newS, date: e.target.value })} /></label>
           {d.classIds.map((c) => <label key={c} className="z-check"><input type={platform ? 'radio' : 'checkbox'} name={platform ? 'platform-class' : undefined} checked={newS.classIds.includes(c)} onChange={(e) => setNewS({ ...newS, classIds: platform ? [c] : e.target.checked ? [...newS.classIds, c] : newS.classIds.filter((x) => x !== c) })} />{c}</label>)}
-          {platform && <label>限時（秒）<input type="number" min="1" max="14400" value={durationSeconds ?? d.view.items.length * 30}
-            onChange={(event) => setDurationSeconds(Number(event.target.value))} /></label>}
+          {platform && <>
+            <label>限時（分）<input type="number" min="0" max="240" value={durMins}
+              onChange={(event) => setDurationSeconds(Math.max(0, Math.min(240, Math.floor(Number(event.target.value) || 0))) * 60 + durSecs)} /></label>
+            <label>限時（秒）<input type="number" min="0" max="59" value={durSecs}
+              onChange={(event) => setDurationSeconds(durMins * 60 + Math.max(0, Math.min(59, Math.floor(Number(event.target.value) || 0))))} /></label>
+            <span className="muted">{formatQuizDurationText(effectiveDuration)}</span>
+          </>}
           <button onClick={addSitting}>新增</button>
         </div>}
         {!platform && <p className="muted">再考一次時，請在 Zuvio 複製一份新考卷或重新匯入同一個 CSV，不要重新開放舊考卷，以免匯出檔只剩最後一次作答。</p>}

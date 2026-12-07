@@ -1,7 +1,41 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { parseQuizHash, platformScoreDistribution, quizHash, quizLeaveCsv, summarizeQuizLeaves } from '../shared/platformQuiz';
+import {
+  formatQuizDurationText, parseQuizHash, parseTeacherQuizHash, platformScoreDistribution,
+  quizHash, quizLeaveCsv, summarizeQuizLeaves, teacherQuizHash,
+} from '../shared/platformQuiz';
 import { researchCsv } from '../shared/zuvioExt';
+
+test('teacher quiz hash round-trips course, tab, exam, sitting and return origin', () => {
+  const sittingId = '16d0d163-f284-4608-905d-19106c696047';
+  const examId = '22222222-2222-4222-8222-222222222222';
+  const hash = teacherQuizHash({
+    courseId: 'AP2-115',
+    subTab: 'exams',
+    classId: '甲班',
+    examId,
+    sittingId,
+    from: 'exams',
+  });
+  assert.deepEqual(parseTeacherQuizHash(hash), {
+    courseId: 'AP2-115',
+    subTab: 'exams',
+    classId: '甲班',
+    examId,
+    sittingId,
+    from: 'exams',
+  });
+  assert.deepEqual(parseTeacherQuizHash('#zuvio'), {});
+  assert.equal(parseTeacherQuizHash('#overview'), null);
+  assert.deepEqual(parseTeacherQuizHash(`#zuvio?sittingId=not-a-uuid&sub=bad`), {});
+});
+
+test('formatQuizDurationText formats minutes and seconds clearly', () => {
+  assert.equal(formatQuizDurationText(990), '16 分 30 秒');
+  assert.equal(formatQuizDurationText(600), '10 分');
+  assert.equal(formatQuizDurationText(45), '45 秒');
+  assert.equal(formatQuizDurationText(0), '0 秒');
+});
 
 test('platform quiz deep link only carries valid scope and sitting identifiers', () => {
   const sittingId = '16d0d163-f284-4608-905d-19106c696047';

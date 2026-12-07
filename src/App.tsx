@@ -13,8 +13,9 @@ import { featureEnabled } from '../shared/features';
 import { AttendPage, AttendanceBanner, MyAttendancePage, isMyAttendanceHash } from './Attendance';
 import AttendanceAdmin from './AttendanceAdmin';
 import { parseAttendHash } from '../shared/attendance';
-import { parseQuizHash } from '../shared/platformQuiz';
+import { parseQuizHash, parseTeacherQuizHash, teacherQuizHash } from '../shared/platformQuiz';
 import { QuizLinkPage } from './PlatformQuizStudent';
+import { QuizTeacherLinkPage } from './PlatformQuizTeacher';
 import TeachingControl from './TeachingControl';
 import { TeacherAssessments } from './Assessments';
 import CompletionBoard from './CompletionBoard';
@@ -189,12 +190,14 @@ function Empty({ title, detail }: { title: string; detail: string }) {
     </div>
   );
 }
+const hashTab = (hash = location.hash) => (hash.slice(1).split('?')[0] || 'overview');
+
 export default function App({ initialApi = cloud }: { initialApi?: API } = {}) {
   const [api, setApi] = useState<API>(initialApi),
     [profile, setProfile] = useState<Profile | null>(null),
     [courses, setCourses] = useState<Course[]>([]),
     [courseId, setCourseId] = useState(''),
-    [tab, setTab] = useState(location.hash.slice(1) || 'overview'),
+    [tab, setTab] = useState(() => hashTab()),
     [error, setError] = useState(''),
     [toast, setToast] = useState(''),
     [loading, setLoading] = useState(false),
@@ -286,7 +289,9 @@ export default function App({ initialApi = cloud }: { initialApi?: API } = {}) {
       setTestEmails(Array.isArray(data.testEmails) ? data.testEmails : []);
       setCourseId((old) => {
         const link = parseQuizHash(location.hash);
-        return (link && data.courses.some((course: Course) => course.id === link.courseId) ? link.courseId : old) || data.courses[0]?.id || '';
+        const teacherLink = data.profile?.teacher ? parseTeacherQuizHash(location.hash) : null;
+        const targetId = link?.courseId || teacherLink?.courseId;
+        return (targetId && data.courses.some((course: Course) => course.id === targetId) ? targetId : old) || data.courses[0]?.id || '';
       });
     } catch (e) {
       setError((e as Error).message);
@@ -305,7 +310,7 @@ export default function App({ initialApi = cloud }: { initialApi?: API } = {}) {
     });
   }, [api]);
   useEffect(() => {
-    const fn = () => setTab(location.hash.slice(1) || 'overview');
+    const fn = () => setTab(hashTab());
     window.addEventListener('hashchange', fn);
     return () => window.removeEventListener('hashchange', fn);
   }, []);
@@ -313,7 +318,7 @@ export default function App({ initialApi = cloud }: { initialApi?: API } = {}) {
     if (dirty && !confirm('有尚未保存的編輯，確定離開？')) return;
     setDirty(false);
     location.hash = t;
-    setTab(t);
+    setTab(hashTab('#' + t));
     setMobile(false);
   }
   useEffect(() => {
@@ -377,10 +382,23 @@ export default function App({ initialApi = cloud }: { initialApi?: API } = {}) {
   if (attendRoute)
     return <AttendPage api={api} profile={profile} courses={courses} loading={loading} error={error} onLogin={() => { setError(''); login().catch((e) => setError(e.message)); }} />;
   const quizRoute = !api.preview ? parseQuizHash(location.hash) : null;
+  if (quizRoute && profile?.teacher) {
+    const target = courses.find((c) => c.id === quizRoute.courseId);
+    return <QuizTeacherLinkPage api={api} courseId={quizRoute.courseId} sittingId={quizRoute.sittingId}
+      courseTitle={target?.title}
+      authorized={Boolean(target && featureEnabled(target, 'zuvioExams'))}
+      onOpenManage={(examId, classId) => {
+        if (target) setCourseId(target.id);
+        nav(teacherQuizHash({ courseId: quizRoute.courseId, subTab: 'classes', classId, examId, sittingId: quizRoute.sittingId, from: 'link' }).slice(1));
+      }}
+      onBackHome={() => nav('overview')} />;
+  }
   if (quizRoute && !profile?.teacher) {
     const target = courses.find((c) => c.id === quizRoute.courseId);
     return <QuizLinkPage api={api} {...quizRoute} classId={featureEnabled(target, 'zuvioExams') ? target?.enrollmentClassId : undefined}
-      signedIn={!!profile} loading={loading} error={error} login={() => { setError(''); login().catch((e) => setError(e.message)); }} />;
+      signedIn={!!profile} loading={loading} error={error} accountEmail={profile?.email}
+      login={() => { setError(''); login().catch((e) => setError(e.message)); }}
+      onSwitchAccount={doSwitchAccount} />;
   }
   if (!profile)
     return (
@@ -672,7 +690,16 @@ export default function App({ initialApi = cloud }: { initialApi?: API } = {}) {
             <select
               aria-label="目前課程"
               value={course?.id || ''}
-              onChange={(e) => { if (!dirty || confirm('有尚未保存的編輯，確定切換課程？')) { setDirty(false); setCourseId(e.target.value); } }}
+              onChange={(e) => {
+                if (!dirty || confirm('有尚未保存的編輯，確定切換課程？')) {
+                  setDirty(false);
+                  const nextCourseId = e.target.value;
+                  setCourseId(nextCourseId);
+                  if (tab === 'zuvio' && parseTeacherQuizHash(location.hash)) {
+                    location.hash = teacherQuizHash({ courseId: nextCourseId, subTab: 'classes' });
+                  }
+                }
+              }}
             >
               {courses.filter((c) => !termFilter || c.term === termFilter || c.id === course?.id).map((c) => (
                 <option key={c.id} value={c.id}>
