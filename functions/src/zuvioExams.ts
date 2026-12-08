@@ -377,21 +377,28 @@ export function createZuvioHandlers(
     const usageRef = db.doc(`courses/${courseId}/zuvioMeta/usage`);
     const batchReqsCol = ref.collection('batchRequests');
     const batchRef = requestId ? batchReqsCol.doc(requestId) : null;
+    const retiredRef = ref.collection('batchMeta').doc('retired');
     const BATCH_RECEIPT_MAX = 30;
     const BATCH_RECEIPT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+    const RETIRED_IDS_MAX = 1000;
     let out: { sittings: any[]; idempotent?: boolean } = { sittings: [] };
     await transaction(async (tx) => {
-      const [s, u, batchSnap, batchReqsSnap] = await Promise.all([
+      const now = nowMs();
+      const [s, u, batchSnap, batchReqsSnap, retiredSnap] = await Promise.all([
         tx.get(ref),
         tx.get(usageRef),
         batchRef ? tx.get(batchRef) : Promise.resolve(null),
         batchRef ? tx.get(batchReqsCol) : Promise.resolve(null),
+        batchRef ? tx.get(retiredRef) : Promise.resolve(null),
       ]);
       if (batchSnap?.exists) {
         const stored = batchSnap.data()!;
         if (stored.payloadSha !== payloadSha) fail('批次請求識別碼已被使用');
         if (stored.invalidated || !s.exists || s.data()?.archived) {
           fail('這批場次已被刪除或考卷已不存在，請重新建立');
+        }
+        if ((stored.expiresAt ?? (stored.createdAt || 0) + BATCH_RECEIPT_TTL_MS) <= now) {
+          fail('這批場次請求已過期或失效，請重新建立');
         }
         const currentExam = s.data()!;
         const storedSittings: any[] = stored.sittings || [];
@@ -410,6 +417,9 @@ export function createZuvioHandlers(
         out = { sittings: storedSittings, idempotent: true };
         return;
       }
+      if (requestId && retiredSnap?.exists && (retiredSnap.data()?.ids || []).includes(requestId)) {
+        fail('這批場次請求已過期或失效，請重新建立');
+      }
       if (!s.exists) fail('找不到考卷');
       const e = s.data()!;
       if (e.archived) fail('考卷已封存');
@@ -424,7 +434,6 @@ export function createZuvioHandlers(
         assertQuizClassSeparation([...(e.classIds || []), ...parsed.map((item) => item.classId)]);
         if (c.rosterVersion !== 2) fail('請先完成名冊遷移');
       }
-      const now = nowMs();
       const planned = parsed.map((item) => {
         const sittingId = randomUUID();
         const sitting = {
@@ -475,6 +484,11 @@ export function createZuvioHandlers(
         }
         for (const doc of existingDocs) {
           if (toDelete.has(doc.id)) tx.delete(doc.ref);
+        }
+        if (toDelete.size > 0) {
+          const prevRetired: string[] = retiredSnap?.exists ? (retiredSnap.data()?.ids || []) : [];
+          const nextRetired = [...new Set([...prevRetired, ...toDelete])].slice(-RETIRED_IDS_MAX);
+          tx.set(retiredRef, { ids: nextRetired, updatedAt: now });
         }
       }
       const q = adjustUsage(u.data()?.q || {}, e.items || [], planned.length, now);
@@ -723,6 +737,7 @@ export function createZuvioHandlers(
       }
       for (const prevDoc of previewsSnap.docs) tx.delete(prevDoc.ref);
       for (const batchDoc of batchReqsSnap.docs) tx.delete(batchDoc.ref);
+      tx.delete(ref.collection('batchMeta').doc('retired'));
       if (sittings.length > 0) {
         const q = adjustUsage(usageSnap.data()?.q || {}, e.items || [], -sittings.length, now);
         tx.set(usageRef, { q });
@@ -1446,16 +1461,29 @@ export function createZuvioHandlers(
       };
     });
 
-    const finalized = !incomplete && Date.now() >= startsAt;
-    await prepRef.set({
-      prepVersion: PREP_CACHE_VERSION,
-      startsAt,
-      unitIdsKey,
-      questionIdsKey,
-      finalized,
-      incomplete,
-      computedAt: Date.now(),
-      students,
+    const now = nowMs();
+    const finalized = !incomplete && now >= startsAt;
+    await transaction(async (tx) => {
+      const exSnap = await tx.get(ref);
+      if (!exSnap.exists) return;
+      const curExam = exSnap.data()!;
+      const curSitting = (curExam.sittings || []).find((s: any) => s.id === sitting.id);
+      if (!curSitting) return;
+      if (curSitting.platformState === 'prepared' || curSitting.platformState === 'announced') return;
+      const curStartsAt = typeof curSitting.startsAt === 'number' ? curSitting.startsAt : startsAt;
+      const curUnitIds = [...new Set((curExam.items || []).map((it: ZItem) => it.unitId))].sort().join(',');
+      const curQuestionIds = [...new Set((curExam.items || []).map((it: ZItem) => it.questionId))].sort().join(',');
+      if (curStartsAt !== startsAt || curUnitIds !== unitIdsKey || curQuestionIds !== questionIdsKey) return;
+      tx.set(prepRef, {
+        prepVersion: PREP_CACHE_VERSION,
+        startsAt,
+        unitIdsKey,
+        questionIdsKey,
+        finalized,
+        incomplete,
+        computedAt: now,
+        students,
+      });
     });
     return { students, incomplete };
   }

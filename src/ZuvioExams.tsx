@@ -229,7 +229,11 @@ export default function ZuvioExams({ api, notify = () => {}, moodEnabled = true,
       reloadDirectory();
       return;
     }
-    const targetClassId = activeSitting.row?.sitting.classIds[0] || activeSitting.classId || classId;
+    const rowClasses = activeSitting.row?.sitting.classIds || [];
+    const preferredClassId = activeSitting.classId && (!rowClasses.length || rowClasses.includes(activeSitting.classId))
+      ? activeSitting.classId
+      : rowClasses[0];
+    const targetClassId = preferredClassId || classId;
     setActiveSitting(undefined);
     setResolveError('');
     setClassId(targetClassId);

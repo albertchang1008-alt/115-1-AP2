@@ -433,11 +433,15 @@ try {
   // 收據上限回歸：反覆建刪 35 次，batchRequests 不超過 30 筆且失效 requestId 不可重建
   const capExamId = randomUUID();
   await call('zuvioCreateExam', teacher, { examId: capExamId, title: '收據上限測試卷', answerMode: 'platform', score: 4, classIds: [part], items: qItems });
+  let firstCapReqId = '';
   let lastCapReqId = '';
   for (let i = 0; i < 35; i++) {
-    lastCapReqId = randomUUID();
+    clockNow += 1000;
+    const reqId = randomUUID();
+    if (i === 0) firstCapReqId = reqId;
+    lastCapReqId = reqId;
     const created = await call('zuvioCreateSittingBatch', teacher, {
-      examId: capExamId, requestId: lastCapReqId,
+      examId: capExamId, requestId: reqId,
       items: [{ classId: part, label: `循環${i}`, date: '2026-12-08', durationSeconds: 600 }],
     });
     await call('zuvioDeleteSitting', teacher, { examId: capExamId, sittingId: created.sittings[0].id });
@@ -445,9 +449,30 @@ try {
   const capBatchSnap = await examRef(capExamId).collection('batchRequests').get();
   assert.ok(capBatchSnap.size <= 30, `expected batchRequests <= 30, got ${capBatchSnap.size}`);
   await assert.rejects(call('zuvioCreateSittingBatch', teacher, {
+    examId: capExamId, requestId: firstCapReqId,
+    items: [{ classId: part, label: '循環0', date: '2026-12-08', durationSeconds: 600 }],
+  }), /過期或失效/);
+  await assert.rejects(call('zuvioCreateSittingBatch', teacher, {
     examId: capExamId, requestId: lastCapReqId,
     items: [{ classId: part, label: '循環34', date: '2026-12-08', durationSeconds: 600 }],
   }), /這批場次已被刪除或考卷已不存在/);
+  // 7 天 TTL：有效期內可重送，超過 7 天清理前後皆拒收
+  const ttlReqId = randomUUID();
+  const ttlBatch = {
+    examId: capExamId, requestId: ttlReqId,
+    items: [{ classId: part, label: '期限場', date: '2026-12-08', durationSeconds: 600 }],
+  };
+  await call('zuvioCreateSittingBatch', teacher, ttlBatch);
+  clockNow += 6 * 24 * 60 * 60 * 1000;
+  assert.equal((await call('zuvioCreateSittingBatch', teacher, ttlBatch)).idempotent, true);
+  clockNow += 2 * 24 * 60 * 60 * 1000;
+  await assert.rejects(call('zuvioCreateSittingBatch', teacher, ttlBatch), /過期或失效/);
+  await call('zuvioCreateSittingBatch', teacher, {
+    examId: capExamId, requestId: randomUUID(),
+    items: [{ classId: part, label: '觸發清理', date: '2026-12-08', durationSeconds: 600 }],
+  });
+  await assert.rejects(call('zuvioCreateSittingBatch', teacher, ttlBatch), /過期或失效/);
+  assert.equal((await call('zuvioGetExam', teacher, { examId: capExamId })).summary.sittings.length, 2);
   await call('zuvioDeleteExam', teacher, { examId: capExamId });
 
   // 封存與還原＋舊報表可讀
@@ -467,6 +492,24 @@ try {
   });
   await assert.rejects(call('zuvioDeleteSitting', teacher, { examId: moodExamId, sittingId: ms1.id }), /已有作答或情緒紀錄/);
   await assert.rejects(call('zuvioDeleteExam', teacher, { examId: moodExamId }), /已有情緒簽到紀錄/);
+
+  // 報表寫考前快取與刪單場／刪整卷併發：刪除勝出時不留孤立 prep 快取
+  for (const mode of ['deleteSitting', 'deleteExam']) {
+    const prepExamId = randomUUID();
+    await call('zuvioCreateExam', teacher, { examId: prepExamId, title: `快取併發_${mode}`, answerMode: 'zuvio', score: 4, classIds: [part], items: qItems });
+    const sp = await call('zuvioCreateSitting', teacher, { examId: prepExamId, label: 'P1', date: '2026-12-08', classIds: [part], startsAt: clockNow - 1000 });
+    await Promise.allSettled([
+      call('zuvioReport', teacher, { examId: prepExamId, sittingIds: [sp.id], classId: part, threshold: 80 }),
+      mode === 'deleteSitting'
+        ? call('zuvioDeleteSitting', teacher, { examId: prepExamId, sittingId: sp.id })
+        : call('zuvioDeleteExam', teacher, { examId: prepExamId }),
+    ]);
+    const exSnap = await examRef(prepExamId).get();
+    const sittingStillThere = exSnap.exists && (exSnap.data()?.sittings || []).some((s) => s.id === sp.id);
+    if (!sittingStillThere) {
+      assert.equal((await examRef(prepExamId).collection('prep').doc(sp.id).get()).exists, false, `${mode}: 刪除後不應殘留 prep 快取`);
+    }
+  }
   console.log('PASS phase-2 emulator checks: 3-class batch, add classes, withdraw, delete race, test isolation, archive restore');
 } finally {
   stop?.();

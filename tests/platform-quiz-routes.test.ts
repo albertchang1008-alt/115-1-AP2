@@ -65,7 +65,7 @@ function buildFixtureAssets() {
               ];
             }
             const platSitting = { id: '${SITTING_ID}', label: '甲班 第1次', date: '2026-12-07', classIds: ['甲班'], platformState: state.quizState };
-            const zuvioSitting = { id: '${ZUVIO_SITTING_ID}', label: '丙班 Zuvio', date: '2026-12-05', classIds: ['丙班'] };
+            const zuvioSitting = { id: '${ZUVIO_SITTING_ID}', label: '丙班 Zuvio', date: '2026-12-05', classIds: ['乙班', '丙班'] };
             const platExam = { id: '${EXAM_ID}', title: '合成第一卷', createdAt: 1733500000000, count: 2, score: 5, archived: false, answerMode: 'platform', sittings: [platSitting] };
             const zuvioExam = { id: '${ZUVIO_EXAM_ID}', title: '合成Zuvio卷', createdAt: 1733400000000, count: 2, score: 5, archived: false, answerMode: 'zuvio', sittings: [zuvioSitting] };
             const items = [
@@ -321,6 +321,8 @@ test('第一段路由與開考流程：教師誤點學生連結不跳首頁、�
     await page.reload();
     await page.getByRole('button', { name: '匯入成績' }).waitFor();
     assert.equal(await page.evaluate(() => JSON.parse(sessionStorage.getItem('pqRouteFixture')!).platformCalls.length), 0);
+    await page.getByRole('button', { name: '← 合成丙班的小考' }).click();
+    await page.getByRole('heading', { name: '合成丙班的小考' }).waitFor();
 
     await page.getByRole('tab', { name: '考卷與場次' }).click();
     await page.getByRole('row').filter({ hasText: '合成Zuvio卷' }).getByRole('button', { name: '開啟' }).click();
@@ -334,6 +336,8 @@ test('第一段路由與開考流程：教師誤點學生連結不跳首頁、�
     await page.reload();
     await page.getByRole('button', { name: '匯入成績' }).waitFor();
     assert.equal(await page.evaluate(() => JSON.parse(sessionStorage.getItem('pqRouteFixture')!).platformCalls.length), 0);
+    await page.getByRole('button', { name: '← 合成丙班的小考' }).click();
+    await page.getByRole('heading', { name: '合成丙班的小考' }).waitFor();
 
     // 不存在的 sittingId（缺 examId）-> 顯示「找不到這場小考」且可返回班級列表，0 次平台 API
     await page.goto(`${baseUrl}#zuvio?course=${COURSE_ID}&sub=classes&classId=${encodeURIComponent('丙班')}&sittingId=${MISSING_SITTING_ID}`);

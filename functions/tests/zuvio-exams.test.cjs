@@ -270,8 +270,8 @@ test('輸入界限：超量學生、超大 payload、非法鍵', async () => {
   await assert.rejects(f.call('zuvioImportResults', f.T, { examId: uuid(1), sittingId: s.id, parsed: { ...big, title: 'x'.repeat(1_100_000) } }), /1 MB/);
 });
 
-function setupPlatform() {
-  const f = setup();
+function setupPlatform(clock) {
+  const f = setup(clock);
   const c = f.db.data.get('courses/C');
   c.published.classIds = ['甲', '乙', '丙', 'test'];
   c.published.classNames = { 甲: '甲班', 乙: '乙班', 丙: '丙班', test: '測試班' };
@@ -531,18 +531,21 @@ test('阻擋 3：刪場或刪整卷後批次重送不得回傳失效場次，bat
 
 test('反覆建刪收據上限與交易內情緒使用證據保護', async () => {
   let fakeNow = 1_760_000_000_000;
-  const f = setupPlatform({ now: () => fakeNow });
+  const f = setupPlatform(() => fakeNow);
   const pool = await f.call('zuvioPool', f.T, {});
   const respItems = pool.entries.filter((e) => e.unitId === 'resp').slice(0, 2)
     .map((e) => ({ questionId: e.question.id, unitId: e.unitId, version: e.version, optionOrder: ['a', 'b', 'c', 'd'] }));
   const exCap = uuid(60);
   await f.call('zuvioCreateExam', f.T, { examId: exCap, title: '收據上限卷', score: 5, classIds: ['甲'], items: respItems, answerMode: 'platform' });
+  let firstReqId = '';
   let lastReqId = '';
   for (let i = 0; i < 35; i++) {
     fakeNow += 1000;
-    lastReqId = uuid(100 + i);
+    const reqId = uuid(100 + i);
+    if (i === 0) firstReqId = reqId;
+    lastReqId = reqId;
     const created = await f.call('zuvioCreateSittingBatch', f.T, {
-      examId: exCap, requestId: lastReqId,
+      examId: exCap, requestId: reqId,
       items: [{ classId: '甲', label: `循環${i}`, date: '2026-12-08', durationSeconds: 600 }],
     });
     await f.call('zuvioDeleteSitting', f.T, { examId: exCap, sittingId: created.sittings[0].id });
@@ -550,10 +553,53 @@ test('反覆建刪收據上限與交易內情緒使用證據保護', async () =>
   const receipts = [...f.db.data.keys()].filter((k) => k.startsWith(`courses/C/zuvioExams/${exCap}/batchRequests/`));
   assert.ok(receipts.length <= 30, `expected <= 30 receipts, got ${receipts.length}`);
   await assert.rejects(f.call('zuvioCreateSittingBatch', f.T, {
+    examId: exCap, requestId: firstReqId,
+    items: [{ classId: '甲', label: '循環0', date: '2026-12-08', durationSeconds: 600 }],
+  }), /過期或失效/);
+  await assert.rejects(f.call('zuvioCreateSittingBatch', f.T, {
     examId: exCap, requestId: lastReqId,
     items: [{ classId: '甲', label: '循環34', date: '2026-12-08', durationSeconds: 600 }],
   }), /這批場次已被刪除或考卷已不存在/);
+  assert.equal((await f.call('zuvioGetExam', f.T, { examId: exCap })).summary.sittings.length, 0);
+
+  // 7 天 TTL：有效期內（+6天）可正常重送；超過 7 天（+8天）清理前後皆拒收且不重建場次
+  const ttlReqId = uuid(190);
+  const ttlBatch = {
+    examId: exCap, requestId: ttlReqId,
+    items: [{ classId: '甲', label: '期限場', date: '2026-12-08', durationSeconds: 600 }],
+  };
+  await f.call('zuvioCreateSittingBatch', f.T, ttlBatch);
+  fakeNow += 6 * 24 * 60 * 60 * 1000;
+  assert.equal((await f.call('zuvioCreateSittingBatch', f.T, ttlBatch)).idempotent, true);
+  fakeNow += 2 * 24 * 60 * 60 * 1000;
+  await assert.rejects(f.call('zuvioCreateSittingBatch', f.T, ttlBatch), /過期或失效/);
+  assert.equal((await f.call('zuvioGetExam', f.T, { examId: exCap })).summary.sittings.length, 1);
+  await f.call('zuvioCreateSittingBatch', f.T, {
+    examId: exCap, requestId: uuid(191),
+    items: [{ classId: '甲', label: '觸發清理', date: '2026-12-08', durationSeconds: 600 }],
+  });
+  await assert.rejects(f.call('zuvioCreateSittingBatch', f.T, ttlBatch), /過期或失效/);
+  assert.equal((await f.call('zuvioGetExam', f.T, { examId: exCap })).summary.sittings.length, 2);
   await f.call('zuvioDeleteExam', f.T, { examId: exCap });
+
+  // 報表寫考前快取與刪單場／刪整卷併發：若刪除勝出，不得留下孤立 prep 快取
+  const cDoc = f.db.data.get('courses/C');
+  cDoc.features = { ...(cDoc.features || {}), zuvioMood: true };
+  for (const mode of ['deleteSitting', 'deleteExam']) {
+    const exPrep = uuid(mode === 'deleteSitting' ? 62 : 63);
+    await f.call('zuvioCreateExam', f.T, { examId: exPrep, title: `快取併發_${mode}`, score: 5, classIds: ['甲'], items: respItems, answerMode: 'zuvio' });
+    const sp = await f.call('zuvioCreateSitting', f.T, { examId: exPrep, label: 'P1', date: '2026-12-08', classIds: ['甲'], startsAt: fakeNow - 1000 });
+    await Promise.allSettled([
+      f.call('zuvioReport', f.T, { examId: exPrep, sittingIds: [sp.id], classId: '甲', threshold: 80 }),
+      mode === 'deleteSitting'
+        ? f.call('zuvioDeleteSitting', f.T, { examId: exPrep, sittingId: sp.id })
+        : f.call('zuvioDeleteExam', f.T, { examId: exPrep }),
+    ]);
+    const prepKey = `courses/C/zuvioExams/${exPrep}/prep/${sp.id}`;
+    const examExists = f.db.data.has(`courses/C/zuvioExams/${exPrep}`);
+    const sittingExists = examExists && (f.db.data.get(`courses/C/zuvioExams/${exPrep}`).sittings || []).some((s) => s.id === sp.id);
+    if (!sittingExists) assert.equal(f.db.data.has(prepKey), false, `${mode}: 刪除後不應殘留 prep 快取`);
+  }
 
   // moodResponses 存在且 moodState 切走後，刪場與刪卷皆須拒絕
   const exMood = uuid(61);
