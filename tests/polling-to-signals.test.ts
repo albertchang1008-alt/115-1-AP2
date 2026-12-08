@@ -285,14 +285,14 @@ test('Teacher getMoodLive pauses while document.hidden is true and resumes immed
       hidden = next;
       document.dispatchEvent(new Event('visibilitychange'));
     };
-    window.__liveCalls = 0;
+    window.__liveCallLog = [];
     const api = {
       call: async (name) => {
         if (name === 'zuvioListExams') {
           return [{ id: 'e1', title: '考卷', sittings: [{ id: 's1', label: '場次', classIds: ['A'], date: '2026-12-06' }] }];
         }
         if (name === 'zuvioGetMoodLive') {
-          window.__liveCalls++;
+          window.__liveCallLog.push({ at: Date.now(), hidden: document.hidden });
           return {
             state: { open: true, examId: 'e1', sittingId: 's1', sittingLabel: '場次', classIds: ['A'], closesAt: Date.now() + 60000, eligibleCount: 5 },
             eligibleCount: 5,
@@ -307,25 +307,44 @@ test('Teacher getMoodLive pauses while document.hidden is true and resumes immed
     createRoot(document.getElementById('root')).render(React.createElement(TeacherZuvioMoodPanel, { api, course }));
   `);
 
-  const browser = await chromium.launch({ channel: 'chrome' }).catch(() => chromium.launch());
+  const browser = await (process.env.CHROME_PATH
+    ? chromium.launch({ executablePath: process.env.CHROME_PATH })
+    : chromium.launch({ channel: 'chrome' }).catch(() => chromium.launch()));
   try {
     const page = await browser.newPage();
     await page.clock.install();
     await page.setContent('<!doctype html><html><body><div id="root"></div></body></html>');
     await page.addScriptTag({ content: bundle });
-    await page.waitForFunction(() => (window as any).__liveCalls >= 1);
+    await page.waitForFunction(() => (window as any).__liveCallLog.length >= 1 && (document.body.textContent || '').includes('狀態：開放中'));
+    await page.clock.runFor(3_000);
 
-    const beforeHide = await page.evaluate(() => (window as any).__liveCalls);
-    await page.evaluate(() => (window as any).__setHidden(true));
+    const beforeHide = await page.evaluate(() => {
+      const count = (window as any).__liveCallLog.length;
+      (window as any).__setHidden(true);
+      return count;
+    });
     await page.clock.runFor(60_000);
+    const afterBgLog = await page.evaluate(() => (window as any).__liveCallLog) as Array<{ at: number; hidden: boolean }>;
     assert.equal(
-      await page.evaluate(() => (window as any).__liveCalls),
+      afterBgLog.slice(beforeHide).filter((c) => c.hidden).length,
+      0,
+      'getMoodLive must record 0 calls with hidden:true while in background',
+    );
+    assert.equal(
+      afterBgLog.length,
       beforeHide,
       'getMoodLive must not fire while document.hidden is true',
     );
 
     await page.evaluate(() => (window as any).__setHidden(false));
-    await page.waitForFunction((n) => (window as any).__liveCalls > n, beforeHide);
+    await page.clock.runFor(1_000);
+    await page.waitForFunction((n) => (window as any).__liveCallLog.length > n, beforeHide);
+    const finalLog = await page.evaluate(() => (window as any).__liveCallLog) as Array<{ at: number; hidden: boolean }>;
+    const resumedCalls = finalLog.slice(beforeHide);
+    assert.ok(resumedCalls.length >= 1 && resumedCalls.every((c) => c.hidden === false), 'resumed call must have hidden:false');
+    const fgCount = finalLog.filter((c) => !c.hidden).length;
+    const bgCount = finalLog.filter((c) => c.hidden).length;
+    console.log(`TeacherMoodGate calls: foreground=${fgCount} background=${bgCount} log=${JSON.stringify(finalLog)}`);
   } finally {
     await browser.close();
   }
