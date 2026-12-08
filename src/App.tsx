@@ -191,7 +191,10 @@ function Empty({ title, detail }: { title: string; detail: string }) {
     </div>
   );
 }
-export default function App({ initialApi = cloud }: { initialApi?: API } = {}) {
+export default function App({
+  initialApi = cloud,
+  signals = firestoreSignals,
+}: { initialApi?: API; signals?: LiveSignalTransport } = {}) {
   const [api, setApi] = useState<API>(initialApi),
     [profile, setProfile] = useState<Profile | null>(null),
     [courses, setCourses] = useState<Course[]>([]),
@@ -257,17 +260,25 @@ export default function App({ initialApi = cloud }: { initialApi?: API } = {}) {
       .finally(() => setLoading(false));
   }
   const courseFocusAtRef = useRef(0);
+  const classroomCourseEnabled = featureEnabled(course, 'teachingConsole') || featureEnabled(course, 'classroomInteraction');
   useEffect(() => {
-    if (api.preview || !profile || profile.teacher || !(featureEnabled(courses.find(c => c.id === courseId), 'teachingConsole') || featureEnabled(courses.find(c => c.id === courseId), 'classroomInteraction') || featureEnabled(courses.find(c => c.id === courseId), 'zuvioMood'))) return;
-    let alive = true, pending = false;
+    if (api.preview || !profile?.uid || profile.teacher || !currentCourseId || !classroomCourseEnabled) return;
+    const courseId = currentCourseId;
+    let alive = true, pending = false, needRefetch = false;
     let initialized = false, seenVersion = 0;
     courseFocusAtRef.current = Date.now();
     const refresh = async () => {
-      if (pending) return;
+      if (pending) {
+        needRefetch = true;
+        return;
+      }
       pending = true;
       try {
-        const updated = await api.call<Course>('getClassroomCourse', { courseId });
-        if (alive) setCourses(old => old.map(c => c.id === courseId && JSON.stringify(c) !== JSON.stringify(updated) ? updated : c));
+        do {
+          needRefetch = false;
+          const updated = await api.call<Course>('getClassroomCourse', { courseId });
+          if (alive) setCourses(old => old.map(c => c.id === courseId && JSON.stringify(c) !== JSON.stringify(updated) ? updated : c));
+        } while (alive && needRefetch);
       } catch { /* Existing course remains usable while temporarily offline. */ }
       finally { pending = false; }
     };
@@ -282,7 +293,7 @@ export default function App({ initialApi = cloud }: { initialApi?: API } = {}) {
         seenVersion = sig.version;
         void refresh();
       }
-    });
+    }, () => { /* Listener terminated (e.g. permission-denied); focus fallback remains active. */ }, signals);
     const focus = () => {
       if (document.hidden) return;
       const now = Date.now();
@@ -292,7 +303,7 @@ export default function App({ initialApi = cloud }: { initialApi?: API } = {}) {
     };
     window.addEventListener('focus', focus);
     return () => { alive = false; stopSignal(); window.removeEventListener('focus', focus); };
-  }, [api, profile?.uid, profile?.teacher, courseId]);
+  }, [api, profile?.uid, profile?.teacher, currentCourseId, classroomCourseEnabled, signals]);
   useEffect(() => {
     if (!toast) return;
     const t = setTimeout(() => setToast(''), 7000);
@@ -585,6 +596,7 @@ export default function App({ initialApi = cloud }: { initialApi?: API } = {}) {
                 api={api}
                 courseId={course.id}
                 enrollmentClassId={course.enrollmentClassId}
+                signals={signals}
               />
             )}
             {featureEnabled(course, 'classroomInteraction') && (
@@ -2229,13 +2241,30 @@ export function StudentMoodGate({
   closesAtRef.current = prompt?.closesAt || 0;
 
   useEffect(() => {
+    if (!prompt?.active || !prompt.closesAt) return;
+    const remaining = prompt.closesAt - Date.now();
+    if (remaining <= 0) {
+      setPrompt(null);
+      return;
+    }
+    const timer = setTimeout(() => {
+      setPrompt((cur) => (cur?.closesAt === prompt.closesAt ? null : cur));
+    }, Math.min(2_147_000_000, remaining + 50));
+    return () => clearTimeout(timer);
+  }, [prompt?.active, prompt?.closesAt]);
+
+  useEffect(() => {
     let alive = true;
+    let epoch = 0;
     fetchedKeyRef.current = '';
     fallbackCheckedRef.current = false;
     const load = async () => {
+      const myEpoch = ++epoch;
       try {
         const res = await api.call<ActiveMoodPrompt>('zuvioGetActiveMood', { courseId });
-        if (alive) setPrompt(res?.active ? res : null);
+        if (!alive || myEpoch !== epoch) return;
+        const stillOpen = Boolean(res?.active && (!res.closesAt || Date.now() <= res.closesAt));
+        setPrompt(stillOpen ? res : null);
       } catch {
         /* Keep student view usable if offline or feature disabled */
       }
@@ -2262,6 +2291,7 @@ export function StudentMoodGate({
           !enrollmentClassId || !sig.classIds?.length || sig.classIds.includes(enrollmentClassId);
         const withinWindow = sig.active === true && (!sig.closesAt || Date.now() <= sig.closesAt);
         if (!withinWindow || !classMatch) {
+          epoch++;
           fetchedKeyRef.current = '';
           setPrompt(null);
           return;
@@ -2271,7 +2301,12 @@ export function StudentMoodGate({
         fetchedKeyRef.current = key;
         void load();
       },
-      undefined,
+      () => {
+        if (!alive) return;
+        epoch++;
+        fetchedKeyRef.current = '';
+        setPrompt(null);
+      },
       signals,
     );
     const onVisibility = () => {

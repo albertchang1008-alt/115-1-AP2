@@ -34,5 +34,15 @@ export function watchLiveSignal<T>(
   transport: LiveSignalTransport = firestoreSignals,
 ): () => void {
   if (!transport.available()) return () => {};
-  return transport.watch<T>(courseId, kind)(onValue, (err) => onError?.(err));
+  let terminated = false;
+  return transport.watch<T>(courseId, kind)(
+    (value) => {
+      if (!terminated) onValue(value);
+    },
+    (err) => {
+      if (terminated) return;
+      terminated = true;
+      onError?.(err);
+    },
+  );
 }

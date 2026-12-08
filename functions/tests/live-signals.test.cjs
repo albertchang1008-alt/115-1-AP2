@@ -213,3 +213,57 @@ test('course signal bumps on publish/visibility/notice/archive and skips draft-o
     db.restore();
   }
 });
+
+test('saveCourse does not bump course signal when stored features omit defaults or have different key order', async () => {
+  const db = memoryDb();
+  try {
+    const courseId = 'C_COURSE_NORM';
+    seedCourse(db, courseId);
+    db.data.set(`banks/${courseId}_u1_v1`, { version: 'v1', count: 1, chunks: ['0'] });
+    const draft = structuredClone(db.data.get(`courses/${courseId}`).draft);
+    await handlers.publishCourse.run({ auth: teacherAuth, data: { courseId } });
+    assert.equal(db.data.get(`courses/${courseId}/liveSignals/course`).version, 1);
+
+    // Simulate legacy Firestore map: different key insertion order & omitted default flags
+    const stored = db.data.get(`courses/${courseId}`);
+    stored.features = {
+      zuvioMood: true,
+      zuvioExams: true,
+      assessments: false,
+    };
+    db.data.set(`courses/${courseId}`, stored);
+
+    const saved = await handlers.saveCourse.run({
+      auth: teacherAuth,
+      data: {
+        course: {
+          ...draft,
+          title: '只改草稿不改功能',
+          features: {
+            assessments: false,
+            teachingConsole: false,
+            classroomInteraction: false,
+            zuvioExams: true,
+            zuvioMood: true,
+            attendance: false,
+            readabilityOverlay: true,
+            readabilityOverlayExclusions: [],
+          },
+        },
+        expectedRevision: stored.revision ?? 0,
+      },
+    });
+    assert.equal(db.data.get(`courses/${courseId}/liveSignals/course`).version, 1);
+
+    await handlers.saveCourse.run({
+      auth: teacherAuth,
+      data: {
+        course: { ...draft, title: '真的改功能', features: { ...draft.features, attendance: true } },
+        expectedRevision: saved.revision,
+      },
+    });
+    assert.equal(db.data.get(`courses/${courseId}/liveSignals/course`).version, 2);
+  } finally {
+    db.restore();
+  }
+});

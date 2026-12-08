@@ -179,6 +179,51 @@ try {
   await assertFails(getDocs(collection(memberDb, `courses/${courseId}/liveSignals`)));
   await assertFails(getDocs(collection(teacherDb, `courses/${courseId}/liveSignals`)));
 
+  // 1b. V1 legacy roster compatibility (valid vs invalid V1 roster + archived V1 course)
+  const v1CourseId = 'COURSE_V1_SYNTH';
+  const v1ArchivedId = 'COURSE_V1_ARCHIVED';
+  await env.withSecurityRulesDisabled(async (ctx) => {
+    const adminDb = ctx.firestore();
+    await adminDb.doc(`courses/${v1CourseId}`).set({
+      teacherIds: [teacherUid],
+      rosterVersion: 1,
+      archived: false,
+      published: { classIds: ['A'] },
+    });
+    await adminDb.doc(`courses/${v1ArchivedId}`).set({
+      teacherIds: [teacherUid],
+      rosterVersion: 1,
+      archived: true,
+      published: { classIds: ['A'] },
+    });
+    await adminDb.doc(`roster/${encodeURIComponent('v1valid@example.test')}`.replace('%40', '@')).set({
+      classId: 'A',
+      enabled: true,
+      studentId: 'V1-001',
+    });
+    await adminDb.doc('roster/v1disabled@example.test').set({
+      classId: 'A',
+      enabled: false,
+      studentId: 'V1-002',
+    });
+    await adminDb.doc('roster/v1wrongclass@example.test').set({
+      classId: 'B',
+      enabled: true,
+      studentId: 'V1-003',
+    });
+  });
+  const v1ValidDb = env.authenticatedContext('v1-valid', studentToken('v1valid@example.test')).firestore();
+  const v1DisabledDb = env.authenticatedContext('v1-dis', studentToken('v1disabled@example.test')).firestore();
+  const v1WrongClassDb = env.authenticatedContext('v1-wrong', studentToken('v1wrongclass@example.test')).firestore();
+  for (const kind of ['mood', 'course', 'assessments']) {
+    const p = `courses/${v1CourseId}/liveSignals/${kind}`;
+    await assertSucceeds(getDoc(doc(v1ValidDb, p)));
+    await assertFails(getDoc(doc(v1DisabledDb, p)));
+    await assertFails(getDoc(doc(v1WrongClassDb, p)));
+    await assertFails(getDoc(doc(nonRosterDb, p)));
+    await assertFails(getDoc(doc(v1ValidDb, `courses/${v1ArchivedId}/liveSignals/${kind}`)));
+  }
+
   // 2. Attach 30 real student onSnapshot listeners for mood, course, and assessments
   const listeners = [];
   const studentCalls = { mood: 0, course: 0, assessments: 0 };
@@ -329,6 +374,40 @@ try {
   });
   assert.equal(oldAssRes.assessments.length, 1);
   assert.equal(oldAssRes.assessments[0].state, 'open');
+
+  // 4b. Draft save on published course with real Firestore map key order & omitted defaults must not bump course signal
+  const sigBeforeDraft = (await db.doc(`courses/${courseId}/liveSignals/course`).get()).data()?.version || 0;
+  const currentCourseSnap = await db.doc(`courses/${courseId}`).get();
+  const currentCourseData = currentCourseSnap.data();
+  await db.doc(`courses/${courseId}`).update({
+    features: {
+      zuvioMood: true,
+      zuvioExams: true,
+      assessments: true,
+    },
+  });
+  await handlers.saveCourse.run({
+    auth: { uid: teacherUid, token: { teacher: true } },
+    data: {
+      course: {
+        ...currentCourseData.draft,
+        title: '草稿微調不變動功能',
+        features: {
+          assessments: true,
+          teachingConsole: false,
+          classroomInteraction: false,
+          zuvioExams: true,
+          zuvioMood: true,
+          attendance: false,
+          readabilityOverlay: true,
+          readabilityOverlayExclusions: [],
+        },
+      },
+      expectedRevision: currentCourseData.revision,
+    },
+  });
+  const sigAfterDraft = (await db.doc(`courses/${courseId}/liveSignals/course`).get()).data()?.version || 0;
+  assert.equal(sigAfterDraft, sigBeforeDraft, 'draft save without feature change must not bump course signal');
 
   const before30MinTotal = studentCount * (360 + 120 + 120);
   const after30MinTotal = studentCalls.mood + studentCalls.course + studentCalls.assessments;

@@ -38,3 +38,13 @@ export function courseFeaturesFromRecord(record: {
       record.features?.readabilityOverlayExclusions ?? fallback?.readabilityOverlayExclusions ?? [],
   });
 }
+
+export function courseFeaturesEqual(a?: Partial<CourseFeatures>, b?: Partial<CourseFeatures>) {
+  const na = normalizeCourseFeatures(a);
+  const nb = normalizeCourseFeatures(b);
+  if (featureNames.some((key) => na[key] !== nb[key])) return false;
+  if (na.readabilityOverlay !== nb.readabilityOverlay) return false;
+  const ea = na.readabilityOverlayExclusions || [];
+  const eb = nb.readabilityOverlayExclusions || [];
+  return ea.length === eb.length && ea.every((item, idx) => item === eb[idx]);
+}

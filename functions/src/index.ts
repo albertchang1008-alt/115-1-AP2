@@ -9,7 +9,7 @@ import { validateCourseDraft } from '../../shared/courseValidation';
 import { createPlatformHandlers } from './platformMcp';
 import { courseRevision, assertExpectedRevision, REVISION_CONFLICT } from '../../shared/courseDraft';
 import { validateReflectionConfig, validateReflectionAnswers, reflectionActivity, buildReflectionResponse, reflectionProgress, summarizeReflections } from '../../shared/reflection';
-import { normalizeCourseFeatures, courseFeaturesFromRecord } from '../../shared/features';
+import { normalizeCourseFeatures, courseFeaturesFromRecord, courseFeaturesEqual } from '../../shared/features';
 import { createClassroomHandlers } from './classroom';
 import { createAttendanceHandlers } from './attendance';
 import { createTeachingHandlers } from './teaching';
@@ -251,8 +251,8 @@ export const saveCourse = onCall('saveCourse', options, async (req) => {
       ...(course.features && 'zuvioExams' in course.features ? {} : { zuvioExams: old.data()?.features?.zuvioExams === true }),
       ...(course.features && 'zuvioMood' in course.features ? {} : { zuvioMood: old.data()?.features?.zuvioMood === true }),
     };
-    const prevFeatures = old.data()?.features || {};
-    const featuresChanged = JSON.stringify(prevFeatures) !== JSON.stringify(nextFeatures);
+    const prevFeatures = old.exists ? courseFeaturesFromRecord(old.data()!) : normalizeCourseFeatures();
+    const featuresChanged = !courseFeaturesEqual(prevFeatures, nextFeatures);
     tx.set(
       ref,
       {

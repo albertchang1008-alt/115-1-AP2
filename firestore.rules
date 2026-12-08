@@ -52,18 +52,32 @@ service cloud.firestore {
         && request.auth.token.teacher == true
         && request.auth.uid in get(/databases/$(database)/documents/courses/$(courseId)).data.teacherIds;
     }
+    function courseStudentMatchV2(course, enrollPath, courseId) {
+      return exists(enrollPath)
+        && get(enrollPath).data.enabled == true
+        && get(enrollPath).data.courseId == courseId
+        && get(enrollPath).data.classId in course.published.classIds;
+    }
+    function courseStudentMatchV1(course, legacyPath) {
+      return exists(legacyPath)
+        && get(legacyPath).data.enabled == true
+        && get(legacyPath).data.classId in course.published.classIds;
+    }
     function courseStudentEnrolled(courseId, emailLower) {
       let coursePath = /databases/$(database)/documents/courses/$(courseId);
       let enrollPath = /databases/$(database)/documents/enrollments/$(courseId + '__' + emailLower);
-      return exists(coursePath) && exists(enrollPath)
-        && courseStudentMatch(get(coursePath).data, get(enrollPath).data, courseId);
+      let legacyPath = /databases/$(database)/documents/roster/$(emailLower);
+      return exists(coursePath) && courseStudentMatch(get(coursePath).data, enrollPath, legacyPath, courseId);
     }
-    function courseStudentMatch(course, enrollment, courseId) {
-      return course.rosterVersion == 2
-        && (!('archived' in course) || course.archived != true)
-        && enrollment.enabled == true
-        && enrollment.courseId == courseId
-        && enrollment.classId in course.published.classIds;
+    function courseStudentMatch(course, enrollPath, legacyPath, courseId) {
+      return (!('archived' in course) || course.archived != true)
+        && 'published' in course
+        && 'classIds' in course.published
+        && (
+          ('rosterVersion' in course && course.rosterVersion == 2)
+            ? courseStudentMatchV2(course, enrollPath, courseId)
+            : courseStudentMatchV1(course, legacyPath)
+        );
     }
     function isCourseStudent(courseId) {
       return request.auth != null

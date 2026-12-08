@@ -66,7 +66,7 @@ export function StudentAssessments({
           void refresh();
         }
       },
-      undefined,
+      () => { /* Keep existing assessments list usable when live signal listener terminates. */ },
       signals,
     );
     return () => stopSignal();
