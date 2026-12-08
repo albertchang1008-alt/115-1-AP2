@@ -375,13 +375,17 @@ export function createZuvioHandlers(
     }))));
     const ref = examRef(courseId, id);
     const usageRef = db.doc(`courses/${courseId}/zuvioMeta/usage`);
-    const batchRef = requestId ? ref.collection('batchRequests').doc(requestId) : null;
+    const batchReqsCol = ref.collection('batchRequests');
+    const batchRef = requestId ? batchReqsCol.doc(requestId) : null;
+    const BATCH_RECEIPT_MAX = 30;
+    const BATCH_RECEIPT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
     let out: { sittings: any[]; idempotent?: boolean } = { sittings: [] };
     await transaction(async (tx) => {
-      const [s, u, batchSnap] = await Promise.all([
+      const [s, u, batchSnap, batchReqsSnap] = await Promise.all([
         tx.get(ref),
         tx.get(usageRef),
         batchRef ? tx.get(batchRef) : Promise.resolve(null),
+        batchRef ? tx.get(batchReqsCol) : Promise.resolve(null),
       ]);
       if (batchSnap?.exists) {
         const stored = batchSnap.data()!;
@@ -420,7 +424,7 @@ export function createZuvioHandlers(
         assertQuizClassSeparation([...(e.classIds || []), ...parsed.map((item) => item.classId)]);
         if (c.rosterVersion !== 2) fail('請先完成名冊遷移');
       }
-      const now = Date.now();
+      const now = nowMs();
       const planned = parsed.map((item) => {
         const sittingId = randomUUID();
         const sitting = {
@@ -436,6 +440,43 @@ export function createZuvioHandlers(
           : null;
         return { sitting, control };
       });
+      if (batchRef && batchReqsSnap) {
+        const activeSittingIds = new Set((e.sittings || []).map((row: any) => row.id));
+        const existingDocs = [...batchReqsSnap.docs].sort(
+          (a, b) => (a.data()?.createdAt || 0) - (b.data()?.createdAt || 0),
+        );
+        const toDelete = new Set<string>();
+        for (const doc of existingDocs) {
+          const d = doc.data();
+          if ((d.createdAt || 0) + BATCH_RECEIPT_TTL_MS <= now) toDelete.add(doc.id);
+        }
+        let remaining = existingDocs.length - toDelete.size;
+        if (remaining >= BATCH_RECEIPT_MAX) {
+          for (const doc of existingDocs) {
+            if (remaining < BATCH_RECEIPT_MAX) break;
+            if (toDelete.has(doc.id)) continue;
+            const d = doc.data();
+            const dead = Boolean(d.invalidated)
+              || !(d.sittings || []).length
+              || (d.sittings || []).some((row: any) => !activeSittingIds.has(row.id));
+            if (dead) {
+              toDelete.add(doc.id);
+              remaining--;
+            }
+          }
+        }
+        if (remaining >= BATCH_RECEIPT_MAX) {
+          for (const doc of existingDocs) {
+            if (remaining < BATCH_RECEIPT_MAX) break;
+            if (toDelete.has(doc.id)) continue;
+            toDelete.add(doc.id);
+            remaining--;
+          }
+        }
+        for (const doc of existingDocs) {
+          if (toDelete.has(doc.id)) tx.delete(doc.ref);
+        }
+      }
       const q = adjustUsage(u.data()?.q || {}, e.items || [], planned.length, now);
       for (const row of planned) {
         if (row.control) tx.create(db.doc(`courses/${courseId}/platformQuizzes/${row.sitting.id}`), row.control);
@@ -443,7 +484,15 @@ export function createZuvioHandlers(
       const createdSittings = planned.map((row) => row.sitting);
       tx.update(ref, { sittings: [...(e.sittings || []), ...createdSittings] });
       tx.set(usageRef, { q });
-      if (batchRef) tx.create(batchRef, { requestId, payloadSha, sittings: createdSittings, createdAt: now });
+      if (batchRef) {
+        tx.create(batchRef, {
+          requestId,
+          payloadSha,
+          sittings: createdSittings,
+          createdAt: now,
+          expiresAt: now + BATCH_RECEIPT_TTL_MS,
+        });
+      }
       out = { sittings: createdSittings };
     });
     return out;
@@ -498,34 +547,32 @@ export function createZuvioHandlers(
     const examId = examIdOf(req.data.examId);
     const sittingId = examIdOf(req.data.sittingId);
     const ref = examRef(courseId, examId);
-    const preExamSnap = await ref.get();
-    if (!preExamSnap.exists) fail('找不到考卷');
-    const preExam = preExamSnap.data()!;
-    if (preExam.archived) fail('已封存考卷不可刪除場次');
-    const preSitting = (preExam.sittings || []).find((s: any) => s.id === sittingId);
-    if (!preSitting) fail('找不到場次');
-    if (preSitting.results || preSitting.pendingCleanup || (preSitting.deletedRevision || 0) > 0)
-      fail('這場小考已有成績紀錄，不能刪除');
-    const [resSnap, moodSnap] = await Promise.all([
-      ref.collection('results').where('sittingId', '==', sittingId).limit(1).get(),
-      moodResponsesCol(courseId, examId, sittingId).limit(1).get(),
-    ]);
-    if (!resSnap.empty || !moodSnap.empty) fail('這場小考已有作答或情緒紀錄，不能刪除');
     const controlRef = db.doc(`courses/${courseId}/platformQuizzes/${sittingId}`);
-    if (preExam.answerMode === 'platform') {
-      const [sessSnap, evSnap] = await Promise.all([
-        controlRef.collection('sessions').limit(1).get(),
-        controlRef.collection('events').limit(1).get(),
-      ]);
-      if (!sessSnap.empty || !evSnap.empty) fail('這場小考已有學生作答或切出紀錄，不能刪除');
-    }
     const usageRef = db.doc(`courses/${courseId}/zuvioMeta/usage`);
     const stRef = moodStateRef(courseId);
     const analysisRef = ref.collection('analysis').doc(sittingId);
     const prepRef = ref.collection('prep').doc(sittingId);
     const previewsQuery = ref.collection('previews').where('sittingId', '==', sittingId);
+    const resultsQuery = ref.collection('results').where('sittingId', '==', sittingId).limit(1);
+    const moodQuery = moodResponsesCol(courseId, examId, sittingId).limit(1);
+    const sessionsQuery = controlRef.collection('sessions').limit(1);
+    const eventsQuery = controlRef.collection('events').limit(1);
+    const batchReqsCol = ref.collection('batchRequests');
     await transaction(async (tx) => {
-      const [examSnap, usageSnap, moodStSnap, analysisSnap, prepSnap, ctrlSnap, previewsSnap] = await Promise.all([
+      const [
+        examSnap,
+        usageSnap,
+        moodStSnap,
+        analysisSnap,
+        prepSnap,
+        ctrlSnap,
+        previewsSnap,
+        resSnap,
+        moodSnap,
+        sessSnap,
+        evSnap,
+        batchReqsSnap,
+      ] = await Promise.all([
         tx.get(ref),
         tx.get(usageRef),
         tx.get(stRef),
@@ -533,6 +580,11 @@ export function createZuvioHandlers(
         tx.get(prepRef),
         tx.get(controlRef),
         tx.get(previewsQuery),
+        tx.get(resultsQuery),
+        tx.get(moodQuery),
+        tx.get(sessionsQuery),
+        tx.get(eventsQuery),
+        tx.get(batchReqsCol),
       ]);
       if (!examSnap.exists) fail('找不到考卷');
       const e = examSnap.data()!;
@@ -541,6 +593,9 @@ export function createZuvioHandlers(
       if (!target) fail('找不到場次');
       if (target.results || target.pendingCleanup || (target.deletedRevision || 0) > 0)
         fail('這場小考已有成績紀錄，不能刪除');
+      if (!resSnap.empty || !moodSnap.empty) fail('這場小考已有作答或情緒紀錄，不能刪除');
+      if (e.answerMode === 'platform' && (!sessSnap.empty || !evSnap.empty))
+        fail('這場小考已有學生作答或切出紀錄，不能刪除');
       if (analysisSnap.exists || prepSnap.exists) fail('這場小考已有分析快取紀錄，不能刪除');
       if (moodStSnap.exists && moodStSnap.data()?.sittingId === sittingId) fail('這場小考仍有課前情緒狀態，不能刪除');
       const now = nowMs();
@@ -568,6 +623,12 @@ export function createZuvioHandlers(
         tx.delete(controlRef.collection('private').doc('roster'));
       }
       for (const prevDoc of previewsSnap.docs) tx.delete(prevDoc.ref);
+      for (const batchDoc of batchReqsSnap.docs) {
+        const d = batchDoc.data();
+        if (!d.invalidated && (d.sittings || []).some((row: any) => row.id === sittingId)) {
+          tx.update(batchDoc.ref, { invalidated: true, invalidatedAt: now });
+        }
+      }
       const nextSittings = (e.sittings || []).filter((s: any) => s.id !== sittingId);
       const q = adjustUsage(usageSnap.data()?.q || {}, e.items || [], -1, now);
       tx.update(ref, { sittings: nextSittings });
@@ -584,43 +645,27 @@ export function createZuvioHandlers(
     obj(req.data, ['courseId', 'examId'], '刪除考卷');
     const examId = examIdOf(req.data.examId);
     const ref = examRef(courseId, examId);
-    const preSnap = await ref.get();
-    if (!preSnap.exists) fail('找不到考卷');
-    const preExam = preSnap.data()!;
-    const [resSnap, anaSnap, prepSnap] = await Promise.all([
-      ref.collection('results').limit(1).get(),
-      ref.collection('analysis').limit(1).get(),
-      ref.collection('prep').limit(1).get(),
-    ]);
-    if (!resSnap.empty || !anaSnap.empty || !prepSnap.empty)
-      fail('這份考卷已有作答或成績紀錄，不能刪除；請改用封存');
-    for (const s of preExam.sittings || []) {
-      if (s.results || s.pendingCleanup || (s.deletedRevision || 0) > 0)
-        fail('這份考卷包含已有成績的場次，不能刪除；請改用封存');
-      const moodSnap = await moodResponsesCol(courseId, examId, s.id).limit(1).get();
-      if (!moodSnap.empty) fail('這份考卷已有情緒簽到紀錄，不能刪除；請改用封存');
-      if (preExam.answerMode === 'platform') {
-        const ctrlRef = db.doc(`courses/${courseId}/platformQuizzes/${s.id}`);
-        const [sessSnap, evSnap] = await Promise.all([
-          ctrlRef.collection('sessions').limit(1).get(),
-          ctrlRef.collection('events').limit(1).get(),
-        ]);
-        if (!sessSnap.empty || !evSnap.empty) fail('這份考卷包含已有作答紀錄的場次，不能刪除；請改用封存');
-      }
-    }
     const usageRef = db.doc(`courses/${courseId}/zuvioMeta/usage`);
     const stRef = moodStateRef(courseId);
     const previewsCol = ref.collection('previews');
     const batchReqsCol = ref.collection('batchRequests');
+    const resultsQuery = ref.collection('results').limit(1);
+    const analysisQuery = ref.collection('analysis').limit(1);
+    const prepQuery = ref.collection('prep').limit(1);
     await transaction(async (tx) => {
-      const [examSnap, usageSnap, moodStSnap, previewsSnap, batchReqsSnap] = await Promise.all([
+      const [examSnap, usageSnap, moodStSnap, previewsSnap, batchReqsSnap, resSnap, anaSnap, prepSnap] = await Promise.all([
         tx.get(ref),
         tx.get(usageRef),
         tx.get(stRef),
         tx.get(previewsCol),
         tx.get(batchReqsCol),
+        tx.get(resultsQuery),
+        tx.get(analysisQuery),
+        tx.get(prepQuery),
       ]);
       if (!examSnap.exists) fail('找不到考卷');
+      if (!resSnap.empty || !anaSnap.empty || !prepSnap.empty)
+        fail('這份考卷已有作答或成績紀錄，不能刪除；請改用封存');
       const e = examSnap.data()!;
       if (moodStSnap.exists && moodStSnap.data()?.examId === examId) fail('這份考卷仍有課前情緒狀態，不能刪除');
       const now = nowMs();
@@ -629,7 +674,22 @@ export function createZuvioHandlers(
       const sittings: any[] = e.sittings || [];
       const platform = e.answerMode === 'platform';
       const ctrlRefs = platform ? sittings.map((s) => db.doc(`courses/${courseId}/platformQuizzes/${s.id}`)) : [];
-      const ctrlSnaps = ctrlRefs.length ? await Promise.all(ctrlRefs.map((r) => tx.get(r))) : [];
+      const [ctrlSnaps, moodSnaps, sessSnaps, evSnaps] = await Promise.all([
+        ctrlRefs.length ? Promise.all(ctrlRefs.map((r) => tx.get(r))) : Promise.resolve([]),
+        sittings.length
+          ? Promise.all(sittings.map((s) => tx.get(moodResponsesCol(courseId, examId, s.id).limit(1))))
+          : Promise.resolve([]),
+        ctrlRefs.length
+          ? Promise.all(ctrlRefs.map((r) => tx.get(r.collection('sessions').limit(1))))
+          : Promise.resolve([]),
+        ctrlRefs.length
+          ? Promise.all(ctrlRefs.map((r) => tx.get(r.collection('events').limit(1))))
+          : Promise.resolve([]),
+      ]);
+      if (moodSnaps.some((snap) => !snap.empty))
+        fail('這份考卷已有情緒簽到紀錄，不能刪除；請改用封存');
+      if (platform && (sessSnaps.some((snap) => !snap.empty) || evSnaps.some((snap) => !snap.empty)))
+        fail('這份考卷包含已有作答紀錄的場次，不能刪除；請改用封存');
       const signalClasses = [...new Set([
         ...sittings.flatMap((s) => s.classIds || []),
         ...ctrlSnaps.map((snap) => snap.data()?.classId).filter(Boolean),
@@ -1152,6 +1212,7 @@ export function createZuvioHandlers(
       if (st.sittingId !== sittingId) fail('簽到場次已變更');
       const exSnap = await tx.get(examRef(courseId, st.examId));
       if (!exSnap.exists || exSnap.data()?.archived === true) fail('考卷已封存，簽到已結束');
+      if (!(exSnap.data()?.sittings || []).some((s: any) => s.id === sittingId)) fail('簽到場次已變更或不存在');
       if (!(st.classIds || []).includes(p.classId)) throw new HttpsError('permission-denied', '班級不屬於本場次');
       const closedAt = st.open ? st.closesAt : (st.closedAt ?? st.closesAt);
       const deadline = Math.min(closedAt || 0, st.closesAt || 0) + 3000;

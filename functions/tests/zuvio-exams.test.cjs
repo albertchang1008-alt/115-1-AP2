@@ -528,3 +528,40 @@ test('阻擋 3：刪場或刪整卷後批次重送不得回傳失效場次，bat
   await assert.rejects(f.call('zuvioCreateSittingBatch', f.T, batchB), /找不到考卷/);
   assert.equal([...f.db.data.keys()].filter((k) => k.includes(exB)).length, 0);
 });
+
+test('反覆建刪收據上限與交易內情緒使用證據保護', async () => {
+  let fakeNow = 1_760_000_000_000;
+  const f = setupPlatform({ now: () => fakeNow });
+  const pool = await f.call('zuvioPool', f.T, {});
+  const respItems = pool.entries.filter((e) => e.unitId === 'resp').slice(0, 2)
+    .map((e) => ({ questionId: e.question.id, unitId: e.unitId, version: e.version, optionOrder: ['a', 'b', 'c', 'd'] }));
+  const exCap = uuid(60);
+  await f.call('zuvioCreateExam', f.T, { examId: exCap, title: '收據上限卷', score: 5, classIds: ['甲'], items: respItems, answerMode: 'platform' });
+  let lastReqId = '';
+  for (let i = 0; i < 35; i++) {
+    fakeNow += 1000;
+    lastReqId = uuid(100 + i);
+    const created = await f.call('zuvioCreateSittingBatch', f.T, {
+      examId: exCap, requestId: lastReqId,
+      items: [{ classId: '甲', label: `循環${i}`, date: '2026-12-08', durationSeconds: 600 }],
+    });
+    await f.call('zuvioDeleteSitting', f.T, { examId: exCap, sittingId: created.sittings[0].id });
+  }
+  const receipts = [...f.db.data.keys()].filter((k) => k.startsWith(`courses/C/zuvioExams/${exCap}/batchRequests/`));
+  assert.ok(receipts.length <= 30, `expected <= 30 receipts, got ${receipts.length}`);
+  await assert.rejects(f.call('zuvioCreateSittingBatch', f.T, {
+    examId: exCap, requestId: lastReqId,
+    items: [{ classId: '甲', label: '循環34', date: '2026-12-08', durationSeconds: 600 }],
+  }), /這批場次已被刪除或考卷已不存在/);
+  await f.call('zuvioDeleteExam', f.T, { examId: exCap });
+
+  // moodResponses 存在且 moodState 切走後，刪場與刪卷皆須拒絕
+  const exMood = uuid(61);
+  await f.call('zuvioCreateExam', f.T, { examId: exMood, title: '情緒交易保護', score: 5, classIds: ['甲'], items: respItems, answerMode: 'zuvio' });
+  const sm = await f.call('zuvioCreateSitting', f.T, { examId: exMood, label: 'M1', date: '2026-12-08', classIds: ['甲'] });
+  f.db.data.set(`courses/C/zuvioExams/${exMood}/moods/${sm.id}/responses/uS1`, {
+    uid: 'uS1', studentId: 'S1', classId: '甲', mood: 'calm', submittedAt: fakeNow,
+  });
+  await assert.rejects(f.call('zuvioDeleteSitting', f.T, { examId: exMood, sittingId: sm.id }), /已有作答或情緒紀錄/);
+  await assert.rejects(f.call('zuvioDeleteExam', f.T, { examId: exMood }), /已有情緒簽到紀錄/);
+});

@@ -430,6 +430,26 @@ try {
     await call('zuvioDeleteExam', teacher, { examId: zuvioExamId });
   }
 
+  // 收據上限回歸：反覆建刪 35 次，batchRequests 不超過 30 筆且失效 requestId 不可重建
+  const capExamId = randomUUID();
+  await call('zuvioCreateExam', teacher, { examId: capExamId, title: '收據上限測試卷', answerMode: 'platform', score: 4, classIds: [part], items: qItems });
+  let lastCapReqId = '';
+  for (let i = 0; i < 35; i++) {
+    lastCapReqId = randomUUID();
+    const created = await call('zuvioCreateSittingBatch', teacher, {
+      examId: capExamId, requestId: lastCapReqId,
+      items: [{ classId: part, label: `循環${i}`, date: '2026-12-08', durationSeconds: 600 }],
+    });
+    await call('zuvioDeleteSitting', teacher, { examId: capExamId, sittingId: created.sittings[0].id });
+  }
+  const capBatchSnap = await examRef(capExamId).collection('batchRequests').get();
+  assert.ok(capBatchSnap.size <= 30, `expected batchRequests <= 30, got ${capBatchSnap.size}`);
+  await assert.rejects(call('zuvioCreateSittingBatch', teacher, {
+    examId: capExamId, requestId: lastCapReqId,
+    items: [{ classId: part, label: '循環34', date: '2026-12-08', durationSeconds: 600 }],
+  }), /這批場次已被刪除或考卷已不存在/);
+  await call('zuvioDeleteExam', teacher, { examId: capExamId });
+
   // 封存與還原＋舊報表可讀
   await call('zuvioArchiveExam', teacher, { examId, archived: true });
   assert.equal((await call('zuvioListExams', teacher, {})).length, 0);
@@ -437,6 +457,16 @@ try {
   assert.equal((await call('zuvioReport', teacher, { examId, sittingIds: [id], classId: part })).report.students, 54);
   await call('zuvioArchiveExam', teacher, { examId, archived: false });
   assert.equal((await call('zuvioListExams', teacher, {})).length, 1);
+
+  // 交易內使用證據保護：moodResponses 存在且 moodState 切走後，刪場與刪卷皆須在交易內拒絕
+  const moodExamId = randomUUID();
+  await call('zuvioCreateExam', teacher, { examId: moodExamId, title: '情緒交易保護卷', answerMode: 'zuvio', score: 4, classIds: [part], items: qItems });
+  const ms1 = await call('zuvioCreateSitting', teacher, { examId: moodExamId, label: 'M1', date: '2026-12-08', classIds: [part] });
+  await examRef(moodExamId).collection('moods').doc(ms1.id).collection('responses').doc('u-mood-0').set({
+    uid: 'u-mood-0', studentId: studentId(0), classId: part, mood: 'calm', submittedAt: clockNow,
+  });
+  await assert.rejects(call('zuvioDeleteSitting', teacher, { examId: moodExamId, sittingId: ms1.id }), /已有作答或情緒紀錄/);
+  await assert.rejects(call('zuvioDeleteExam', teacher, { examId: moodExamId }), /已有情緒簽到紀錄/);
   console.log('PASS phase-2 emulator checks: 3-class batch, add classes, withdraw, delete race, test isolation, archive restore');
 } finally {
   stop?.();
