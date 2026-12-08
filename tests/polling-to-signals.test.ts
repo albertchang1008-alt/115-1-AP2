@@ -339,13 +339,21 @@ test('StudentMoodGate closes automatically on closesAt expiry and ignores stale 
 
     const listeners = new Set();
     let resolvePending;
+    let hasLastSignal = false;
+    let lastSignal = null;
     window.__moodCalls = 0;
-    window.__pushMoodSignal = (sig) => { for (const fn of listeners) fn(sig); };
+    window.__moodListenerCount = () => listeners.size;
+    window.__pushMoodSignal = (sig) => {
+      hasLastSignal = true;
+      lastSignal = sig;
+      for (const fn of listeners) fn(sig);
+    };
     window.__resolvePendingMood = (res) => { if (resolvePending) { resolvePending(res); resolvePending = null; } };
     const signals = {
       available: () => true,
       watch: () => (next) => {
         listeners.add(next);
+        if (hasLastSignal) next(lastSignal);
         return () => listeners.delete(next);
       },
     };
@@ -373,6 +381,7 @@ test('StudentMoodGate closes automatically on closesAt expiry and ignores stale 
     await page.addScriptTag({ content: bundle });
 
     // Case A: Stale response arriving after close signal must not open the dialog
+    await page.waitForFunction(() => (window as any).__moodListenerCount() > 0);
     await page.evaluate(() => {
       (window as any).__pushMoodSignal({ active: true, sittingId: 's1', version: 1, classIds: ['A'], closesAt: Date.now() + 60_000 });
     });
