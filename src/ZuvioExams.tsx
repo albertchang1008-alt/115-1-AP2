@@ -61,6 +61,8 @@ export default function ZuvioExams({ api, notify = () => {}, moodEnabled = true,
       : undefined,
   );
   const [loadError, setLoadError] = useState('');
+  const [resolveError, setResolveError] = useState('');
+  const [resolveRetry, setResolveRetry] = useState(0);
   const [revision, setRevision] = useState(0);
   const resolvedSittingClassId = activeSitting?.classId || activeSitting?.row?.sitting.classIds[0] || classId;
   const className = classes?.find((item) => item.classId === (activeSitting ? resolvedSittingClassId : classId))?.name
@@ -114,15 +116,67 @@ export default function ZuvioExams({ api, notify = () => {}, moodEnabled = true,
     return () => { alive = false; };
   }, [tab, directory, classId, activeSitting, revision]);
   useEffect(() => {
+    if (!platform || !activeSitting || activeSitting.row) {
+      setResolveError('');
+      return;
+    }
+    let alive = true;
+    setResolveError('');
+    const findInExam = (exam: ClassExamSummary): ListedQuiz | undefined => {
+      const sitting = exam.sittings.find((s) => s.id === activeSitting.sittingId);
+      return sitting ? { exam, sitting } : undefined;
+    };
+    const resolve = async (): Promise<ListedQuiz | undefined> => {
+      if (activeSitting.examId) {
+        const detail = await api.getExam(activeSitting.examId);
+        return findInExam(detail.summary);
+      }
+      if (activeSitting.classId) {
+        const classExams = await api.listClassExams(activeSitting.classId);
+        for (const exam of classExams) {
+          const match = findInExam(exam);
+          if (match) return match;
+        }
+      }
+      const allExams = await api.listExams(true);
+      for (const exam of allExams) {
+        const match = findInExam(exam);
+        if (match) return match;
+      }
+      return undefined;
+    };
+    void resolve()
+      .then((found) => {
+        if (!alive) return;
+        if (!found) {
+          setResolveError('找不到這場小考');
+          return;
+        }
+        setActiveSitting((prev) => prev && prev.sittingId === activeSitting.sittingId
+          ? { ...prev, examId: found.exam.id, classId: prev.classId || found.sitting.classIds[0], row: found }
+          : prev);
+      })
+      .catch(() => {
+        if (alive) setResolveError('找不到這場小考');
+      });
+    return () => { alive = false; };
+  }, [platform, api, activeSitting?.sittingId, activeSitting?.examId, activeSitting?.classId, activeSitting?.row, resolveRetry]);
+  useEffect(() => {
     if (tab !== 'classes' || !platformApi || !classId) return;
     let alive = true;
     setLoadError('');
     api.listClassExams(classId)
-      .then((result) => { if (alive) setExams({ classId, list: result }); })
+      .then((result) => {
+        if (!alive) return;
+        setExams({ classId, list: result });
+        const viewingNonPlatform = activeSitting && (!activeSitting.row || activeSitting.row.exam.answerMode !== 'platform');
+        if (!viewingNonPlatform && result.some((exam) => exam.answerMode === 'platform')) {
+          warmCallables(platformApi, 'quiz-class', ['quizTeacherGet', 'quizControl', 'quizGet', 'quizStart', 'quizSave']);
+        }
+      })
       .catch((error) => { if (alive) setLoadError(error.message); });
-    warmCallables(platformApi, 'quiz-class', ['quizTeacherGet', 'quizControl', 'quizGet', 'quizStart', 'quizSave']);
     return () => { alive = false; };
-  }, [tab, api, platformApi, classId, revision]);
+  }, [tab, api, platformApi, classId, revision, activeSitting?.sittingId, activeSitting?.row?.exam.answerMode]);
   const selectClass = (id: string) => {
     setExams(undefined);
     setLoadError('');
@@ -166,16 +220,18 @@ export default function ZuvioExams({ api, notify = () => {}, moodEnabled = true,
   const closeActiveSitting = () => {
     if (!activeSitting) return;
     if (activeSitting.from === 'exams') {
-      const targetExamId = activeSitting.examId || openExam;
+      const targetExamId = activeSitting.row?.exam.id || activeSitting.examId || openExam;
       setActiveSitting(undefined);
+      setResolveError('');
       setOpenExam(targetExamId);
       setTab('exams');
       syncHash('exams', '', targetExamId);
       reloadDirectory();
       return;
     }
-    const targetClassId = activeSitting.classId || classId;
+    const targetClassId = activeSitting.row?.sitting.classIds[0] || activeSitting.classId || classId;
     setActiveSitting(undefined);
+    setResolveError('');
     setClassId(targetClassId);
     setTab('classes');
     syncHash('classes', targetClassId, '');
@@ -184,11 +240,12 @@ export default function ZuvioExams({ api, notify = () => {}, moodEnabled = true,
   const tabs: [Tab, string][] = platform
     ? [['classes', '班級小考'], ['make', '出題'], ['exams', '考卷與場次']]
     : [['make', '出題'], ['exams', '考卷與場次'], ['report', '報表']];
+  const resolvingActiveSitting = Boolean(platform && activeSitting && !activeSitting.row);
   const showingPlatformControl = Boolean(
-    platform && activeSitting && (tab === 'classes' || tab === 'exams') && (!activeSitting.row || activeSitting.row.exam.answerMode === 'platform'),
+    platform && activeSitting?.row && (tab === 'classes' || tab === 'exams') && activeSitting.row.exam.answerMode === 'platform',
   );
   const showingZuvioClassRow = Boolean(
-    platform && tab === 'classes' && activeSitting?.row && activeSitting.row.exam.answerMode !== 'platform',
+    platform && activeSitting?.row && (tab === 'classes' || tab === 'exams') && activeSitting.row.exam.answerMode !== 'platform',
   );
   return (
     <div className="zuvio">
@@ -204,6 +261,19 @@ export default function ZuvioExams({ api, notify = () => {}, moodEnabled = true,
         <QuizClassDirectory classes={classes} exams={list} selected={classId}
           select={selectClass} open={openSittingFromClass} back={() => selectClass('')} />
       </>}
+      {resolvingActiveSitting && activeSitting && (
+        <section className="z-card" role={resolveError ? 'alert' : 'status'}>
+          <div className="z-row" style={{ marginTop: 0 }}>
+            <button type="button" onClick={closeActiveSitting}>
+              {activeSitting.from === 'exams' ? '← 考卷列表' : '← 班級列表'}
+            </button>
+          </div>
+          {resolveError ? <>
+            <p className="z-warn">{resolveError}</p>
+            <button type="button" onClick={() => setResolveRetry((n) => n + 1)}>重新檢查</button>
+          </> : <p>讀取場次…</p>}
+        </section>
+      )}
       {showingPlatformControl && platform && activeSitting && (
         <PlatformQuizTeacher
           key={activeSitting.sittingId}
@@ -222,10 +292,10 @@ export default function ZuvioExams({ api, notify = () => {}, moodEnabled = true,
         />
       )}
       {showingZuvioClassRow && platform && activeSitting?.row && <>
-        <ExamDetail api={api} notify={notify} examId={activeSitting.row.exam.id} classScope={classId} sittingScope={activeSitting.sittingId}
-          className={className} back={closeActiveSitting} onChanged={reloadDirectory} />
+        <ExamDetail api={api} notify={notify} examId={activeSitting.row.exam.id} classScope={resolvedSittingClassId} sittingScope={activeSitting.sittingId}
+          className={activeSitting.from === 'exams' ? undefined : className} back={closeActiveSitting} onChanged={reloadDirectory} />
         <Report key={activeSitting.sittingId + ':' + (list?.find((exam) => exam.id === activeSitting.row!.exam.id)?.sittings.find((sitting) => sitting.id === activeSitting.sittingId)?.results?.revision || 0)}
-          api={api} initial={activeSitting.row.exam.id} classScope={classId} sittingScope={activeSitting.sittingId} moodEnabled={moodEnabled} />
+          api={api} initial={activeSitting.row.exam.id} classScope={resolvedSittingClassId} sittingScope={activeSitting.sittingId} moodEnabled={moodEnabled} />
       </>}
       {tab === 'make' && <Make api={api} notify={notify} platform={!!platform} done={(id) => {
         setActiveSitting(undefined);
@@ -233,7 +303,7 @@ export default function ZuvioExams({ api, notify = () => {}, moodEnabled = true,
         setTab('exams');
         syncHash('exams', '', id);
       }} />}
-      {tab === 'exams' && !showingPlatformControl && <Exams api={api} notify={notify} open={openExam} revision={revision}
+      {tab === 'exams' && !showingPlatformControl && !showingZuvioClassRow && !resolvingActiveSitting && <Exams api={api} notify={notify} open={openExam} revision={revision}
         moodEnabled={moodEnabled}
         setOpen={(id) => { setOpenExam(id); syncHash('exams', '', id); }}
         onManageSitting={platform ? openSittingFromExam : undefined} />}

@@ -399,10 +399,10 @@ export function QuizLinkPage({ api, courseId, classId, sittingId, signedIn, load
     {!signedIn ? <section className="pq-student" data-ui>
       <h1>進入小考</h1>
       {error && <p className="pq-error" role="alert">{error}</p>}
-      {embedded ? <>
+      {loading ? <p role="status">正在確認登入身分…</p> : embedded ? <>
         <p>請在 Safari 或 Chrome 開啟連結，再用學校 Google 帳號登入。</p>
         <button type="button" onClick={() => void navigator.clipboard.writeText(location.href)}>複製小考連結</button>
-      </> : <button className="primary" type="button" disabled={loading} onClick={login}>使用學校 Google 帳號登入</button>}
+      </> : <button className="primary" type="button" onClick={login}>使用學校 Google 帳號登入</button>}
     </section> : loading && !classId ? <section className="pq-student" data-ui><h1>正在確認課程</h1></section>
       : classId ? <QuizEntry api={api} courseId={courseId} classId={classId} sittingId={sittingId} onSwitchAccount={onSwitchAccount} />
       : <section className="pq-student" data-quiz-screen="error" data-ui>

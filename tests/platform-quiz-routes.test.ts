@@ -8,6 +8,9 @@ import { chromium } from 'playwright';
 
 const SITTING_ID = '16d0d163-f284-4608-905d-19106c696047';
 const EXAM_ID = '22222222-2222-4222-8222-222222222222';
+const ZUVIO_EXAM_ID = '77777777-7777-4777-8777-777777777777';
+const ZUVIO_SITTING_ID = '88888888-8888-4888-8888-888888888888';
+const MISSING_SITTING_ID = '99999999-9999-4999-8999-999999999999';
 const COURSE_ID = 'C_SYNTH';
 
 function buildFixtureAssets() {
@@ -31,9 +34,12 @@ function buildFixtureAssets() {
           baseSeconds: 990,
           withdrawn: false,
           signedIn: true,
+          authLoading: false,
           enrolled: true,
           studentClass: '甲班',
+          includePlatformInList: true,
           studentCalls: [],
+          platformCalls: [],
         };
         const save = (patch) => {
           Object.assign(state, patch);
@@ -42,31 +48,42 @@ function buildFixtureAssets() {
         save({});
         window.setPqFixture = save;
 
+        const PLATFORM_CALLS = new Set(['quizTeacherGet', 'quizControl', 'quizGet', 'quizStart', 'quizSave']);
         const api = {
           preview: false,
           async call(name, data = {}) {
+            if (PLATFORM_CALLS.has(name)) {
+              state.platformCalls.push(name + (data && data.warm ? ':warm' : ''));
+              save({ platformCalls: state.platformCalls });
+            }
             if (data && data.warm) return { ok: true };
             if (name === 'zuvioClassDirectory') {
               return [
                 { classId: '甲班', name: '合成甲班', test: false },
                 { classId: '乙班', name: '合成乙班', test: false },
+                { classId: '丙班', name: '合成丙班', test: false },
               ];
             }
+            const platSitting = { id: '${SITTING_ID}', label: '甲班 第1次', date: '2026-12-07', classIds: ['甲班'], platformState: state.quizState };
+            const zuvioSitting = { id: '${ZUVIO_SITTING_ID}', label: '丙班 Zuvio', date: '2026-12-05', classIds: ['丙班'] };
+            const platExam = { id: '${EXAM_ID}', title: '合成第一卷', createdAt: 1733500000000, count: 2, score: 5, archived: false, answerMode: 'platform', sittings: [platSitting] };
+            const zuvioExam = { id: '${ZUVIO_EXAM_ID}', title: '合成Zuvio卷', createdAt: 1733400000000, count: 2, score: 5, archived: false, answerMode: 'zuvio', sittings: [zuvioSitting] };
+            const items = [
+              { questionId: 'q1', unitId: 'u1', version: 'v1', optionOrder: ['a', 'b'], text: '合成題1', options: [{ id: 'a', text: '甲' }, { id: 'b', text: '乙' }], answer: 'a' },
+              { questionId: 'q2', unitId: 'u1', version: 'v1', optionOrder: ['a', 'b'], text: '合成題2', options: [{ id: 'a', text: '甲' }, { id: 'b', text: '乙' }], answer: 'a' },
+            ];
             if (name === 'zuvioListExams') {
-              const s = { id: '${SITTING_ID}', label: '甲班 第1次', date: '2026-12-07', classIds: ['甲班'], platformState: state.quizState };
-              return [{ id: '${EXAM_ID}', title: '合成第一卷', createdAt: 1733500000000, count: 2, score: 5, archived: false, answerMode: 'platform', sittings: [s] }];
+              const all = state.includePlatformInList ? [platExam, zuvioExam] : [zuvioExam];
+              return data.classId ? all.filter((e) => e.sittings.some((s) => s.classIds.includes(data.classId))) : all;
             }
             if (name === 'zuvioGetExam') {
-              const s = { id: '${SITTING_ID}', label: '甲班 第1次', date: '2026-12-07', classIds: ['甲班'], platformState: state.quizState };
-              return {
-                summary: { id: '${EXAM_ID}', title: '合成第一卷', createdAt: 1733500000000, count: 2, score: 5, archived: false, answerMode: 'platform', sittings: [s] },
-                view: { title: '合成第一卷', score: 5, items: [
-                  { questionId: 'q1', unitId: 'u1', version: 'v1', optionOrder: ['a', 'b'], text: '合成題1', options: [{ id: 'a', text: '甲' }, { id: 'b', text: '乙' }], answer: 'a' },
-                  { questionId: 'q2', unitId: 'u1', version: 'v1', optionOrder: ['a', 'b'], text: '合成題2', options: [{ id: 'a', text: '甲' }, { id: 'b', text: '乙' }], answer: 'a' },
-                ] },
-                csv: null,
-                classIds: ['甲班', '乙班'],
-              };
+              if (data.examId === '${ZUVIO_EXAM_ID}') {
+                return { summary: zuvioExam, view: { title: zuvioExam.title, score: 5, items }, csv: 'csv', classIds: ['丙班'] };
+              }
+              if (data.examId === '${EXAM_ID}') {
+                return { summary: platExam, view: { title: platExam.title, score: 5, items }, csv: null, classIds: ['甲班', '乙班'] };
+              }
+              throw new Error('找不到考卷');
             }
             if (name === 'quizTeacherGet') {
               if (!state.authorized) throw new Error('未獲授權管理此課程');
@@ -114,9 +131,13 @@ function buildFixtureAssets() {
 
         const zApi = {
           sample: false,
-          listExams: () => api.call('zuvioListExams'),
-          listClassExams: () => api.call('zuvioListExams'),
+          listExams: (includeArchived) => api.call('zuvioListExams', { ...(includeArchived ? { includeArchived } : {}) }),
+          listClassExams: (classId) => api.call('zuvioListExams', { classId }),
           getExam: (examId) => api.call('zuvioGetExam', { examId }),
+          fullReport: async () => ({
+            report: { students: 0, questions: [], subunits: [], classes: [] }, compare: null, moodEnabled: true,
+          }),
+          careList: async () => ({ entries: [], threshold: 80 }),
         };
 
         function Host() {
@@ -129,7 +150,7 @@ function buildFixtureAssets() {
           }, []);
           const studentLink = parseQuizHash(hash);
           const teacherTab = hash.slice(1).split('?')[0] || 'overview';
-          if (studentLink && state.role === 'teacher') {
+          if (studentLink && state.role === 'teacher' && !state.authLoading) {
             return <QuizTeacherLinkPage api={api} courseId={studentLink.courseId} sittingId={studentLink.sittingId}
               courseTitle="合成課程" authorized={state.authorized}
               onOpenManage={(examId, classId) => {
@@ -137,20 +158,26 @@ function buildFixtureAssets() {
               }}
               onBackHome={() => { location.hash = 'overview'; }} />;
           }
-          if (studentLink && state.role === 'student') {
+          if (studentLink && (state.role === 'student' || state.authLoading)) {
             return <QuizLinkPage api={api} courseId={studentLink.courseId} sittingId={studentLink.sittingId}
-              classId={state.enrolled ? state.studentClass : undefined}
-              signedIn={signedIn} loading={false} error="" accountEmail="sim@example.test"
+              classId={!state.authLoading && state.enrolled ? state.studentClass : undefined}
+              signedIn={!state.authLoading && signedIn} loading={state.authLoading} error="" accountEmail="sim@example.test"
               login={() => { save({ signedIn: true }); setSignedIn(true); }}
               onSwitchAccount={() => save({ switched: true })} />;
           }
           if (teacherTab !== 'zuvio') return <main data-teacher-overview><h1>教學總覽</h1></main>;
           const directory = {
-            snapshot: () => [{ classId: '甲班', name: '合成甲班', test: false }],
-            refresh: async () => ({ classes: [{ classId: '甲班', name: '合成甲班', test: false }] }),
+            snapshot: () => [
+              { classId: '甲班', name: '合成甲班', test: false },
+              { classId: '丙班', name: '合成丙班', test: false },
+            ],
+            refresh: async () => ({ classes: [
+              { classId: '甲班', name: '合成甲班', test: false },
+              { classId: '丙班', name: '合成丙班', test: false },
+            ] }),
           };
           return <main style={{ padding: 12 }}>
-            <ZuvioExams api={zApi} platform={{ api, courseId: '${COURSE_ID}', directory }} />
+            <ZuvioExams api={zApi} moodEnabled={true} platform={{ api, courseId: '${COURSE_ID}', directory }} />
           </main>;
         }
         createRoot(document.getElementById('root')).render(<Host />);
@@ -198,24 +225,45 @@ test('第一段路由與開考流程：教師誤點學生連結不跳首頁、�
     const errors: string[] = [];
     page.on('pageerror', (e) => errors.push(e.message));
 
-    // 1. 教師點開學生網址 -> 顯示教師分流頁（不跳教學總覽），核對權限後「返回本場管理」直達控制頁
+    // 1. 教師帳號個人資料載入期間打開學生網址 -> 顯示確認身分中，學生作答 API 次數為 0；載入完成即進教師分流頁
+    await page.goto(baseUrl);
+    await page.evaluate(() => (window as any).setPqFixture({ role: 'teacher', authLoading: true, studentCalls: [] }));
     await page.goto(`${baseUrl}#/course/${COURSE_ID}/quiz/${SITTING_ID}`);
+    await page.reload();
+    await page.getByText('正在確認登入身分…').waitFor();
+    assert.equal(await page.evaluate(() => JSON.parse(sessionStorage.getItem('pqRouteFixture')!).studentCalls.length), 0);
+
+    await page.evaluate(() => (window as any).setPqFixture({ authLoading: false }));
+    await page.reload();
     await page.getByRole('heading', { name: '這是學生小考連結' }).waitFor();
     assert.equal(await page.locator('[data-teacher-overview]').count(), 0);
     await page.getByRole('button', { name: '返回本場管理' }).click();
     await page.locator('[data-quiz-teacher="prepare"]').waitFor();
     assert.ok(await page.getByText('16 分 30 秒').first().isVisible());
 
-    // 2. 分開學生入口三個按鈕；唯讀預覽不觸發學生 API；分秒修改先出現未儲存提示並鎖定公告鈕
+    // 2. 待公告（prepared）只顯示「預覽學生等待畫面」與作答時長，不顯示預估截止、複製連結、投影 QR；390 預設與特大通過
+    await page.getByText('作答時長：16 分 30 秒').waitFor();
+    assert.equal(await page.getByText(/現在開放將於/).count(), 0);
+    assert.equal(await page.getByRole('button', { name: '複製學生連結' }).count(), 0);
+    assert.equal(await page.getByRole('button', { name: '投影 QR' }).count(), 0);
+    for (const scale of ['default', 'xlarge'] as const) {
+      await page.evaluate((s) => document.documentElement.style.setProperty('--font-scale', s === 'xlarge' ? '1.3' : '1'), scale);
+      const overflowPrep = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+      assert.ok(overflowPrep <= 1, `prepare 390 ${scale} overflow=${overflowPrep}`);
+      const btnH = await page.locator('.pq-teacher button').evaluateAll((els) => els.filter((e) => e.getClientRects().length).map((e) => e.getBoundingClientRect().height));
+      assert.ok(btnH.every((h) => h >= 44));
+      const outDir = process.env.PQ_EVIDENCE_DIR;
+      if (outDir) {
+        fs.mkdirSync(outDir, { recursive: true });
+        await page.screenshot({ path: path.join(outDir, `prepare-390-${scale}.png`), animations: 'disabled' });
+      }
+    }
+    await page.evaluate(() => document.documentElement.style.setProperty('--font-scale', '1'));
+
     await page.getByRole('button', { name: '預覽學生等待畫面' }).click();
     await page.getByRole('region', { name: '教師唯讀學生畫面預覽' }).getByRole('heading', { name: '等待老師開放' }).waitFor();
     assert.equal(await page.evaluate(() => JSON.parse(sessionStorage.getItem('pqRouteFixture')!).studentCalls.length), 0);
     await page.getByRole('button', { name: '關閉學生畫面預覽' }).click();
-
-    await page.getByRole('button', { name: '投影 QR' }).click();
-    await page.getByRole('dialog', { name: '掃描進入小考' }).waitFor();
-    assert.equal(await page.getByRole('dialog').getByRole('link', { name: '進入小考' }).count(), 0);
-    await page.keyboard.press('Escape');
 
     await page.getByLabel('作答限時（分）').fill('10');
     await page.getByLabel('作答限時（秒）').fill('0');
@@ -224,6 +272,21 @@ test('第一段路由與開考流程：教師誤點學生連結不跳首頁、�
     await page.getByRole('button', { name: '儲存限時' }).click();
     await page.getByRole('button', { name: '公告給學生' }).waitFor();
     assert.equal(await page.getByRole('button', { name: '公告給學生' }).isDisabled(), false);
+
+    // 2b. 公告後（announced）才出現複製連結與投影 QR；開放後才出現實際截止
+    await page.getByRole('button', { name: '公告給學生' }).click();
+    await page.getByRole('button', { name: '開放作答' }).waitFor();
+    await page.getByRole('button', { name: '複製學生連結' }).waitFor();
+    await page.getByRole('button', { name: '投影 QR' }).click();
+    await page.getByRole('dialog', { name: '掃描進入小考' }).waitFor();
+    assert.equal(await page.getByRole('dialog').getByRole('link', { name: '進入小考' }).count(), 0);
+    await page.keyboard.press('Escape');
+    assert.equal(await page.getByText(/現在開放將於/).count(), 0);
+
+    await page.getByRole('button', { name: '開放作答' }).click();
+    await page.locator('[data-quiz-teacher="monitor"]').waitFor();
+    await page.getByText(/剩餘・.*截止/).waitFor();
+    await page.evaluate(() => (window as any).setPqFixture({ quizState: 'prepared', baseSeconds: 600 }));
 
     // 3. 重新整理後仍停在同一課程與場次
     await page.reload();
@@ -247,6 +310,39 @@ test('第一段路由與開考流程：教師誤點學生連結不跳首頁、�
     await page.locator('[data-quiz-teacher="prepare"]').waitFor();
     await page.getByRole('button', { name: '← 合成甲班的小考' }).click();
     await page.getByRole('heading', { name: '合成甲班的小考' }).waitFor();
+
+    // 5b. 阻擋 1：舊 Zuvio 場次（含 careList）班級／考卷四組合 + 缺 examId 舊連結 + 不存在場次，全程 0 次平台小考 API
+    await page.evaluate(() => (window as any).setPqFixture({ includePlatformInList: false, platformCalls: [] }));
+    await page.getByRole('button', { name: '← 班級列表' }).click();
+    await page.getByRole('button', { name: '合成丙班' }).click();
+    await page.getByRole('button', { name: /合成Zuvio卷・丙班 Zuvio/ }).click();
+    await page.getByRole('button', { name: '匯入成績' }).waitFor();
+    assert.equal(await page.evaluate(() => JSON.parse(sessionStorage.getItem('pqRouteFixture')!).platformCalls.length), 0);
+    await page.reload();
+    await page.getByRole('button', { name: '匯入成績' }).waitFor();
+    assert.equal(await page.evaluate(() => JSON.parse(sessionStorage.getItem('pqRouteFixture')!).platformCalls.length), 0);
+
+    await page.getByRole('tab', { name: '考卷與場次' }).click();
+    await page.getByRole('row').filter({ hasText: '合成Zuvio卷' }).getByRole('button', { name: '開啟' }).click();
+    await page.getByRole('button', { name: '匯入成績' }).waitFor();
+    await page.reload();
+    await page.getByRole('button', { name: '匯入成績' }).waitFor();
+    assert.equal(await page.evaluate(() => JSON.parse(sessionStorage.getItem('pqRouteFixture')!).platformCalls.length), 0);
+
+    // 缺 examId 舊網址（從班級列表找回）
+    await page.goto(`${baseUrl}#zuvio?course=${COURSE_ID}&sub=classes&classId=${encodeURIComponent('丙班')}&sittingId=${ZUVIO_SITTING_ID}`);
+    await page.reload();
+    await page.getByRole('button', { name: '匯入成績' }).waitFor();
+    assert.equal(await page.evaluate(() => JSON.parse(sessionStorage.getItem('pqRouteFixture')!).platformCalls.length), 0);
+
+    // 不存在的 sittingId（缺 examId）-> 顯示「找不到這場小考」且可返回班級列表，0 次平台 API
+    await page.goto(`${baseUrl}#zuvio?course=${COURSE_ID}&sub=classes&classId=${encodeURIComponent('丙班')}&sittingId=${MISSING_SITTING_ID}`);
+    await page.reload();
+    await page.getByText('找不到這場小考').waitFor();
+    assert.equal(await page.evaluate(() => JSON.parse(sessionStorage.getItem('pqRouteFixture')!).platformCalls.length), 0);
+    await page.getByRole('button', { name: '← 班級列表' }).click();
+    await page.getByRole('heading', { name: '合成丙班的小考' }).waitFor();
+    await page.evaluate(() => (window as any).setPqFixture({ includePlatformInList: true }));
 
     // 6. 未授權教師打開學生連結 -> 顯示無權限提示，不進控制頁
     await page.evaluate(() => (window as any).setPqFixture({ role: 'teacher', authorized: false }));

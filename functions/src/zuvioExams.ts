@@ -47,7 +47,13 @@ const sid = (v: any) => { const s = str(v, 40, '學號').trim(); if (!s || BAD_K
 
 interface Bank { questions: Map<string, Question>; answers: Map<string, string> }
 
-export function createZuvioHandlers(db: Firestore, access: (req: any, id: string, teacher?: boolean) => Promise<any>, options: any) {
+export function createZuvioHandlers(
+  db: Firestore,
+  access: (req: any, id: string, teacher?: boolean) => Promise<any>,
+  options: any,
+  deps: { now?: () => number } = {},
+) {
+  const nowMs = () => (deps.now ? deps.now() : Date.now());
   const transaction: Firestore['runTransaction'] = (update, options) =>
     measure('transactionMs', () => db.runTransaction(update, options));
   const guarded = featureAccess(access, 'zuvioExams');
@@ -378,8 +384,26 @@ export function createZuvioHandlers(db: Firestore, access: (req: any, id: string
         batchRef ? tx.get(batchRef) : Promise.resolve(null),
       ]);
       if (batchSnap?.exists) {
-        if (batchSnap.data()?.payloadSha !== payloadSha) fail('批次請求識別碼已被使用');
-        out = { sittings: batchSnap.data()!.sittings || [], idempotent: true };
+        const stored = batchSnap.data()!;
+        if (stored.payloadSha !== payloadSha) fail('批次請求識別碼已被使用');
+        if (stored.invalidated || !s.exists || s.data()?.archived) {
+          fail('這批場次已被刪除或考卷已不存在，請重新建立');
+        }
+        const currentExam = s.data()!;
+        const storedSittings: any[] = stored.sittings || [];
+        const existingIds = new Set((currentExam.sittings || []).map((row: any) => row.id));
+        if (!storedSittings.length || storedSittings.some((row) => !existingIds.has(row.id))) {
+          fail('這批場次已被刪除或考卷已不存在，請重新建立');
+        }
+        if (currentExam.answerMode === 'platform') {
+          const ctrlSnaps = await Promise.all(
+            storedSittings.map((row) => tx.get(db.doc(`courses/${courseId}/platformQuizzes/${row.id}`))),
+          );
+          if (ctrlSnaps.some((snap) => !snap.exists)) {
+            fail('這批場次已被刪除或考卷已不存在，請重新建立');
+          }
+        }
+        out = { sittings: storedSittings, idempotent: true };
         return;
       }
       if (!s.exists) fail('找不到考卷');
@@ -499,14 +523,16 @@ export function createZuvioHandlers(db: Firestore, access: (req: any, id: string
     const stRef = moodStateRef(courseId);
     const analysisRef = ref.collection('analysis').doc(sittingId);
     const prepRef = ref.collection('prep').doc(sittingId);
+    const previewsQuery = ref.collection('previews').where('sittingId', '==', sittingId);
     await transaction(async (tx) => {
-      const [examSnap, usageSnap, moodStSnap, analysisSnap, prepSnap, ctrlSnap] = await Promise.all([
+      const [examSnap, usageSnap, moodStSnap, analysisSnap, prepSnap, ctrlSnap, previewsSnap] = await Promise.all([
         tx.get(ref),
         tx.get(usageRef),
         tx.get(stRef),
         tx.get(analysisRef),
         tx.get(prepRef),
         tx.get(controlRef),
+        tx.get(previewsQuery),
       ]);
       if (!examSnap.exists) fail('找不到考卷');
       const e = examSnap.data()!;
@@ -517,6 +543,9 @@ export function createZuvioHandlers(db: Firestore, access: (req: any, id: string
         fail('這場小考已有成績紀錄，不能刪除');
       if (analysisSnap.exists || prepSnap.exists) fail('這場小考已有分析快取紀錄，不能刪除');
       if (moodStSnap.exists && moodStSnap.data()?.sittingId === sittingId) fail('這場小考仍有課前情緒狀態，不能刪除');
+      const now = nowMs();
+      if (previewsSnap.docs.some((doc) => !((doc.data()?.expiresAt ?? 0) < now)))
+        fail('有進行中的成績匯入預覽，請完成匯入或等預覽失效後再刪除');
       const signalKeys = [...new Set([
         ...(target.classIds || []),
         ...(ctrlSnap.exists && ctrlSnap.data()?.classId ? [ctrlSnap.data()!.classId] : []),
@@ -538,7 +567,7 @@ export function createZuvioHandlers(db: Firestore, access: (req: any, id: string
         tx.delete(controlRef.collection('private').doc('paper'));
         tx.delete(controlRef.collection('private').doc('roster'));
       }
-      const now = Date.now();
+      for (const prevDoc of previewsSnap.docs) tx.delete(prevDoc.ref);
       const nextSittings = (e.sittings || []).filter((s: any) => s.id !== sittingId);
       const q = adjustUsage(usageSnap.data()?.q || {}, e.items || [], -1, now);
       tx.update(ref, { sittings: nextSittings });
@@ -558,14 +587,13 @@ export function createZuvioHandlers(db: Firestore, access: (req: any, id: string
     const preSnap = await ref.get();
     if (!preSnap.exists) fail('找不到考卷');
     const preExam = preSnap.data()!;
-    const [resSnap, anaSnap, prepSnap, prevSnap] = await Promise.all([
+    const [resSnap, anaSnap, prepSnap] = await Promise.all([
       ref.collection('results').limit(1).get(),
       ref.collection('analysis').limit(1).get(),
       ref.collection('prep').limit(1).get(),
-      ref.collection('previews').limit(1).get(),
     ]);
-    if (!resSnap.empty || !anaSnap.empty || !prepSnap.empty || !prevSnap.empty)
-      fail('這份考卷已有作答、成績或預覽紀錄，不能刪除；請改用封存');
+    if (!resSnap.empty || !anaSnap.empty || !prepSnap.empty)
+      fail('這份考卷已有作答或成績紀錄，不能刪除；請改用封存');
     for (const s of preExam.sittings || []) {
       if (s.results || s.pendingCleanup || (s.deletedRevision || 0) > 0)
         fail('這份考卷包含已有成績的場次，不能刪除；請改用封存');
@@ -582,15 +610,22 @@ export function createZuvioHandlers(db: Firestore, access: (req: any, id: string
     }
     const usageRef = db.doc(`courses/${courseId}/zuvioMeta/usage`);
     const stRef = moodStateRef(courseId);
+    const previewsCol = ref.collection('previews');
+    const batchReqsCol = ref.collection('batchRequests');
     await transaction(async (tx) => {
-      const [examSnap, usageSnap, moodStSnap] = await Promise.all([
+      const [examSnap, usageSnap, moodStSnap, previewsSnap, batchReqsSnap] = await Promise.all([
         tx.get(ref),
         tx.get(usageRef),
         tx.get(stRef),
+        tx.get(previewsCol),
+        tx.get(batchReqsCol),
       ]);
       if (!examSnap.exists) fail('找不到考卷');
       const e = examSnap.data()!;
       if (moodStSnap.exists && moodStSnap.data()?.examId === examId) fail('這份考卷仍有課前情緒狀態，不能刪除');
+      const now = nowMs();
+      if (previewsSnap.docs.some((doc) => !((doc.data()?.expiresAt ?? 0) < now)))
+        fail('有進行中的成績匯入預覽，請完成匯入或等預覽失效後再刪除');
       const sittings: any[] = e.sittings || [];
       const platform = e.answerMode === 'platform';
       const ctrlRefs = platform ? sittings.map((s) => db.doc(`courses/${courseId}/platformQuizzes/${s.id}`)) : [];
@@ -620,13 +655,14 @@ export function createZuvioHandlers(db: Firestore, access: (req: any, id: string
           }
         }
       }
-      const now = Date.now();
       for (const ctrlRef of ctrlRefs) {
         tx.delete(ctrlRef);
         tx.delete(ctrlRef.collection('monitor').doc('summary'));
         tx.delete(ctrlRef.collection('private').doc('paper'));
         tx.delete(ctrlRef.collection('private').doc('roster'));
       }
+      for (const prevDoc of previewsSnap.docs) tx.delete(prevDoc.ref);
+      for (const batchDoc of batchReqsSnap.docs) tx.delete(batchDoc.ref);
       if (sittings.length > 0) {
         const q = adjustUsage(usageSnap.data()?.q || {}, e.items || [], -sittings.length, now);
         tx.set(usageRef, { q });
@@ -736,8 +772,22 @@ export function createZuvioHandlers(db: Firestore, access: (req: any, id: string
     if (req.data.confirm !== true) {
       const previewId = randomUUID();
       const baseRevision = Math.max(sitting.results?.revision || 0, sitting.deletedRevision || 0);
-      if (!built.blocking.length)
-        await ref.collection('previews').doc(previewId).set({ teacherUid: p.uid, sittingId, payloadSha, rosterSha, revision: baseRevision, expiresAt: Date.now() + PREVIEW_MS });
+      if (!built.blocking.length) {
+        await transaction(async (tx) => {
+          const es = await tx.get(ref);
+          if (!es.exists) fail('找不到考卷');
+          const curExam = es.data()!;
+          if (curExam.archived) fail('考卷已封存');
+          if (curExam.answerMode === 'platform') fail('平台作答考卷不能匯入 Zuvio 成績');
+          const curSitting = (curExam.sittings || []).find((s: any) => s.id === sittingId);
+          if (!curSitting) fail('找不到場次');
+          const curBaseRev = Math.max(curSitting.results?.revision || 0, curSitting.deletedRevision || 0);
+          if (curBaseRev !== baseRevision) fail('成績已被其他操作變更，請重新預覽');
+          tx.set(ref.collection('previews').doc(previewId), {
+            teacherUid: p.uid, sittingId, payloadSha, rosterSha, revision: baseRevision, expiresAt: nowMs() + PREVIEW_MS,
+          });
+        });
+      }
       return { previewId: built.blocking.length ? '' : previewId, matched: built.results.size, counts: built.counts, blocking: built.blocking, details: built.details, garbled: match.garbled, replaces: !!sitting.results };
     }
     const previewId = examIdOf(req.data.previewId);
@@ -747,7 +797,7 @@ export function createZuvioHandlers(db: Firestore, access: (req: any, id: string
     const preCheck = await prevRef.get();
     const pvPre = preCheck.data();
     const curBaseRev = Math.max(sitting.results?.revision || 0, sitting.deletedRevision || 0);
-    if (!pvPre || pvPre.teacherUid !== p.uid || pvPre.sittingId !== sittingId || pvPre.expiresAt < Date.now()) fail('預覽已失效，請重新選檔');
+    if (!pvPre || pvPre.teacherUid !== p.uid || pvPre.sittingId !== sittingId || pvPre.expiresAt < nowMs()) fail('預覽已失效，請重新選檔');
     if (pvPre.payloadSha !== payloadSha || pvPre.rosterSha !== rosterSha) fail('檔案或名冊已變更，請重新預覽');
     if (curBaseRev !== pvPre.revision || e.archived) fail('成績已被其他操作變更，請重新預覽');
 
@@ -770,14 +820,16 @@ export function createZuvioHandlers(db: Firestore, access: (req: any, id: string
     // 整場 <= 300 人，全部寫入與場次 metadata、摘要、預覽消耗放進同一交易原子提交（<= 303 ops <= 500）。
     await transaction(async (tx) => {
       const [pv, es] = [await tx.get(prevRef), await tx.get(ref)];
+      if (!es.exists) fail('找不到考卷，成績無法匯入');
       const v = pv.data();
       const exData = es.data()!;
       const cur = (exData.sittings || []).find((s: any) => s.id === sittingId);
-      const curRev = Math.max(cur?.results?.revision || 0, cur?.deletedRevision || 0);
-      if (!v || v.teacherUid !== p.uid || v.sittingId !== sittingId || v.expiresAt < Date.now()) fail('預覽已失效，請重新選檔');
+      if (!cur) fail('找不到場次，成績無法匯入');
+      const curRev = Math.max(cur.results?.revision || 0, cur.deletedRevision || 0);
+      const now = nowMs();
+      if (!v || v.teacherUid !== p.uid || v.sittingId !== sittingId || v.expiresAt < now) fail('預覽已失效，請重新選檔');
       if (v.payloadSha !== payloadSha || v.rosterSha !== rosterSha) fail('檔案或名冊已變更，請重新預覽');
-      if (!cur || curRev !== v.revision || exData.archived || exData.answerMode === 'platform') fail('成績已被其他操作變更，請重新預覽');
-      const now = Date.now();
+      if (curRev !== v.revision || exData.archived || exData.answerMode === 'platform') fail('成績已被其他操作變更，請重新預覽');
       const results = { importedAt: now, revision: nextRevision, gen, matched: built.results.size, counts: built.counts as ZCounts,
         average: entries.length ? entries.reduce((sum, [, row]) => sum + row.score, 0) / entries.length : null };
       for (const [s, r] of entries) {

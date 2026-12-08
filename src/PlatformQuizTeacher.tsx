@@ -374,14 +374,17 @@ export function PlatformQuizTeacher({ api, live = quizLive, courseId, className 
       </div>
       <div className="pq-teacher-actions pq-primary-row">
         {state === 'prepared'
-          ? <button type="button" className="primary" disabled={busy || unsavedDuration || !durationValid} onClick={() => void control('announce')}>公告給學生</button>
+          ? <>
+              <button type="button" className="primary" disabled={busy || unsavedDuration || !durationValid} onClick={() => void control('announce')}>公告給學生</button>
+              <span className="muted">作答時長：{formatQuizDurationText(data.quiz.baseSeconds)}</span>
+            </>
           : <>
               <button type="button" className="primary" disabled={busy || unsavedDuration || !durationValid} onClick={() => void control('open')}>開放作答</button>
               <button type="button" disabled={busy} onClick={() => {
                 if (window.confirm('確定撤回本場公告？學生將無法進入候考，但考卷與場次設定會保留。')) void control('withdraw');
               }}>撤回公告</button>
+              <span className="muted">作答時長：{formatQuizDurationText(data.quiz.baseSeconds)}（開放作答後顯示實際截止）</span>
             </>}
-        <span className="muted">現在開放將於 {time(now + data.quiz.baseSeconds * 1000)} 截止（限時 {formatQuizDurationText(data.quiz.baseSeconds)}）</span>
       </div>
       <div className="pq-student-entry">
         <h4>學生入口</h4>
@@ -389,13 +392,15 @@ export function PlatformQuizTeacher({ api, live = quizLive, courseId, className 
           <button type="button" aria-expanded={previewOpen} onClick={() => setPreviewOpen((open) => !open)}>
             {previewOpen ? '關閉學生畫面預覽' : '預覽學生等待畫面'}
           </button>
-          <button type="button" onClick={() => {
-            void copyText(studentUrl).then(() => {
-              setCopiedLink(true);
-              setTimeout(() => setCopiedLink(false), 2500);
-            });
-          }}>{copiedLink ? '已複製學生連結' : '複製學生連結'}</button>
-          <button type="button" onClick={() => setBigQr(true)}>投影 QR</button>
+          {state === 'announced' && <>
+            <button type="button" onClick={() => {
+              void copyText(studentUrl).then(() => {
+                setCopiedLink(true);
+                setTimeout(() => setCopiedLink(false), 2500);
+              });
+            }}>{copiedLink ? '已複製學生連結' : '複製學生連結'}</button>
+            <button type="button" onClick={() => setBigQr(true)}>投影 QR</button>
+          </>}
         </div>
         {previewOpen && <div className="pq-preview-frame" role="region" aria-label="教師唯讀學生畫面預覽">
           <p className="muted">教師唯讀預覽（不寫入學生紀錄；{state === 'prepared' ? '公告後學生會看到此等待畫面' : '學生目前看到此等待畫面'}）</p>
@@ -403,7 +408,7 @@ export function PlatformQuizTeacher({ api, live = quizLive, courseId, className 
         </div>}
       </div>
       <details><summary>應考名冊（{students.length} 人）</summary><p>{students.map(([id]) => displayName(id)).join('、')}</p></details>
-      {bigQr && <QrOverlay courseId={courseId} sittingId={sittingId} state={state} durationText={formatQuizDurationText(data.quiz.baseSeconds)} close={() => setBigQr(false)} />}
+      {state === 'announced' && bigQr && <QrOverlay courseId={courseId} sittingId={sittingId} state={state} durationText={formatQuizDurationText(data.quiz.baseSeconds)} close={() => setBigQr(false)} />}
     </section>}
     {state === 'open' && (() => {
       const byGroup = (group: Group) => students.filter(([, person]) => groupFor(person) === group);
