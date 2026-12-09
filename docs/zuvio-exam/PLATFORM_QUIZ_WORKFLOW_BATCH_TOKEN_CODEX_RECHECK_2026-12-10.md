@@ -35,4 +35,4 @@
 | Codex 瀏覽器與路由 | 57 畫面、0 problems；6 項生命週期測得零額外請求及訂閱，最長觀察窗 60 秒。既有路由／UI 2/2，0 fail、0 skipped。見 browser/summary.json、routes-ui.log。 |
 | Antigravity fix5 完整 npm check | 原始 npm-check.log 顯示前端 390/390、後端 168/168、全量可讀性 17/17 份共 4,864 畫面，0 fail、0 skipped。 |
 
-本輪原始輸出與截圖在相鄰的 課程平台-驗收證據/2026-12-10/platform-quiz-workflow-codex-fix5，截圖保存至 **2026-12-17**。#80 改「停-等Claude」，待 Claude 驗收後與 #79 整合 1.17.10。
+本輪原始輸出與截圖在相鄰的 課程平台-驗收證據/2026-12-10/platform-quiz-workflow-codex-fix5，截圖保存至 **2026-12-17**。#80 改「停-等Codex」。依 12/10 教師排程，下一棒 Codex 整合 #79＋#80 為 1.17.10，Antigravity 做完整 Ubuntu 非 root 重播並偵測 core，再交 Claude 審原始證據。
