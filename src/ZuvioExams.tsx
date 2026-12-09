@@ -592,7 +592,7 @@ function ExamDetail({ api, notify, examId, back, classScope, sittingScope, class
   const [newS, setNewS] = useState({ label: '', date: today(), classIds: [] as string[] });
   const [batchDefaults, setBatchDefaults] = useState({ date: today(), durationSeconds: 0 });
   const [batchRows, setBatchRows] = useState<BatchDraftRow[]>([]);
-  const [batchRequestId, setBatchRequestId] = useState(() => uuid());
+  const [batchRequestId, setBatchRequestId] = useState('');
   const [batchBusy, setBatchBusy] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
   const [poolInfo, setPoolInfo] = useState<{ classes: string[]; unitClasses?: Record<string, string[]> }>();
@@ -622,30 +622,32 @@ function ExamDetail({ api, notify, examId, back, classScope, sittingScope, class
     return `${cl} 第${count}次`;
   };
   const toggleBatchClass = (cl: string, checked: boolean) => {
-    setBatchRequestId(uuid());
+    setBatchRequestId('');
     setBatchRows((prev) => checked
       ? (prev.some((r) => r.classId === cl) ? prev : [...prev, { classId: cl, label: nextLabelForClass(cl), date: batchDefaults.date, durationSeconds: defaultBatchDur }])
       : prev.filter((r) => r.classId !== cl));
   };
   const updateBatchRow = (cl: string, patch: Partial<BatchDraftRow>) => {
-    setBatchRequestId(uuid());
+    setBatchRequestId('');
     setBatchRows((prev) => prev.map((r) => (r.classId === cl ? { ...r, ...patch } : r)));
   };
   const applyBatchDefaults = () => {
-    setBatchRequestId(uuid());
+    setBatchRequestId('');
     setBatchRows((prev) => prev.map((r) => ({ ...r, date: batchDefaults.date, durationSeconds: defaultBatchDur })));
   };
   async function createBatchSittings() {
     if (!batchRows.length || batchBusy) return;
     setBatchBusy(true);
     try {
+      const requestId = batchRequestId || (api.issueBatchToken ? (await api.issueBatchToken(examId)).requestId : uuid());
+      if (!batchRequestId) setBatchRequestId(requestId);
       const res = await api.createSittingBatch(examId, {
-        requestId: batchRequestId,
+        requestId,
         items: batchRows.map((r) => ({ ...r, label: r.label.trim() })),
       });
       notify(res.idempotent ? `已載入 ${res.sittings.length} 個場次` : `已批次建立 ${res.sittings.length} 個待公告場次`);
       setBatchRows([]);
-      setBatchRequestId(uuid());
+      setBatchRequestId('');
       await reload();
       onChanged?.();
     } catch (error) {

@@ -40,6 +40,7 @@ export interface ZuvioApi {
   listClassExams(classId: string): Promise<ClassExamSummary[]>;
   getExam(examId: string): Promise<{ summary: ExamSummary; view: ZExamView; csv: string | null; classIds: string[]; masked?: number }>;
   createSitting(examId: string, s: { label: string; date: string; classIds: string[]; startsAt?: number; durationSeconds?: number }): Promise<Sitting>;
+  issueBatchToken?(examId: string): Promise<{ requestId: string; issuedAt: number; expiresAt: number }>;
   createSittingBatch(examId: string, input: {
     requestId?: string;
     items: { classId: string; label: string; date: string; startsAt?: number; durationSeconds?: number }[];
@@ -351,6 +352,7 @@ export function cloudZuvioApi(api: { call<T = any>(name: string, data?: any): Pr
     listClassExams: (classId) => api.call('zuvioListExams', { courseId, classId }),
     getExam: (examId) => api.call('zuvioGetExam', { courseId, examId }),
     createSitting: (examId, s) => api.call('zuvioCreateSitting', { courseId, examId, ...s }),
+    issueBatchToken: (examId) => api.call('zuvioIssueBatchToken', { courseId, examId }),
     createSittingBatch: (examId, input) => api.call('zuvioCreateSittingBatch', { courseId, examId, ...input }),
     addExamClasses: (examId, addClassIds) => api.call('zuvioAddExamClasses', { courseId, examId, addClassIds }),
     deleteSitting: (examId, sittingId) => api.call('zuvioDeleteSitting', { courseId, examId, sittingId }),

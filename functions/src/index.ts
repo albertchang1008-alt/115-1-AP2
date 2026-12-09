@@ -1590,6 +1590,7 @@ export const {
   zuvioGetExam,
   zuvioArchiveExam,
   zuvioCreateSitting,
+  zuvioIssueBatchToken,
   zuvioCreateSittingBatch,
   zuvioAddExamClasses,
   zuvioDeleteSitting,

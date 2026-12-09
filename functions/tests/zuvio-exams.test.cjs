@@ -299,9 +299,10 @@ test('第二段：同卷三班批次建場、失敗原子回滾、冪等重送�
   await f.call('zuvioCreateExam', f.T, { examId: exId, title: '三班小考', score: 5, classIds: ['甲', '乙', '丙'], items: respItems, answerMode: 'platform' });
 
   // 含未發布班級或無效限時時，整批失敗且不留部分場次或控制文件
+  const tok = async (eid) => (await f.call('zuvioIssueBatchToken', f.T, { examId: eid })).requestId;
   await assert.rejects(f.call('zuvioCreateSittingBatch', f.T, {
     examId: exId,
-    requestId: uuid(11),
+    requestId: await tok(exId),
     items: [
       { classId: '甲', label: '甲 第1次', date: '2026-12-07', durationSeconds: 600 },
       { classId: '丁', label: '丁 第1次', date: '2026-12-07', durationSeconds: 600 },
@@ -309,7 +310,7 @@ test('第二段：同卷三班批次建場、失敗原子回滾、冪等重送�
   }));
   await assert.rejects(f.call('zuvioCreateSittingBatch', f.T, {
     examId: exId,
-    requestId: uuid(12),
+    requestId: await tok(exId),
     items: [
       { classId: '甲', label: '甲 第1次', date: '2026-12-07', durationSeconds: 600 },
       { classId: '乙', label: '乙 第1次', date: '2026-12-07', durationSeconds: 0 },
@@ -321,7 +322,7 @@ test('第二段：同卷三班批次建場、失敗原子回滾、冪等重送�
   // 一次建三班，各班獨立 ID 與覆寫限時，皆停在 prepared；重送同 requestId 不重複
   const batchReq = {
     examId: exId,
-    requestId: uuid(13),
+    requestId: await tok(exId),
     items: [
       { classId: '甲', label: '甲 第1次', date: '2026-12-07', durationSeconds: 600 },
       { classId: '乙', label: '乙 第1次', date: '2026-12-08', durationSeconds: 990 },
@@ -371,7 +372,7 @@ test('第二段：刪除未使用場次與考卷、撤回公告、並發競態�
   await f.call('zuvioCreateExam', f.T, { examId: exId, title: '清理測試卷', score: 5, classIds: ['甲', '乙'], items: respItems, answerMode: 'platform' });
   const { sittings } = await f.call('zuvioCreateSittingBatch', f.T, {
     examId: exId,
-    requestId: uuid(31),
+    requestId: (await f.call('zuvioIssueBatchToken', f.T, { examId: exId })).requestId,
     items: [
       { classId: '甲', label: '甲 場', date: '2026-12-07', durationSeconds: 600 },
       { classId: '乙', label: '乙 場', date: '2026-12-07', durationSeconds: 600 },
@@ -495,7 +496,7 @@ test('阻擋 3：刪場或刪整卷後批次重送不得回傳失效場次，bat
     .map((e) => ({ questionId: e.question.id, unitId: e.unitId, version: e.version, optionOrder: ['a', 'b', 'c', 'd'] }));
   const exA = uuid(50);
   await f.call('zuvioCreateExam', f.T, { examId: exA, title: '批次防幽靈A', score: 5, classIds: ['甲', '乙', '丙'], items: respItems, answerMode: 'platform' });
-  const reqIdA = uuid(51);
+  const reqIdA = (await f.call('zuvioIssueBatchToken', f.T, { examId: exA })).requestId;
   const batchA = {
     examId: exA, requestId: reqIdA,
     items: [
@@ -519,12 +520,12 @@ test('阻擋 3：刪場或刪整卷後批次重送不得回傳失效場次，bat
   // 刪整卷 -> batchRequests 清除，同 requestId 重送回錯誤且無新文件
   const exB = uuid(52);
   await f.call('zuvioCreateExam', f.T, { examId: exB, title: '批次防幽靈B', score: 5, classIds: ['甲', '乙', '丙'], items: respItems, answerMode: 'platform' });
-  const reqIdB = uuid(53);
+  const reqIdB = (await f.call('zuvioIssueBatchToken', f.T, { examId: exB })).requestId;
   const batchB = { ...batchA, examId: exB, requestId: reqIdB };
   await f.call('zuvioCreateSittingBatch', f.T, batchB);
-  assert.ok(f.db.data.has(`courses/C/zuvioExams/${exB}/batchRequests/${reqIdB}`));
+  assert.equal([...f.db.data.keys()].filter((k) => k.startsWith(`courses/C/zuvioExams/${exB}/batchRequests/`)).length, 1);
   await f.call('zuvioDeleteExam', f.T, { examId: exB });
-  assert.equal(f.db.data.has(`courses/C/zuvioExams/${exB}/batchRequests/${reqIdB}`), false);
+  assert.equal([...f.db.data.keys()].filter((k) => k.startsWith(`courses/C/zuvioExams/${exB}/batchRequests/`)).length, 0);
   await assert.rejects(f.call('zuvioCreateSittingBatch', f.T, batchB), /找不到考卷/);
   assert.equal([...f.db.data.keys()].filter((k) => k.includes(exB)).length, 0);
 });
@@ -537,11 +538,17 @@ test('反覆建刪收據上限與交易內情緒使用證據保護', async () =>
     .map((e) => ({ questionId: e.question.id, unitId: e.unitId, version: e.version, optionOrder: ['a', 'b', 'c', 'd'] }));
   const exCap = uuid(60);
   await f.call('zuvioCreateExam', f.T, { examId: exCap, title: '收據上限卷', score: 5, classIds: ['甲'], items: respItems, answerMode: 'platform' });
+  const tokCap = async () => (await f.call('zuvioIssueBatchToken', f.T, { examId: exCap })).requestId;
+  // 未簽章的舊式 UUID 必須被拒
+  await assert.rejects(f.call('zuvioCreateSittingBatch', f.T, {
+    examId: exCap, requestId: uuid(99),
+    items: [{ classId: '甲', label: '未簽章', date: '2026-12-08', durationSeconds: 600 }],
+  }), /憑證無效/);
   let firstReqId = '';
   let lastReqId = '';
   for (let i = 0; i < 35; i++) {
     fakeNow += 1000;
-    const reqId = uuid(100 + i);
+    const reqId = await tokCap();
     if (i === 0) firstReqId = reqId;
     lastReqId = reqId;
     const created = await f.call('zuvioCreateSittingBatch', f.T, {
@@ -558,12 +565,12 @@ test('反覆建刪收據上限與交易內情緒使用證據保護', async () =>
   }), /過期或失效/);
   await assert.rejects(f.call('zuvioCreateSittingBatch', f.T, {
     examId: exCap, requestId: lastReqId,
-    items: [{ classId: '甲', label: '循環34', date: '2026-12-08', durationSeconds: 600 }],
+    items: [{ classId: '甲', label: '這批場次已被刪除或考卷已不存在' ? '循環34' : '循環34', date: '2026-12-08', durationSeconds: 600 }],
   }), /這批場次已被刪除或考卷已不存在/);
   assert.equal((await f.call('zuvioGetExam', f.T, { examId: exCap })).summary.sittings.length, 0);
 
   // 7 天 TTL：有效期內（+6天）可正常重送；超過 7 天（+8天）清理前後皆拒收且不重建場次
-  const ttlReqId = uuid(190);
+  const ttlReqId = await tokCap();
   const ttlBatch = {
     examId: exCap, requestId: ttlReqId,
     items: [{ classId: '甲', label: '期限場', date: '2026-12-08', durationSeconds: 600 }],
@@ -575,11 +582,37 @@ test('反覆建刪收據上限與交易內情緒使用證據保護', async () =>
   await assert.rejects(f.call('zuvioCreateSittingBatch', f.T, ttlBatch), /過期或失效/);
   assert.equal((await f.call('zuvioGetExam', f.T, { examId: exCap })).summary.sittings.length, 1);
   await f.call('zuvioCreateSittingBatch', f.T, {
-    examId: exCap, requestId: uuid(191),
+    examId: exCap, requestId: await tokCap(),
     items: [{ classId: '甲', label: '觸發清理', date: '2026-12-08', durationSeconds: 600 }],
   });
   await assert.rejects(f.call('zuvioCreateSittingBatch', f.T, ttlBatch), /過期或失效/);
   assert.equal((await f.call('zuvioGetExam', f.T, { examId: exCap })).summary.sittings.length, 2);
+
+  // 退休清單滿額（>1000 筆）溢出：firstReqId 退出最後一層紀錄後仍被拒絕，場次、控制文件與用量均不變
+  const retiredKey = `courses/C/zuvioExams/${exCap}/batchMeta/retired`;
+  const curRetired = f.db.data.get(retiredKey) || { cutoffSeq: 0, entries: [] };
+  const filler = Array.from({ length: 1000 }, (_, idx) => ({ key: `filler_${idx}`, seq: 100 + idx }));
+  f.db.data.set(retiredKey, { cutoffSeq: curRetired.cutoffSeq || 0, entries: [...curRetired.entries, ...filler], updatedAt: fakeNow });
+  const keyDoc = f.db.data.get('courses/C/zuvioMeta/batchKey');
+  f.db.data.set('courses/C/zuvioMeta/batchKey', { ...keyDoc, seq: 1200 });
+  fakeNow += 8 * 24 * 60 * 60 * 1000;
+  await f.call('zuvioCreateSittingBatch', f.T, {
+    examId: exCap, requestId: await tokCap(),
+    items: [{ classId: '甲', label: '觸發退休溢出', date: '2026-12-08', durationSeconds: 600 }],
+  });
+  const retiredAfter = f.db.data.get(retiredKey);
+  assert.equal(retiredAfter.entries.length, 1000);
+  assert.ok(retiredAfter.cutoffSeq >= 1);
+  const sittingsBeforeOverflow = (await f.call('zuvioGetExam', f.T, { examId: exCap })).summary.sittings.length;
+  const ctrlsBeforeOverflow = [...f.db.data.keys()].filter((k) => k.startsWith('courses/C/platformQuizzes/')).length;
+  const usageBeforeOverflow = (await f.call('zuvioPool', f.T, {})).usage[respItems[0].questionId].n;
+  await assert.rejects(f.call('zuvioCreateSittingBatch', f.T, {
+    examId: exCap, requestId: firstReqId,
+    items: [{ classId: '甲', label: '循環0', date: '2026-12-08', durationSeconds: 600 }],
+  }), /過期或失效/);
+  assert.equal((await f.call('zuvioGetExam', f.T, { examId: exCap })).summary.sittings.length, sittingsBeforeOverflow);
+  assert.equal([...f.db.data.keys()].filter((k) => k.startsWith('courses/C/platformQuizzes/')).length, ctrlsBeforeOverflow);
+  assert.equal((await f.call('zuvioPool', f.T, {})).usage[respItems[0].questionId].n, usageBeforeOverflow);
   await f.call('zuvioDeleteExam', f.T, { examId: exCap });
 
   // 報表寫考前快取與刪單場／刪整卷併發：若刪除勝出，不得留下孤立 prep 快取

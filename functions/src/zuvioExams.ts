@@ -5,7 +5,7 @@
 import { Firestore, Timestamp } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
 import { onCall, measure } from './callable';
-import { createHash, createHmac, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { featureAccess } from './features';
 import { isTestClass } from '../../shared/answerIntegrity';
 import { createPlatformQuizHandlers, preparedQuiz, assertQuizClassSeparation } from './platformQuiz';
@@ -340,11 +340,73 @@ export function createZuvioHandlers(
     return q;
   }
 
+  const BATCH_RECEIPT_MAX = 30;
+  const BATCH_RECEIPT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+  const RETIRED_IDS_MAX = 1000;
+  const BATCH_TOKEN_RE = /^bt1\.(\d+)\.(\d+)\.(\d+)\.([0-9a-f]{32})\.([0-9a-f]{32})$/;
+  const batchKeyRef = (courseId: string) => db.doc(`courses/${courseId}/zuvioMeta/batchKey`);
+
+  function verifyBatchToken(secret: string, courseId: string, examId: string, uid: string, token: string) {
+    const m = BATCH_TOKEN_RE.exec(token);
+    if (!m) return null;
+    const seq = Number(m[1]);
+    const issuedAt = Number(m[2]);
+    const expiresAt = Number(m[3]);
+    const nonce = m[4];
+    const sig = m[5];
+    if (!Number.isSafeInteger(seq) || seq <= 0 || !Number.isSafeInteger(issuedAt) || !Number.isSafeInteger(expiresAt)) {
+      return null;
+    }
+    const expected = createHmac('sha256', secret)
+      .update(`${courseId}|${examId}|${uid}|${seq}|${issuedAt}|${expiresAt}|${nonce}`)
+      .digest('hex')
+      .slice(0, 32);
+    const a = Buffer.from(expected, 'hex');
+    const b = Buffer.from(sig, 'hex');
+    if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
+    return { seq, issuedAt, expiresAt, nonce };
+  }
+
+  const zuvioIssueBatchToken = onCall('zuvioIssueBatchToken', options, async (req) => {
+    const { p, courseId } = await teacher(req);
+    obj(req.data, ['courseId', 'examId'], '請求');
+    const examId = examIdOf(req.data.examId);
+    const ref = examRef(courseId, examId);
+    const kRef = batchKeyRef(courseId);
+    let out = { requestId: '', issuedAt: 0, expiresAt: 0 };
+    await transaction(async (tx) => {
+      const [examSnap, keySnap] = await Promise.all([tx.get(ref), tx.get(kRef)]);
+      if (!examSnap.exists) fail('找不到考卷');
+      if (examSnap.data()?.archived) fail('考卷已封存');
+      const now = nowMs();
+      const secret = keySnap.exists && typeof keySnap.data()?.secret === 'string'
+        ? keySnap.data()!.secret
+        : randomBytes(32).toString('hex');
+      const seq = (keySnap.exists && typeof keySnap.data()?.seq === 'number' ? keySnap.data()!.seq : 0) + 1;
+      tx.set(kRef, { secret, seq, updatedAt: now });
+      const expiresAt = now + BATCH_RECEIPT_TTL_MS;
+      const nonce = randomUUID().replace(/-/g, '');
+      const sig = createHmac('sha256', secret)
+        .update(`${courseId}|${examId}|${p.uid}|${seq}|${now}|${expiresAt}|${nonce}`)
+        .digest('hex')
+        .slice(0, 32);
+      out = { requestId: `bt1.${seq}.${now}.${expiresAt}.${nonce}.${sig}`, issuedAt: now, expiresAt };
+    });
+    return out;
+  });
+
   const zuvioCreateSittingBatch = onCall('zuvioCreateSittingBatch', options, async (req) => {
-    const { c, courseId } = await teacher(req);
+    const { p, c, courseId } = await teacher(req);
     obj(req.data, ['courseId', 'examId', 'items', 'requestId'], '批次場次');
     const id = examIdOf(req.data.examId);
-    const requestId = req.data.requestId === undefined ? undefined : examIdOf(req.data.requestId);
+    const rawRequestId = req.data.requestId;
+    let requestId: string | undefined;
+    if (rawRequestId !== undefined) {
+      if (typeof rawRequestId !== 'string' || rawRequestId.length > 140 || !BATCH_TOKEN_RE.test(rawRequestId)) {
+        fail('批次請求憑證無效，請重新取得');
+      }
+      requestId = rawRequestId;
+    }
     const rawItems = req.data.items;
     if (!Array.isArray(rawItems) || !rawItems.length || rawItems.length > 50) bad('請選取 1–50 個班級建立場次');
     const parsed = rawItems.map((raw: any) => {
@@ -376,21 +438,28 @@ export function createZuvioHandlers(
     const ref = examRef(courseId, id);
     const usageRef = db.doc(`courses/${courseId}/zuvioMeta/usage`);
     const batchReqsCol = ref.collection('batchRequests');
-    const batchRef = requestId ? batchReqsCol.doc(requestId) : null;
+    const tokenKey = requestId ? sha(requestId) : undefined;
+    const batchRef = tokenKey ? batchReqsCol.doc(tokenKey) : null;
     const retiredRef = ref.collection('batchMeta').doc('retired');
-    const BATCH_RECEIPT_MAX = 30;
-    const BATCH_RECEIPT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-    const RETIRED_IDS_MAX = 1000;
+    const kRef = batchKeyRef(courseId);
     let out: { sittings: any[]; idempotent?: boolean } = { sittings: [] };
     await transaction(async (tx) => {
       const now = nowMs();
-      const [s, u, batchSnap, batchReqsSnap, retiredSnap] = await Promise.all([
+      const [s, u, batchSnap, batchReqsSnap, retiredSnap, keySnap] = await Promise.all([
         tx.get(ref),
         tx.get(usageRef),
         batchRef ? tx.get(batchRef) : Promise.resolve(null),
         batchRef ? tx.get(batchReqsCol) : Promise.resolve(null),
         batchRef ? tx.get(retiredRef) : Promise.resolve(null),
+        requestId ? tx.get(kRef) : Promise.resolve(null),
       ]);
+      let verifiedToken: { seq: number; issuedAt: number; expiresAt: number; nonce: string } | null = null;
+      if (requestId) {
+        const secret = keySnap?.exists ? keySnap.data()?.secret : undefined;
+        verifiedToken = typeof secret === 'string' ? verifyBatchToken(secret, courseId, id, p.uid, requestId) : null;
+        if (!verifiedToken) fail('批次請求憑證無效，請重新取得');
+        if (verifiedToken.expiresAt <= now) fail('這批場次請求已過期或失效，請重新建立');
+      }
       if (batchSnap?.exists) {
         const stored = batchSnap.data()!;
         if (stored.payloadSha !== payloadSha) fail('批次請求識別碼已被使用');
@@ -417,8 +486,13 @@ export function createZuvioHandlers(
         out = { sittings: storedSittings, idempotent: true };
         return;
       }
-      if (requestId && retiredSnap?.exists && (retiredSnap.data()?.ids || []).includes(requestId)) {
-        fail('這批場次請求已過期或失效，請重新建立');
+      const retiredData = retiredSnap?.exists ? retiredSnap.data()! : {};
+      let cutoffSeq = typeof retiredData.cutoffSeq === 'number' ? retiredData.cutoffSeq : 0;
+      const retiredEntries: Array<{ key: string; seq: number }> = Array.isArray(retiredData.entries) ? retiredData.entries : [];
+      if (verifiedToken && tokenKey) {
+        if (verifiedToken.seq <= cutoffSeq || retiredEntries.some((entry) => entry.key === tokenKey)) {
+          fail('這批場次請求已過期或失效，請重新建立');
+        }
       }
       if (!s.exists) fail('找不到考卷');
       const e = s.data()!;
@@ -486,9 +560,24 @@ export function createZuvioHandlers(
           if (toDelete.has(doc.id)) tx.delete(doc.ref);
         }
         if (toDelete.size > 0) {
-          const prevRetired: string[] = retiredSnap?.exists ? (retiredSnap.data()?.ids || []) : [];
-          const nextRetired = [...new Set([...prevRetired, ...toDelete])].slice(-RETIRED_IDS_MAX);
-          tx.set(retiredRef, { ids: nextRetired, updatedAt: now });
+          const byKey = new Map<string, number>(retiredEntries.map((entry) => [entry.key, entry.seq]));
+          for (const doc of existingDocs) {
+            if (toDelete.has(doc.id)) {
+              const d = doc.data();
+              byKey.set(doc.id, typeof d.seq === 'number' ? d.seq : 0);
+            }
+          }
+          let merged = [...byKey.entries()]
+            .map(([key, seq]) => ({ key, seq }))
+            .sort((a, b) => a.seq - b.seq);
+          if (merged.length > RETIRED_IDS_MAX) {
+            const overflow = merged.length - RETIRED_IDS_MAX;
+            for (const dropped of merged.slice(0, overflow)) {
+              if (dropped.seq > cutoffSeq) cutoffSeq = dropped.seq;
+            }
+            merged = merged.slice(overflow);
+          }
+          tx.set(retiredRef, { cutoffSeq, entries: merged, updatedAt: now });
         }
       }
       const q = adjustUsage(u.data()?.q || {}, e.items || [], planned.length, now);
@@ -498,13 +587,14 @@ export function createZuvioHandlers(
       const createdSittings = planned.map((row) => row.sitting);
       tx.update(ref, { sittings: [...(e.sittings || []), ...createdSittings] });
       tx.set(usageRef, { q });
-      if (batchRef) {
+      if (batchRef && verifiedToken) {
         tx.create(batchRef, {
           requestId,
+          seq: verifiedToken.seq,
           payloadSha,
           sittings: createdSittings,
           createdAt: now,
-          expiresAt: now + BATCH_RECEIPT_TTL_MS,
+          expiresAt: verifiedToken.expiresAt,
         });
       }
       out = { sittings: createdSittings };
@@ -1980,6 +2070,7 @@ export function createZuvioHandlers(
     zuvioGetExam,
     zuvioArchiveExam,
     zuvioCreateSitting,
+    zuvioIssueBatchToken,
     zuvioCreateSittingBatch,
     zuvioAddExamClasses,
     zuvioDeleteSitting,
