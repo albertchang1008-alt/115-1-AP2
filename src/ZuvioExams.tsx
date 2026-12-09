@@ -879,10 +879,10 @@ function ExamDetail({ api, notify, examId, back, classScope, sittingScope, class
                 </label>
               ))}
               <button type="button" onClick={() => {
-                setBatchRequestId(uuid());
+                setBatchRequestId('');
                 setBatchRows(d.classIds.map((cl) => ({ classId: cl, label: nextLabelForClass(cl), date: batchDefaults.date, durationSeconds: defaultBatchDur })));
               }}>全選班級</button>
-              {batchRows.length > 0 && <button type="button" onClick={() => { setBatchRequestId(uuid()); setBatchRows([]); }}>清除</button>}
+              {batchRows.length > 0 && <button type="button" onClick={() => { setBatchRequestId(''); setBatchRows([]); }}>清除</button>}
             </div>
             <div className="z-row">
               <label>預設日期<input type="date" value={batchDefaults.date}

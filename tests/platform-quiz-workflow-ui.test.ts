@@ -74,7 +74,14 @@ function buildUiBundle() {
             x.classIds.push(...added);
             return { classIds: [...x.classIds], added };
           },
+          async issueBatchToken() {
+            const seq = ((window as any).__tokSeq = ((window as any).__tokSeq || 0) + 1);
+            const now = Date.now();
+            return { requestId: 'bt1.' + seq + '.' + now + '.' + (now + 604800000) + '.00000000000000000000000000000000.11111111111111111111111111111111', issuedAt: now, expiresAt: now + 604800000 };
+          },
           async createSittingBatch(id, input) {
+            if (!String(input.requestId || '').startsWith('bt1.')) throw Error('批次請求憑證無效，請重新取得');
+            ((window as any).__batchReqs = (window as any).__batchReqs || []).push(input.requestId);
             const x = exams.get(id);
             const created = input.items.map((it, idx) => ({
               id: '00000000-0000-4000-8000-' + String(100 + idx).padStart(12, '0'),
@@ -208,13 +215,18 @@ test('第二段 UI：追加班級、三班批次建場與覆寫、撤回公告�
     await page.getByRole('button', { name: '確認追加（1 班）' }).click();
     await page.getByText('可使用班級：甲班、乙班、丙班').waitFor();
 
-    // 3. 批次選取三班建場，逐班覆寫乙班限時為 16 分 30 秒，建立 3 個待公告場次
+    // 3. 選一班後全選、清除、再全選班級，逐班覆寫乙班限時為 16 分 30 秒，確認實際送出使用伺服器憑證（非舊 UUID）
+    await page.getByLabel('甲班').check();
+    await page.getByRole('button', { name: '全選班級' }).click();
+    await page.getByRole('button', { name: '清除' }).click();
     await page.getByRole('button', { name: '全選班級' }).click();
     await page.getByLabel('乙班 限時（分）').fill('16');
     await page.getByLabel('乙班 限時（秒）').fill('30');
     await page.getByText('16 分 30 秒').waitFor();
     await page.getByRole('button', { name: '批次建立場次（3 班）' }).click();
     await page.getByRole('row').filter({ hasText: '丙班 第1次' }).waitFor();
+    assert.equal(await page.evaluate(() => (window as any).__batchReqs.length), 1);
+    assert.ok(await page.evaluate(() => String((window as any).__batchReqs[0]).startsWith('bt1.')));
 
     // 4. 進入甲班場次 -> 公告 -> 撤回公告 -> 返回刪除此場次（乙、丙場次保留）
     await page.getByRole('row').filter({ hasText: '甲班 第1次' }).getByRole('button', { name: '管理本班場次' }).click();

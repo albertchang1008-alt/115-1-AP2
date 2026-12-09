@@ -475,31 +475,56 @@ try {
   await assert.rejects(call('zuvioCreateSittingBatch', teacher, ttlBatch), /過期或失效/);
   assert.equal((await call('zuvioGetExam', teacher, { examId: capExamId })).summary.sittings.length, 2);
 
-  // 退休清單滿額溢出：firstCapReqId 退出最後一層紀錄後仍被拒絕，場次、控制文件與用量不變
+  // 退休清單滿額溢出（仍在七天效期內）：validTok 退出最後一層紀錄後仍被拒絕且零寫入，並測延後首次建場清理
+  const validTok = await issueBatchTok(capExamId);
+  const validDel = await call('zuvioCreateSittingBatch', teacher, {
+    examId: capExamId, requestId: validTok,
+    items: [{ classId: part, label: '有效期內淘汰場', date: '2026-12-08', durationSeconds: 600 }],
+  });
+  await call('zuvioDeleteSitting', teacher, { examId: capExamId, sittingId: validDel.sittings[0].id });
   const retiredRef = examRef(capExamId).collection('batchMeta').doc('retired');
   const retiredSnap = await retiredRef.get();
   const prevEntries = retiredSnap.exists ? (retiredSnap.data()?.entries || []) : [];
-  const filler = Array.from({ length: 1000 }, (_, idx) => ({ key: `emu_filler_${idx}`, seq: 100 + idx }));
+  const filler = Array.from({ length: 1000 }, (_, idx) => ({ key: `emu_filler_${idx}`, seq: 1000 + idx }));
   await retiredRef.set({ cutoffSeq: retiredSnap.data()?.cutoffSeq || 0, entries: [...prevEntries, ...filler], updatedAt: clockNow });
-  await db.doc(`courses/${course}/zuvioMeta/batchKey`).set({ seq: 1200 }, { merge: true });
-  clockNow += 8 * 24 * 60 * 60 * 1000;
-  await call('zuvioCreateSittingBatch', teacher, {
-    examId: capExamId, requestId: await issueBatchTok(capExamId),
-    items: [{ classId: part, label: '觸發溢出', date: '2026-12-08', durationSeconds: 600 }],
-  });
+  await db.doc(`courses/${course}/zuvioMeta/batchKey`).set({ seq: 2100 }, { merge: true });
+  for (let i = 0; i < 31; i++) {
+    clockNow += 1000;
+    const c = await call('zuvioCreateSittingBatch', teacher, {
+      examId: capExamId, requestId: await issueBatchTok(capExamId),
+      items: [{ classId: part, label: `水位移_${i}`, date: '2026-12-08', durationSeconds: 600 }],
+    });
+    await call('zuvioDeleteSitting', teacher, { examId: capExamId, sittingId: c.sittings[0].id });
+  }
   const retiredAfter = (await retiredRef.get()).data();
   assert.equal(retiredAfter.entries.length, 1000);
-  assert.ok(retiredAfter.cutoffSeq >= 1);
+  const validSeq = Number(validTok.split('.')[1]);
+  assert.ok(retiredAfter.cutoffSeq >= validSeq);
   const sittingsBefore = (await call('zuvioGetExam', teacher, { examId: capExamId })).summary.sittings.length;
   const ctrlsBefore = (await db.collection(`courses/${course}/platformQuizzes`).get()).size;
   const usageBefore = (await call('zuvioPool', teacher, {})).usage[qItems[0].questionId].n;
   await assert.rejects(call('zuvioCreateSittingBatch', teacher, {
-    examId: capExamId, requestId: firstCapReqId,
-    items: [{ classId: part, label: '循環0', date: '2026-12-08', durationSeconds: 600 }],
+    examId: capExamId, requestId: validTok,
+    items: [{ classId: part, label: '有效期內淘汰場', date: '2026-12-08', durationSeconds: 600 }],
   }), /過期或失效/);
   assert.equal((await call('zuvioGetExam', teacher, { examId: capExamId })).summary.sittings.length, sittingsBefore);
   assert.equal((await db.collection(`courses/${course}/platformQuizzes`).get()).size, ctrlsBefore);
   assert.equal((await call('zuvioPool', teacher, {})).usage[qItems[0].questionId].n, usageBefore);
+
+  // 延後首次建場：第 0 天簽發，第 6 天首次建場，第 7 天到期即依 expiresAt 清理
+  const delayedTok = await issueBatchTok(capExamId);
+  clockNow += 6 * 24 * 60 * 60 * 1000;
+  await call('zuvioCreateSittingBatch', teacher, {
+    examId: capExamId, requestId: delayedTok,
+    items: [{ classId: part, label: '延後首次', date: '2026-12-08', durationSeconds: 600 }],
+  });
+  clockNow += 1 * 24 * 60 * 60 * 1000;
+  await call('zuvioCreateSittingBatch', teacher, {
+    examId: capExamId, requestId: await issueBatchTok(capExamId),
+    items: [{ classId: part, label: '到期清理', date: '2026-12-08', durationSeconds: 600 }],
+  });
+  const remReceipts = (await examRef(capExamId).collection('batchRequests').get()).docs.map((d) => d.data().requestId);
+  assert.equal(remReceipts.includes(delayedTok), false);
   await call('zuvioDeleteExam', teacher, { examId: capExamId });
 
   // 封存與還原＋舊報表可讀

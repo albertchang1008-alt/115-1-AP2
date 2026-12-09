@@ -343,7 +343,7 @@ export function createZuvioHandlers(
   const BATCH_RECEIPT_MAX = 30;
   const BATCH_RECEIPT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
   const RETIRED_IDS_MAX = 1000;
-  const BATCH_TOKEN_RE = /^bt1\.(\d+)\.(\d+)\.(\d+)\.([0-9a-f]{32})\.([0-9a-f]{32})$/;
+  const BATCH_TOKEN_RE = /^bt1\.(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)\.([0-9a-f]{32})\.([0-9a-f]{32})$/;
   const batchKeyRef = (courseId: string) => db.doc(`courses/${courseId}/zuvioMeta/batchKey`);
 
   function verifyBatchToken(secret: string, courseId: string, examId: string, uid: string, token: string) {
@@ -357,6 +357,8 @@ export function createZuvioHandlers(
     if (!Number.isSafeInteger(seq) || seq <= 0 || !Number.isSafeInteger(issuedAt) || !Number.isSafeInteger(expiresAt)) {
       return null;
     }
+    const canonical = `bt1.${seq}.${issuedAt}.${expiresAt}.${nonce}.${sig}`;
+    if (canonical !== token) return null;
     const expected = createHmac('sha256', secret)
       .update(`${courseId}|${examId}|${uid}|${seq}|${issuedAt}|${expiresAt}|${nonce}`)
       .digest('hex')
@@ -364,7 +366,8 @@ export function createZuvioHandlers(
     const a = Buffer.from(expected, 'hex');
     const b = Buffer.from(sig, 'hex');
     if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
-    return { seq, issuedAt, expiresAt, nonce };
+    const tokenKey = sha(`${courseId}|${examId}|${uid}|${seq}|${issuedAt}|${expiresAt}|${nonce}`);
+    return { seq, issuedAt, expiresAt, nonce, canonical, tokenKey };
   }
 
   const zuvioIssueBatchToken = onCall('zuvioIssueBatchToken', options, async (req) => {
@@ -438,28 +441,31 @@ export function createZuvioHandlers(
     const ref = examRef(courseId, id);
     const usageRef = db.doc(`courses/${courseId}/zuvioMeta/usage`);
     const batchReqsCol = ref.collection('batchRequests');
-    const tokenKey = requestId ? sha(requestId) : undefined;
-    const batchRef = tokenKey ? batchReqsCol.doc(tokenKey) : null;
     const retiredRef = ref.collection('batchMeta').doc('retired');
     const kRef = batchKeyRef(courseId);
     let out: { sittings: any[]; idempotent?: boolean } = { sittings: [] };
     await transaction(async (tx) => {
       const now = nowMs();
-      const [s, u, batchSnap, batchReqsSnap, retiredSnap, keySnap] = await Promise.all([
+      const [s, u, keySnap, batchReqsSnap, retiredSnap] = await Promise.all([
         tx.get(ref),
         tx.get(usageRef),
-        batchRef ? tx.get(batchRef) : Promise.resolve(null),
-        batchRef ? tx.get(batchReqsCol) : Promise.resolve(null),
-        batchRef ? tx.get(retiredRef) : Promise.resolve(null),
         requestId ? tx.get(kRef) : Promise.resolve(null),
+        requestId ? tx.get(batchReqsCol) : Promise.resolve(null),
+        requestId ? tx.get(retiredRef) : Promise.resolve(null),
       ]);
-      let verifiedToken: { seq: number; issuedAt: number; expiresAt: number; nonce: string } | null = null;
+      const verifiedToken = requestId
+        ? (() => {
+            const secret = keySnap?.exists ? keySnap.data()?.secret : undefined;
+            return typeof secret === 'string' ? verifyBatchToken(secret, courseId, id, p.uid, requestId) : null;
+          })()
+        : null;
       if (requestId) {
-        const secret = keySnap?.exists ? keySnap.data()?.secret : undefined;
-        verifiedToken = typeof secret === 'string' ? verifyBatchToken(secret, courseId, id, p.uid, requestId) : null;
         if (!verifiedToken) fail('批次請求憑證無效，請重新取得');
         if (verifiedToken.expiresAt <= now) fail('這批場次請求已過期或失效，請重新建立');
       }
+      const tokenKey = verifiedToken?.tokenKey;
+      const batchRef = tokenKey ? batchReqsCol.doc(tokenKey) : null;
+      const batchSnap = batchRef ? await tx.get(batchRef) : null;
       if (batchSnap?.exists) {
         const stored = batchSnap.data()!;
         if (stored.payloadSha !== payloadSha) fail('批次請求識別碼已被使用');
@@ -531,7 +537,8 @@ export function createZuvioHandlers(
         const toDelete = new Set<string>();
         for (const doc of existingDocs) {
           const d = doc.data();
-          if ((d.createdAt || 0) + BATCH_RECEIPT_TTL_MS <= now) toDelete.add(doc.id);
+          const exp = typeof d.expiresAt === 'number' ? d.expiresAt : (d.createdAt || 0) + BATCH_RECEIPT_TTL_MS;
+          if (exp <= now) toDelete.add(doc.id);
         }
         let remaining = existingDocs.length - toDelete.size;
         if (remaining >= BATCH_RECEIPT_MAX) {
@@ -589,7 +596,7 @@ export function createZuvioHandlers(
       tx.set(usageRef, { q });
       if (batchRef && verifiedToken) {
         tx.create(batchRef, {
-          requestId,
+          requestId: verifiedToken.canonical,
           seq: verifiedToken.seq,
           payloadSha,
           sittings: createdSittings,

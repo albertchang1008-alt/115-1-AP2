@@ -588,31 +588,65 @@ test('反覆建刪收據上限與交易內情緒使用證據保護', async () =>
   await assert.rejects(f.call('zuvioCreateSittingBatch', f.T, ttlBatch), /過期或失效/);
   assert.equal((await f.call('zuvioGetExam', f.T, { examId: exCap })).summary.sittings.length, 2);
 
-  // 退休清單滿額（>1000 筆）溢出：firstReqId 退出最後一層紀錄後仍被拒絕，場次、控制文件與用量均不變
+  // 退休清單滿額（>1000 筆）溢出：在憑證「仍在七天有效期内」跨水位拒收且零寫入，並驗證正規化與延後首次建場清理
+  // 先驗證前導零非正規化憑證被拒
+  const leadZeroTok = firstReqId.replace(/^bt1\./, 'bt1.0');
+  await assert.rejects(f.call('zuvioCreateSittingBatch', f.T, {
+    examId: exCap, requestId: leadZeroTok,
+    items: [{ classId: '甲', label: '前導零', date: '2026-12-08', durationSeconds: 600 }],
+  }), /憑證無效/);
+
+  // 有效期內跨退休水位拒收且零寫入
+  const validTok = await tokCap();
+  const validDel = await f.call('zuvioCreateSittingBatch', f.T, {
+    examId: exCap, requestId: validTok,
+    items: [{ classId: '甲', label: '有效期內淘汰場', date: '2026-12-08', durationSeconds: 600 }],
+  });
+  await f.call('zuvioDeleteSitting', f.T, { examId: exCap, sittingId: validDel.sittings[0].id });
   const retiredKey = `courses/C/zuvioExams/${exCap}/batchMeta/retired`;
   const curRetired = f.db.data.get(retiredKey) || { cutoffSeq: 0, entries: [] };
-  const filler = Array.from({ length: 1000 }, (_, idx) => ({ key: `filler_${idx}`, seq: 100 + idx }));
+  const filler = Array.from({ length: 1000 }, (_, idx) => ({ key: `filler_${idx}`, seq: 1000 + idx }));
   f.db.data.set(retiredKey, { cutoffSeq: curRetired.cutoffSeq || 0, entries: [...curRetired.entries, ...filler], updatedAt: fakeNow });
   const keyDoc = f.db.data.get('courses/C/zuvioMeta/batchKey');
-  f.db.data.set('courses/C/zuvioMeta/batchKey', { ...keyDoc, seq: 1200 });
-  fakeNow += 8 * 24 * 60 * 60 * 1000;
-  await f.call('zuvioCreateSittingBatch', f.T, {
-    examId: exCap, requestId: await tokCap(),
-    items: [{ classId: '甲', label: '觸發退休溢出', date: '2026-12-08', durationSeconds: 600 }],
-  });
+  const validSeq = Number(validTok.split('.')[1]);
+  f.db.data.set('courses/C/zuvioMeta/batchKey', { ...keyDoc, seq: Math.max(keyDoc.seq || 0, 2100) });
+  // 僅推進 1 秒（遠小於 7 天效期），建立 31 次觸發收據淘汰 + 退休溢出
+  for (let i = 0; i < 31; i++) {
+    fakeNow += 1000;
+    const c = await f.call('zuvioCreateSittingBatch', f.T, {
+      examId: exCap, requestId: await tokCap(),
+      items: [{ classId: '甲', label: `水位移_${i}`, date: '2026-12-08', durationSeconds: 600 }],
+    });
+    await f.call('zuvioDeleteSitting', f.T, { examId: exCap, sittingId: c.sittings[0].id });
+  }
   const retiredAfter = f.db.data.get(retiredKey);
   assert.equal(retiredAfter.entries.length, 1000);
-  assert.ok(retiredAfter.cutoffSeq >= 1);
+  assert.ok(retiredAfter.cutoffSeq >= validSeq, `cutoffSeq=${retiredAfter.cutoffSeq} should >= validSeq=${validSeq}`);
   const sittingsBeforeOverflow = (await f.call('zuvioGetExam', f.T, { examId: exCap })).summary.sittings.length;
   const ctrlsBeforeOverflow = [...f.db.data.keys()].filter((k) => k.startsWith('courses/C/platformQuizzes/')).length;
   const usageBeforeOverflow = (await f.call('zuvioPool', f.T, {})).usage[respItems[0].questionId].n;
   await assert.rejects(f.call('zuvioCreateSittingBatch', f.T, {
-    examId: exCap, requestId: firstReqId,
-    items: [{ classId: '甲', label: '循環0', date: '2026-12-08', durationSeconds: 600 }],
+    examId: exCap, requestId: validTok,
+    items: [{ classId: '甲', label: '有效期內淘汰場', date: '2026-12-08', durationSeconds: 600 }],
   }), /過期或失效/);
   assert.equal((await f.call('zuvioGetExam', f.T, { examId: exCap })).summary.sittings.length, sittingsBeforeOverflow);
   assert.equal([...f.db.data.keys()].filter((k) => k.startsWith('courses/C/platformQuizzes/')).length, ctrlsBeforeOverflow);
   assert.equal((await f.call('zuvioPool', f.T, {})).usage[respItems[0].questionId].n, usageBeforeOverflow);
+
+  // 延後首次建場：第 0 天簽發，第 6 天首次提交，第 7 天到期後觸發清理即依 expiresAt 移除收據
+  const delayedTok = await tokCap();
+  fakeNow += 6 * 24 * 60 * 60 * 1000;
+  await f.call('zuvioCreateSittingBatch', f.T, {
+    examId: exCap, requestId: delayedTok,
+    items: [{ classId: '甲', label: '延後首次', date: '2026-12-08', durationSeconds: 600 }],
+  });
+  fakeNow += 1 * 24 * 60 * 60 * 1000;
+  await f.call('zuvioCreateSittingBatch', f.T, {
+    examId: exCap, requestId: await tokCap(),
+    items: [{ classId: '甲', label: '到期即清理', date: '2026-12-08', durationSeconds: 600 }],
+  });
+  const delayedBatchKeys = [...f.db.data.keys()].filter((k) => k.startsWith(`courses/C/zuvioExams/${exCap}/batchRequests/`));
+  assert.equal(delayedBatchKeys.some((k) => f.db.data.get(k)?.requestId === delayedTok), false, '延後首次建場收據應依 expiresAt 於第7天清理');
   await f.call('zuvioDeleteExam', f.T, { examId: exCap });
 
   // 報表寫考前快取與刪單場／刪整卷併發：若刪除勝出，不得留下孤立 prep 快取

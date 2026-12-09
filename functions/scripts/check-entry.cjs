@@ -46,7 +46,7 @@ const expected = [
   'getStudentUnitAttempts',
   'getActivitySessions',
   'backfillActivityHistory',
-  'zuvioClassDirectory', 'zuvioCreateSittingBatch', 'zuvioAddExamClasses', 'zuvioDeleteSitting', 'zuvioDeleteExam',
+  'zuvioClassDirectory', 'zuvioIssueBatchToken', 'zuvioCreateSittingBatch', 'zuvioAddExamClasses', 'zuvioDeleteSitting', 'zuvioDeleteExam',
   'quizGet', 'quizRecentMood', 'quizStart', 'quizSave',
   'quizMood', 'quizLeave', 'quizTeacherGet', 'quizControl', 'quizExpireDue',
 ];
