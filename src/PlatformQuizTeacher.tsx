@@ -1,24 +1,40 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import qrcode from 'qrcode-generator';
-import { quizHash, quizLeaveCsv, summarizeQuizLeaves, type QuizLeaveSummary, type QuizMonitor, type QuizState } from '../shared/platformQuiz';
+import {
+  formatQuizDurationText, quizHash, quizLeaveCsv, summarizeQuizLeaves,
+  type QuizLeaveSummary, type QuizMonitor, type QuizState, type QuizStudentView, type TeacherQuizOrigin,
+} from '../shared/platformQuiz';
 import { maskStudentName } from '../shared/zuvioExt';
 import { quizLive, type LiveLeaveEvent, type QuizLive, type QuizTeacherView } from './platformQuizApi';
-import { quizDuration } from './PlatformQuizStudent';
+import { QuizStudentCard, quizDuration } from './PlatformQuizStudent';
 import type { API } from './service';
 import type { ClassExamSummary, ClassSitting } from './zuvioApi';
 import type { ClassDirectoryEntry } from './teacherClassDirectories';
 import { useVisibleInterval } from './useVisibleInterval';
 
 export type ListedQuiz = { exam: ClassExamSummary; sitting: ClassSitting };
-type TeacherAction = 'duration' | 'announce' | 'open' | 'extend' | 'extendStudent' | 'end' | 'makeup';
-const statusLabels: Record<QuizState, string> = {
+type TeacherAction = 'duration' | 'announce' | 'withdraw' | 'open' | 'extend' | 'extendStudent' | 'end' | 'makeup';
+export const quizStatusLabels: Record<QuizState, string> = {
   prepared: '待公告', announced: '等待開放', open: '作答中', closing: '批改中', released: '成績已公布',
 };
 const showScore = (value?: number | null) => value == null ? '—' : Number(value.toFixed(2)).toLocaleString('zh-TW');
 const time = (value: number) => new Date(value).toLocaleTimeString('zh-TW', { timeZone: 'Asia/Taipei', hour12: false });
 const rowState = (row: ListedQuiz) => row.exam.answerMode === 'platform'
-  ? statusLabels[row.sitting.platformState || 'prepared']
+  ? quizStatusLabels[row.sitting.platformState || 'prepared']
   : row.sitting.results ? '已有成績' : '待匯入';
+
+async function copyText(text: string) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    const el = document.createElement('textarea');
+    el.value = text;
+    document.body.appendChild(el);
+    el.select();
+    document.execCommand('copy');
+    el.remove();
+  }
+}
 
 export function QuizClassDirectory({ classes, exams, selected, select, open, back }: {
   classes?: ClassDirectoryEntry[]; exams?: ClassExamSummary[]; selected: string;
@@ -58,40 +74,12 @@ function SmallQr({ courseId, sittingId }: { courseId: string; sittingId: string 
   return <img className="pq-live-qr-img" src={data} alt="進入小考 QR code" />;
 }
 
-function QuizQr({ courseId, sittingId }: { courseId: string; sittingId: string }) {
-  const [large, setLarge] = useState(false);
-  const url = location.origin + location.pathname + quizHash(courseId, sittingId);
-  const data = useMemo(() => {
-    const qr = qrcode(0, 'M');
-    qr.addData(url);
-    qr.make();
-    return qr.createDataURL(5, 16);
-  }, [url]);
-  return <div>
-    <button type="button" className={'pq-qr' + (large ? ' pq-qr-large' : '')} onClick={() => setLarge(!large)}
-      aria-expanded={large} aria-label={large ? '縮小 QR code' : '放大 QR code'}>
-      <img src={data} alt="進入小考 QR code" />
-    </button>
-    <p><a href={url}>進入小考</a></p>
-  </div>;
-}
-
-function useQrData(courseId: string, sittingId: string, scale: number) {
-  const url = location.origin + location.pathname + quizHash(courseId, sittingId);
-  const data = useMemo(() => {
-    const qr = qrcode(0, 'M');
-    qr.addData(url);
-    qr.make();
-    return qr.createDataURL(scale, scale * 3);
-  }, [url, scale]);
-  return { url, data };
-}
-
-/** 投影用全螢幕 QR（#73）：大 QR＋倒數；按鈕或 Esc 關閉。 */
-function QrOverlay({ courseId, sittingId, remaining, close }: {
-  courseId: string; sittingId: string; remaining: string; close: () => void;
+/** 投影用全螢幕 QR（#73）：大 QR＋倒數／限時；按鈕或 Esc 關閉。 */
+function QrOverlay({ courseId, sittingId, remaining, durationText, state, close }: {
+  courseId: string; sittingId: string; remaining?: string; durationText?: string; state?: QuizState; close: () => void;
 }) {
   const { url, data } = useQrData(courseId, sittingId, 10);
+  const [copied, setCopied] = useState(false);
   useEffect(() => {
     const key = (event: KeyboardEvent) => { if (event.key === 'Escape') close(); };
     document.addEventListener('keydown', key);
@@ -100,12 +88,63 @@ function QrOverlay({ courseId, sittingId, remaining, close }: {
   return <div className="pq-qr-overlay" role="dialog" aria-modal="true" aria-label="掃描進入小考">
     <img src={data} alt="進入小考 QR code" />
     <div>
-      <p className="pq-qr-overlay-time">剩餘 <strong>{remaining}</strong></p>
+      {state === 'open' && remaining
+        ? <p className="pq-qr-overlay-time">剩餘 <strong>{remaining}</strong></p>
+        : <p><strong>{quizStatusLabels[state || 'announced']}</strong>{durationText ? `・作答限時 ${durationText}` : ''}</p>}
       <p>手機掃描 → 用學校帳號登入 → 直接打開本場小考</p>
-      <p><a href={url}>進入小考</a></p>
-      <button type="button" onClick={close} autoFocus>關閉（Esc）</button>
+      <p className="pq-qr-url"><code>{url}</code></p>
+      <div className="pq-teacher-actions">
+        <button type="button" onClick={() => { void copyText(url).then(() => setCopied(true)); }}>
+          {copied ? '已複製學生連結' : '複製學生連結'}
+        </button>
+        <button type="button" onClick={close} autoFocus>關閉（Esc）</button>
+      </div>
     </div>
   </div>;
+}
+
+export function QuizTeacherLinkPage({ api, courseId, sittingId, courseTitle, authorized, onOpenManage, onBackHome }: {
+  api: API; courseId: string; sittingId: string; courseTitle?: string; authorized: boolean;
+  onOpenManage: (examId: string, classId: string) => void; onBackHome: () => void;
+}) {
+  const [data, setData] = useState<QuizTeacherView>();
+  const [error, setError] = useState('');
+  const [checking, setChecking] = useState(authorized);
+  useEffect(() => {
+    if (!authorized) { setChecking(false); return; }
+    let alive = true;
+    setChecking(true);
+    setError('');
+    api.call<QuizTeacherView>('quizTeacherGet', { courseId, sittingId })
+      .then((view) => { if (alive) setData(view); })
+      .catch((e) => { if (alive) setError((e as Error).message || '無法讀取小考場次'); })
+      .finally(() => { if (alive) setChecking(false); });
+    return () => { alive = false; };
+  }, [api, courseId, sittingId, authorized]);
+  return <main className="pq-link-page">
+    <section className="z-card pq-teacher" data-quiz-teacher="teacher-link" data-ui>
+      <h1>這是學生小考連結</h1>
+      {checking ? <p role="status">正在核對本場教師管理權限…</p>
+        : !authorized || error || !data ? <>
+          <p className="pq-error" role="alert">{error || '你沒有這門課的教師管理權限，或此課程尚未開放試務中心。'}</p>
+          <div className="pq-teacher-actions">
+            <button type="button" className="primary" onClick={onBackHome}>回到教師後台</button>
+          </div>
+        </> : <>
+          <p>目前以教師帳號登入。這組網址是提供學生掃描或登入作答的小考入口。</p>
+          <dl className="pq-meta-grid">
+            <div><dt>課程</dt><dd>{courseTitle || courseId}</dd></div>
+            <div><dt>班級</dt><dd>{data.quiz.classId}</dd></div>
+            <div><dt>考卷／場次</dt><dd>{data.quiz.title}・{data.quiz.label}</dd></div>
+            <div><dt>狀態</dt><dd>{quizStatusLabels[data.quiz.state]}</dd></div>
+          </dl>
+          <div className="pq-teacher-actions">
+            <button type="button" className="primary" onClick={() => onOpenManage(data.quiz.examId, data.quiz.classId)}>返回本場管理</button>
+            <button type="button" onClick={onBackHome}>回到教師後台</button>
+          </div>
+        </>}
+    </section>
+  </main>;
 }
 
 function LeaveReport({ events, name, round }: {
@@ -194,11 +233,22 @@ function groupFor(student: QuizMonitor['students'][string]): Group {
   return 'pending';
 }
 
-export function PlatformQuizTeacher({ api, live = quizLive, courseId, className, row, reload, back, report }: {
-  api: API; live?: QuizLive; courseId: string; className: string; row: ListedQuiz;
-  reload: () => void; back: () => void; report: () => React.ReactNode;
+function useQrData(courseId: string, sittingId: string, scale: number) {
+  const url = location.origin + location.pathname + quizHash(courseId, sittingId);
+  const data = useMemo(() => {
+    const qr = qrcode(0, 'M');
+    qr.addData(url);
+    qr.make();
+    return qr.createDataURL(scale, scale * 3);
+  }, [url, scale]);
+  return { url, data };
+}
+
+export function PlatformQuizTeacher({ api, live = quizLive, courseId, className = '', row, sittingId: propSittingId, backLabel, backOrigin, reload, back, report }: {
+  api: API; live?: QuizLive; courseId: string; className?: string; row?: ListedQuiz; sittingId?: string; backLabel?: string; backOrigin?: TeacherQuizOrigin;
+  reload: () => void; back: () => void; report: (examId?: string, classId?: string) => React.ReactNode;
 }) {
-  const sittingId = row.sitting.id;
+  const sittingId = propSittingId || row!.sitting.id;
   const [data, setData] = useState<QuizTeacherView>();
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState('');
@@ -209,6 +259,8 @@ export function PlatformQuizTeacher({ api, live = quizLive, courseId, className,
   const [masked, setMasked] = useState(false);
   const [showDone, setShowDone] = useState(false);
   const [bigQr, setBigQr] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
   const [selected, setSelected] = useState<string[]>([]);
   const [monitorVisible, setMonitorVisible] = useState(true);
   const [now, setNow] = useState(Date.now);
@@ -244,10 +296,18 @@ export function PlatformQuizTeacher({ api, live = quizLive, courseId, className,
       setBusy(false);
     }
   };
+  const resolvedClass = className || row?.sitting.classIds[0] || data?.quiz.classId || '';
+  const resolvedExamTitle = row?.exam.title || data?.quiz.title || '';
+  const returnText = backLabel || (backOrigin === 'exams'
+    ? (resolvedExamTitle ? `← ${resolvedExamTitle}` : '← 考卷與場次')
+    : (resolvedClass ? `← ${resolvedClass}的小考` : '← 返回'));
   if (!data || !monitor || !state) return <section className="z-card pq-teacher" data-ui>
-    <button type="button" onClick={back}>← {className}的小考</button>
+    <button type="button" onClick={back}>{returnText}</button>
     {failure ? <><p role="alert">{failure}</p><button type="button" onClick={() => void read()}>重新整理</button></> : <p>正在讀取場次…</p>}
   </section>;
+  const examTitle = row?.exam.title || data.quiz.title;
+  const sittingLabel = row?.sitting.label || data.quiz.label;
+  const examId = row?.exam.id || data.quiz.examId;
   const students = Object.entries(monitor.students || {});
   const displayName = (id: string) => {
     const name = monitor.students[id]?.name || '名冊外';
@@ -263,26 +323,89 @@ export function PlatformQuizTeacher({ api, live = quizLive, courseId, className,
   const leaveSummary: Record<string, QuizLeaveSummary> = state === 'open' ? summarizeQuizLeaves(stream.events, monitor.round) : {};
   const remainingSeconds = Math.max(0, Math.ceil((monitor.deadline - now) / 1000));
   const pre = state === 'prepared' || state === 'announced';
+  const durationMinutes = Math.floor(seconds / 60);
+  const durationRemainder = seconds % 60;
+  const durationValid = Number.isInteger(seconds) && seconds >= 1 && seconds <= 14400;
+  const unsavedDuration = seconds !== data.quiz.baseSeconds;
+  const studentUrl = location.origin + location.pathname + quizHash(courseId, sittingId);
+  const previewStudentView: QuizStudentView = {
+    sittingId,
+    title: examTitle,
+    label: sittingLabel,
+    state,
+    round: monitor.round,
+    serverAt: now,
+    deadline: now + data.quiz.baseSeconds * 1000,
+    count: data.quiz.itemCount,
+    canStart: false,
+  };
   return <div className="pq-teacher" data-ui data-quiz-teacher={pre ? 'prepare' : state === 'released' ? 'results' : 'monitor'}>
     <div className="pq-teacher-actions">
-      <button type="button" onClick={back}>← {className}的小考</button>
-      {state !== 'open' && <h3>{row.exam.title}・{row.sitting.label}</h3>}
+      <button type="button" onClick={back}>{returnText}</button>
+      {state !== 'open' && <h3>{examTitle}・{sittingLabel}</h3>}
     </div>
     {(failure || stream.error) && <p className="pq-error" role="alert">{failure || stream.error}</p>}
     {pre && <section className="z-card">
-      <h3>開考前</h3>
-      <p>{statusLabels[state]}・{data.quiz.itemCount} 題・應考 {students.length} 人</p>
+      <dl className="pq-meta-grid">
+        <div><dt>班級</dt><dd>{resolvedClass}</dd></div>
+        <div><dt>考卷</dt><dd>{examTitle}</dd></div>
+        <div><dt>場次</dt><dd>{sittingLabel}</dd></div>
+        <div><dt>狀態</dt><dd>{quizStatusLabels[state]}（{data.quiz.itemCount} 題・應考 {students.length} 人）</dd></div>
+        <div><dt>限時</dt><dd>{formatQuizDurationText(data.quiz.baseSeconds)}</dd></div>
+      </dl>
       <div className="pq-teacher-actions">
-        <label>作答限時（秒） <input type="number" min="1" max="14400" value={seconds}
-          onChange={(event) => setSeconds(Number(event.target.value))} /></label>
-        <button type="button" disabled={busy || data.quiz.baseSeconds === seconds} onClick={() => void control('duration', { seconds })}>儲存限時</button>
-        <span>現在開放預估 {time(now + seconds * 1000)} 截止</span>
-        {state === 'prepared'
-          ? <button type="button" className="primary" disabled={busy || data.quiz.baseSeconds !== seconds} onClick={() => void control('announce')}>公告給學生</button>
-          : <button type="button" className="primary" disabled={busy || data.quiz.baseSeconds !== seconds} onClick={() => void control('open')}>開放作答</button>}
+        <label>作答限時：分 <input type="number" min="0" max="240" aria-label="作答限時（分）" value={durationMinutes}
+          onChange={(event) => {
+            const mins = Math.max(0, Math.min(240, Math.floor(Number(event.target.value) || 0)));
+            setSeconds(mins * 60 + durationRemainder);
+          }} /></label>
+        <label>秒 <input type="number" min="0" max="59" aria-label="作答限時（秒）" value={durationRemainder}
+          onChange={(event) => {
+            const secs = Math.max(0, Math.min(59, Math.floor(Number(event.target.value) || 0)));
+            setSeconds(durationMinutes * 60 + secs);
+          }} /></label>
+        <button type="button" disabled={busy || !durationValid || !unsavedDuration} onClick={() => void control('duration', { seconds })}>儲存限時</button>
+        {unsavedDuration && <span className="pq-unsaved" role="status">
+          {durationValid ? `尚未儲存（將改為 ${formatQuizDurationText(seconds)}）` : '限時需為 1 秒至 240 分'}
+        </span>}
       </div>
-      <QuizQr courseId={courseId} sittingId={sittingId} />
+      <div className="pq-teacher-actions pq-primary-row">
+        {state === 'prepared'
+          ? <>
+              <button type="button" className="primary" disabled={busy || unsavedDuration || !durationValid} onClick={() => void control('announce')}>公告給學生</button>
+              <span className="muted">作答時長：{formatQuizDurationText(data.quiz.baseSeconds)}</span>
+            </>
+          : <>
+              <button type="button" className="primary" disabled={busy || unsavedDuration || !durationValid} onClick={() => void control('open')}>開放作答</button>
+              <button type="button" disabled={busy} onClick={() => {
+                if (window.confirm('確定撤回本場公告？學生將無法進入候考，但考卷與場次設定會保留。')) void control('withdraw');
+              }}>撤回公告</button>
+              <span className="muted">作答時長：{formatQuizDurationText(data.quiz.baseSeconds)}（開放作答後顯示實際截止）</span>
+            </>}
+      </div>
+      <div className="pq-student-entry">
+        <h4>學生入口</h4>
+        <div className="pq-teacher-actions">
+          <button type="button" aria-expanded={previewOpen} onClick={() => setPreviewOpen((open) => !open)}>
+            {previewOpen ? '關閉學生畫面預覽' : '預覽學生等待畫面'}
+          </button>
+          {state === 'announced' && <>
+            <button type="button" onClick={() => {
+              void copyText(studentUrl).then(() => {
+                setCopiedLink(true);
+                setTimeout(() => setCopiedLink(false), 2500);
+              });
+            }}>{copiedLink ? '已複製學生連結' : '複製學生連結'}</button>
+            <button type="button" onClick={() => setBigQr(true)}>投影 QR</button>
+          </>}
+        </div>
+        {previewOpen && <div className="pq-preview-frame" role="region" aria-label="教師唯讀學生畫面預覽">
+          <p className="muted">教師唯讀預覽（不寫入學生紀錄；{state === 'prepared' ? '公告後學生會看到此等待畫面' : '學生目前看到此等待畫面'}）</p>
+          <QuizStudentCard screen="waiting" view={previewStudentView} secondary={() => {}} />
+        </div>}
+      </div>
       <details><summary>應考名冊（{students.length} 人）</summary><p>{students.map(([id]) => displayName(id)).join('、')}</p></details>
+      {state === 'announced' && bigQr && <QrOverlay courseId={courseId} sittingId={sittingId} state={state} durationText={formatQuizDurationText(data.quiz.baseSeconds)} close={() => setBigQr(false)} />}
     </section>}
     {state === 'open' && (() => {
       const byGroup = (group: Group) => students.filter(([, person]) => groupFor(person) === group);
@@ -300,7 +423,8 @@ export function PlatformQuizTeacher({ api, live = quizLive, courseId, className,
       const attention = pendingRows.length + awayRows.length + repeatRows.length;
       return <section className="pq-live" data-quiz-live>
         <div className="pq-live-head">
-          <h3>{row.exam.title}・{row.sitting.label}</h3>
+          <h3>{examTitle}・{sittingLabel}</h3>
+          <span className="pq-live-pill">{resolvedClass}</span>
           <span className="pq-live-pill">{monitor.round ? '補考第 ' + monitor.round + ' 輪' : '開放中'}</span>
           <span className="pq-live-spacer" />
           <label className="pq-live-mask"><input type="checkbox" checked={masked} onChange={(event) => setMasked(event.target.checked)} /> 遮名</label>
@@ -388,14 +512,14 @@ export function PlatformQuizTeacher({ api, live = quizLive, courseId, className,
             {showDone && <p className="pq-live-done-list">{doneRows.map(([id]) => displayName(id)).join('、') || '—'}</p>}
           </section>
         </div> : <p>監看已關閉，不會接收即時更新。</p>}
-        {bigQr && <QrOverlay courseId={courseId} sittingId={sittingId} remaining={remaining} close={() => setBigQr(false)} />}
+        {bigQr && <QrOverlay courseId={courseId} sittingId={sittingId} state={state} remaining={remaining} close={() => setBigQr(false)} />}
       </section>;
     })()}
     {state === 'closing' && <section className="z-card">
       <h3>正在批改</h3><p>成績會在結算後公布。</p><button type="button" onClick={() => void read()}>重新檢查</button>
     </section>}
     {state === 'released' && <>
-      {report()}
+      {report(examId, data.quiz.classId)}
       <section className="z-card">
         <h3>班級成績</h3>
         <ul>{students.map(([id]) => {

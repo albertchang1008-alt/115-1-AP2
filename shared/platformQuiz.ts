@@ -27,6 +27,7 @@ export interface QuizControl {
   releasedAt: number;
   releasedAtByRound: Record<string, number>;
   closedAt: number;
+  withdrawnAt?: number;
 }
 
 export interface QuizMonitorStudent {
@@ -86,6 +87,57 @@ export interface QuizStudentView {
 }
 
 export interface QuizMoodResponse { mood: MoodCode; feedback: string }
+
+export type TeacherQuizSubTab = 'classes' | 'make' | 'exams' | 'report';
+export type TeacherQuizOrigin = 'classes' | 'exams' | 'link';
+export interface TeacherQuizRoute {
+  courseId?: string;
+  subTab?: TeacherQuizSubTab;
+  classId?: string;
+  examId?: string;
+  sittingId?: string;
+  from?: TeacherQuizOrigin;
+}
+
+export function teacherQuizHash(route: TeacherQuizRoute) {
+  const q = new URLSearchParams();
+  if (route.courseId) q.set('course', route.courseId);
+  if (route.subTab) q.set('sub', route.subTab);
+  if (route.classId) q.set('classId', route.classId);
+  if (route.examId) q.set('examId', route.examId);
+  if (route.sittingId) q.set('sittingId', route.sittingId);
+  if (route.from) q.set('from', route.from);
+  const qs = q.toString();
+  return qs ? '#zuvio?' + qs : '#zuvio';
+}
+
+export function parseTeacherQuizHash(hash: string): TeacherQuizRoute | null {
+  const raw = hash.startsWith('#') ? hash.slice(1) : hash;
+  const [path, query = ''] = raw.split('?');
+  if (path !== 'zuvio') return null;
+  const q = new URLSearchParams(query);
+  const sub = q.get('sub');
+  const from = q.get('from');
+  const examId = q.get('examId') || '';
+  const sittingId = q.get('sittingId') || '';
+  return {
+    ...(q.get('course') ? { courseId: q.get('course')! } : {}),
+    ...(sub === 'classes' || sub === 'make' || sub === 'exams' || sub === 'report' ? { subTab: sub } : {}),
+    ...(q.get('classId') ? { classId: q.get('classId')! } : {}),
+    ...(examId && !/[/?#]/.test(examId) ? { examId } : {}),
+    ...(sittingId && quizSittingId.test(sittingId) ? { sittingId } : {}),
+    ...(from === 'classes' || from === 'exams' || from === 'link' ? { from } : {}),
+  };
+}
+
+export function formatQuizDurationText(totalSeconds: number) {
+  const clamped = Math.max(0, Math.floor(totalSeconds));
+  const minutes = Math.floor(clamped / 60);
+  const seconds = clamped % 60;
+  if (minutes === 0) return `${seconds} 秒`;
+  if (seconds === 0) return `${minutes} 分`;
+  return `${minutes} 分 ${seconds} 秒`;
+}
 
 export function quizHash(courseId: string, sittingId: string) {
   return '#/course/' + encodeURIComponent(courseId) + '/quiz/' + encodeURIComponent(sittingId);

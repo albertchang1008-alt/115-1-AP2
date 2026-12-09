@@ -224,6 +224,27 @@
 .pq-qr-overlay p { margin: 0 0 14px; color: #0f172a; }
 .pq-qr-overlay-time strong { display: block; font-size: calc(72px * var(--font-scale, 1)); font-variant-numeric: tabular-nums; }
 .pq-leave-report td:last-child { min-width: 14em; }
+.pq-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr));
+  gap: 8px 16px;
+  margin: 0 0 14px;
+  padding: 12px 14px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+}
+.pq-meta-grid dt { font-size: 13px; color: #475569; }
+.pq-meta-grid dd { margin: 2px 0 0; font-weight: 700; color: #0f172a; }
+.pq-unsaved { color: #9a3412; font-weight: 600; }
+.pq-primary-row { margin-top: 10px; }
+.pq-student-entry { margin-top: 14px; padding-top: 12px; border-top: 1px dashed #cbd5e1; }
+.pq-student-entry h4 { margin: 0 0 8px; }
+.pq-preview-frame {
+  margin-top: 12px; padding: 12px; background: #f1f5f9; border: 1px solid #cbd5e1; border-radius: 12px;
+}
+.pq-qr-url code { word-break: break-all; font-size: 15px; }
+.pq-teacher button { min-height: 44px; }
 @media (max-width: 1023px) {
   .pq-live-progress { grid-template-columns: 1fr; gap: 14px; }
   .pq-live-main { grid-template-columns: 1fr; }
