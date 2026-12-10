@@ -9,7 +9,7 @@ import { validateCourseDraft } from '../../shared/courseValidation';
 import { createPlatformHandlers } from './platformMcp';
 import { courseRevision, assertExpectedRevision, REVISION_CONFLICT } from '../../shared/courseDraft';
 import { validateReflectionConfig, validateReflectionAnswers, reflectionActivity, buildReflectionResponse, reflectionProgress, summarizeReflections } from '../../shared/reflection';
-import { normalizeCourseFeatures, courseFeaturesFromRecord } from '../../shared/features';
+import { normalizeCourseFeatures, courseFeaturesFromRecord, courseFeaturesEqual } from '../../shared/features';
 import { createClassroomHandlers } from './classroom';
 import { createAttendanceHandlers } from './attendance';
 import { createTeachingHandlers } from './teaching';
@@ -20,6 +20,7 @@ import { parseRosterSheet, parseBankSheet, looksLikeBankSheet } from '../../shar
 import { validEvent, type LearningEvent } from '../../shared/learning';
 import { saveLearningBatch } from './learningBatches';
 import { createActivityHistoryHandlers } from './activityHistory';
+import { bumpLiveSignal, liveSignalRef, writeSignalInTx } from './liveSignals';
 import { positiveCache } from './learningAccessCache';
 import { initializeApp } from 'firebase-admin/app';
 import { getFirestore, FieldValue, Timestamp } from 'firebase-admin/firestore';
@@ -236,24 +237,28 @@ export const saveCourse = onCall('saveCourse', options, async (req) => {
   const course = inputCourse as Course;
   validateDraft(course);
   const ref = db.doc(`courses/${course.id}`);
+  const courseSigRef = liveSignalRef(db, course.id, 'course');
   const revision = await db.runTransaction(async (tx) => {
-    const old = await tx.get(ref);
+    const [old, sigSnap] = await Promise.all([tx.get(ref), tx.get(courseSigRef)]);
     if (old.exists && !old.data()?.teacherIds?.includes(p.uid))
       throw new HttpsError('permission-denied', '未獲授權');
     const before = courseRevision(old.data());
     checkRevision(before, req.data.expectedRevision, true);
     const revision = before + 1;
     const audit = ref.collection('auditLog').doc();
+    const nextFeatures = {
+      ...normalizeCourseFeatures(course.features),
+      ...(course.features && 'zuvioExams' in course.features ? {} : { zuvioExams: old.data()?.features?.zuvioExams === true }),
+      ...(course.features && 'zuvioMood' in course.features ? {} : { zuvioMood: old.data()?.features?.zuvioMood === true }),
+    };
+    const prevFeatures = old.exists ? courseFeaturesFromRecord(old.data()!) : normalizeCourseFeatures();
+    const featuresChanged = !courseFeaturesEqual(prevFeatures, nextFeatures);
     tx.set(
       ref,
       {
         draft: course,
         revision,
-        features: {
-          ...normalizeCourseFeatures(course.features),
-          ...(course.features && 'zuvioExams' in course.features ? {} : { zuvioExams: old.data()?.features?.zuvioExams === true }),
-          ...(course.features && 'zuvioMood' in course.features ? {} : { zuvioMood: old.data()?.features?.zuvioMood === true }),
-        },
+        features: nextFeatures,
         ...(course.assessmentSources ? { assessmentSources: course.assessmentSources } : {}),
         teacherIds: old.data()?.teacherIds || [p.uid],
         classIds: old.data()?.published?.classIds || [],
@@ -262,6 +267,9 @@ export const saveCourse = onCall('saveCourse', options, async (req) => {
       },
       { merge: true },
     );
+    if (old.data()?.published && featuresChanged) {
+      writeSignalInTx(tx, courseSigRef, sigSnap);
+    }
     tx.set(audit, { at: Date.now(), actorUid:p.uid, source:'admin-ui', requestId:randomUUID(), fromRevision:before, toRevision:revision, summary:{op:'saveCourse',unitCount:course.units.length,chapterCount:Object.keys(chaptersOf(course)).length}, diff:{beforeHash:createHash('sha256').update(JSON.stringify(old.data()?.draft || null)).digest('hex'),afterHash:createHash('sha256').update(JSON.stringify(course)).digest('hex')} });
     return revision;
   });
@@ -287,10 +295,12 @@ export const publishCourse = onCall('publishCourse', options, async (req) => {
   const published = { ...course, publishedAt: Date.now() };
   await db.runTransaction(async (tx) => {
     const ref = db.doc(`courses/${course.id}`);
-    const fresh = await tx.get(ref);
+    const sigRef = liveSignalRef(db, course.id, 'course');
+    const [fresh, sigSnap] = await Promise.all([tx.get(ref), tx.get(sigRef)]);
     if (!fresh.data()?.teacherIds?.includes(req.auth!.uid)) fail('未獲授權');
     if (JSON.stringify(fresh.data()?.draft) !== JSON.stringify(course)) fail('草稿剛被更新，請重新載入後發布');
     tx.update(ref, { published, classIds: course.classIds });
+    writeSignalInTx(tx, sigRef, sigSnap, {}, published.publishedAt);
   });
   return { ...published, revision:courseRevision(c) };
 });
@@ -300,6 +310,7 @@ export const mergeChapter = onCall('mergeChapter', options, async (req) => {
   const { p } = await access(req, req.data.courseId, true);
   const sourceName = code(req.data.sourceName), targetName = code(req.data.targetName);
   const ref = db.doc(`courses/${code(req.data.courseId)}`);
+  const sigRef = liveSignalRef(db, code(req.data.courseId), 'course');
   return db.runTransaction(async tx => {
     const snap = await tx.get(ref), data = snap.data();
     if (!data?.teacherIds?.includes(p.uid)) throw new HttpsError('permission-denied', '未獲授權');
@@ -320,21 +331,24 @@ export const mergeChapter = onCall('mergeChapter', options, async (req) => {
     if (req.data.preview === true) return preview;
     if (blockedReason) fail(blockedReason);
     if (req.data.confirmationToken !== confirmationToken) fail('課程設定或受影響學生已變動，請重新預覽後確認合併');
+    const sigSnap = nextPublished && nextPublished !== published ? await tx.get(sigRef) : undefined;
     // All reads precede writes. A concurrent progress update makes Firestore retry this transaction.
     for (const doc of affected) {
       const before = doc.data() as Progress, after = mergedChapterProgress(before, sourceName, targetName, activityIds);
       if (JSON.stringify(before.activities) !== JSON.stringify(after.activities)) tx.update(doc.ref, { activities: after.activities });
     }
     tx.update(ref, { revision:courseRevision(data)+1, draft: nextDraft, ...(nextPublished ? { published: nextPublished } : {}) });
+    if (sigSnap) writeSignalInTx(tx, sigRef, sigSnap);
     tx.create(ref.collection('chapterMergeLog').doc(), { sourceName, targetName, activityIds, affectedStudents: affected.length, actorUid: p.uid, at: FieldValue.serverTimestamp() });
     return { ...preview, course: { ...nextDraft, revision:courseRevision(data)+1, archived: !!data.archived, publishedAt: nextPublished?.publishedAt || 0 } };
   });
 });
 async function updateVisibility(req: any, unitIds: string[], next: UnitVisibility, archiveLabel: string, action: string) {
   const { p } = await access(req, req.data.courseId, true);
-  const ref = db.doc(`courses/${code(req.data.courseId)}`), at = Date.now();
+  const courseId = code(req.data.courseId);
+  const ref = db.doc(`courses/${courseId}`), sigRef = liveSignalRef(db, courseId, 'course'), at = Date.now();
   return db.runTransaction(async (tx) => {
-    const snap = await tx.get(ref), data = snap.data();
+    const [snap, sigSnap] = await Promise.all([tx.get(ref), tx.get(sigRef)]), data = snap.data();
     if (!data?.teacherIds?.includes(p.uid)) throw new HttpsError('permission-denied', '未獲授權');
     const draft = data.draft as Course, published = data.published as Course | undefined;
     const ids = [...new Set(unitIds.map(code))];
@@ -342,6 +356,7 @@ async function updateVisibility(req: any, unitIds: string[], next: UnitVisibilit
     const before = Object.fromEntries(ids.map((id) => [id, unitVisibility(draft.units.find((u) => u.id === id)!)]));
     const update = (course: Course | undefined) => !course ? course : ({ ...course, units: course.units.map((u) => ids.includes(u.id) ? patchVisibility(u, next, archiveLabel, at) : u) });
     tx.update(ref, { revision:courseRevision(data)+1, draft: update(draft), ...(published ? { published: update(published) } : {}) });
+    if (published) writeSignalInTx(tx, sigRef, sigSnap, {}, at);
     tx.create(ref.collection('visibilityLog').doc(), { at: FieldValue.serverTimestamp(), actorUid: p.uid, action, unitIds: ids, from: before, to: next, archiveLabel });
     return { units: ids, visibility: next, archiveLabel };
   });
@@ -354,14 +369,14 @@ export const endCurrentExam = onCall('endCurrentExam', options, async (req) => {
   return updateVisibility(req, current, 'archived', cleanLabel(req.data.archiveLabel), 'endExam');
 });
 export const renameArchiveLabel = onCall('renameArchiveLabel', options, async (req) => {
-  const { p } = await access(req, req.data.courseId, true); const from = cleanLabel(req.data.from), to = cleanLabel(req.data.to);
+  const { p } = await access(req, req.data.courseId, true); const courseId = code(req.data.courseId), from = cleanLabel(req.data.from), to = cleanLabel(req.data.to);
   if (!from || !to) fail('請填寫歷史標籤');
-  const ref = db.doc(`courses/${code(req.data.courseId)}`);
-  return db.runTransaction(async (tx) => { const snap = await tx.get(ref), data = snap.data(); if (!data?.teacherIds?.includes(p.uid)) throw new HttpsError('permission-denied', '未獲授權'); const change = (course: Course | undefined) => !course ? course : ({ ...course, units: course.units.map((u) => u.visibility === 'archived' && u.archiveLabel === from ? { ...u, archiveLabel: to, visibilityUpdatedAt: Date.now() } : u) }); tx.update(ref, { revision:courseRevision(data)+1, draft: change(data.draft), ...(data.published ? { published: change(data.published) } : {}) }); tx.create(ref.collection('visibilityLog').doc(), { at: FieldValue.serverTimestamp(), actorUid: p.uid, action: 'renameLabel', from, to }); return { ok: true }; });
+  const ref = db.doc(`courses/${courseId}`), sigRef = liveSignalRef(db, courseId, 'course');
+  return db.runTransaction(async (tx) => { const [snap, sigSnap] = await Promise.all([tx.get(ref), tx.get(sigRef)]), data = snap.data(); if (!data?.teacherIds?.includes(p.uid)) throw new HttpsError('permission-denied', '未獲授權'); const change = (course: Course | undefined) => !course ? course : ({ ...course, units: course.units.map((u) => u.visibility === 'archived' && u.archiveLabel === from ? { ...u, archiveLabel: to, visibilityUpdatedAt: Date.now() } : u) }); tx.update(ref, { revision:courseRevision(data)+1, draft: change(data.draft), ...(data.published ? { published: change(data.published) } : {}) }); if (data.published) writeSignalInTx(tx, sigRef, sigSnap); tx.create(ref.collection('visibilityLog').doc(), { at: FieldValue.serverTimestamp(), actorUid: p.uid, action: 'renameLabel', from, to }); return { ok: true }; });
 });
 export const setStudentNotice = onCall('setStudentNotice', options, async (req) => {
-  const { p } = await access(req, req.data.courseId, true); const text = cleanLabel(req.data.text, 60), ref = db.doc(`courses/${code(req.data.courseId)}`);
-  await db.runTransaction(async (tx) => { const snap = await tx.get(ref), data = snap.data(); if (!data?.teacherIds?.includes(p.uid)) throw new HttpsError('permission-denied', '未獲授權'); tx.update(ref, { revision:courseRevision(data)+1, draft: withNotice(data.draft, text), ...(data.published ? { published: withNotice(data.published, text) } : {}) }); tx.create(ref.collection('visibilityLog').doc(), { at: FieldValue.serverTimestamp(), actorUid: p.uid, action: 'notice', notice: text }); });
+  const { p } = await access(req, req.data.courseId, true); const courseId = code(req.data.courseId), text = cleanLabel(req.data.text, 60), ref = db.doc(`courses/${courseId}`), sigRef = liveSignalRef(db, courseId, 'course');
+  await db.runTransaction(async (tx) => { const [snap, sigSnap] = await Promise.all([tx.get(ref), tx.get(sigRef)]), data = snap.data(); if (!data?.teacherIds?.includes(p.uid)) throw new HttpsError('permission-denied', '未獲授權'); tx.update(ref, { revision:courseRevision(data)+1, draft: withNotice(data.draft, text), ...(data.published ? { published: withNotice(data.published, text) } : {}) }); if (data.published) writeSignalInTx(tx, sigRef, sigSnap); tx.create(ref.collection('visibilityLog').doc(), { at: FieldValue.serverTimestamp(), actorUid: p.uid, action: 'notice', notice: text }); });
   return { text };
 });
 export const deleteCourse = onCall('deleteCourse', options, async (req) => {
@@ -418,6 +433,7 @@ async function writeEnrollments(uid: string, courseId: string, rows: Roster[], m
     updated += result.count;
     emailChanged += result.moved;
   }
+  if (updated > 0 || emailChanged > 0) await bumpLiveSignal(db, courseId, 'course');
   return { count: rows.length, updated, emailChanged, changed: updated > 0 };
 }
 export const importRoster = onCall('importRoster', options, async (req) => {
@@ -446,6 +462,7 @@ export const migrateRoster = onCall('migrateRoster', options, async (req) => {
 export const archiveCourse = onCall('archiveCourse', options, async (req) => {
   await access(req, req.data.courseId, true);
   await db.doc(`courses/${req.data.courseId}`).update({ archived: req.data.archived === true });
+  await bumpLiveSignal(db, req.data.courseId, 'course');
   return { ok: true };
 });
 function rosterQuery(courseId: string, c: any) {
@@ -1590,6 +1607,11 @@ export const {
   zuvioGetExam,
   zuvioArchiveExam,
   zuvioCreateSitting,
+  zuvioIssueBatchToken,
+  zuvioCreateSittingBatch,
+  zuvioAddExamClasses,
+  zuvioDeleteSitting,
+  zuvioDeleteExam,
   zuvioUpdateSittingStart,
   zuvioImportResults,
   zuvioDeleteResults,

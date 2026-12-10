@@ -46,6 +46,53 @@ service cloud.firestore {
       allow list: if request.query.limit <= 500 && quizTeacher(courseId);
       allow write: if false;
     }
+    function isCourseTeacher(courseId) {
+      return request.auth != null
+        && 'teacher' in request.auth.token
+        && request.auth.token.teacher == true
+        && request.auth.uid in get(/databases/$(database)/documents/courses/$(courseId)).data.teacherIds;
+    }
+    function courseStudentMatchV2(course, enrollPath, courseId) {
+      return exists(enrollPath)
+        && get(enrollPath).data.enabled == true
+        && get(enrollPath).data.courseId == courseId
+        && get(enrollPath).data.classId in course.published.classIds;
+    }
+    function courseStudentMatchV1(course, legacyPath) {
+      return exists(legacyPath)
+        && get(legacyPath).data.enabled == true
+        && get(legacyPath).data.classId in course.published.classIds;
+    }
+    function courseStudentEnrolled(courseId, emailLower) {
+      let coursePath = /databases/$(database)/documents/courses/$(courseId);
+      let enrollPath = /databases/$(database)/documents/enrollments/$(courseId + '__' + emailLower);
+      let legacyPath = /databases/$(database)/documents/roster/$(emailLower);
+      return exists(coursePath) && courseStudentMatch(get(coursePath).data, enrollPath, legacyPath, courseId);
+    }
+    function courseStudentMatch(course, enrollPath, legacyPath, courseId) {
+      return (!('archived' in course) || course.archived != true)
+        && 'published' in course
+        && 'classIds' in course.published
+        && (
+          ('rosterVersion' in course && course.rosterVersion == 2)
+            ? courseStudentMatchV2(course, enrollPath, courseId)
+            : courseStudentMatchV1(course, legacyPath)
+        );
+    }
+    function isCourseStudent(courseId) {
+      return request.auth != null
+        && 'email' in request.auth.token
+        && 'email_verified' in request.auth.token
+        && request.auth.token.email_verified == true
+        && request.auth.token.firebase.sign_in_provider == 'google.com'
+        && (!('teacher' in request.auth.token) || request.auth.token.teacher != true)
+        && courseStudentEnrolled(courseId, request.auth.token.email.lower());
+    }
+    match /courses/{courseId}/liveSignals/{signalId} {
+      allow get: if signalId in ['mood', 'course', 'assessments']
+        && (isCourseTeacher(courseId) || isCourseStudent(courseId));
+      allow list, write: if false;
+    }
     match /{document=**} { allow read, write: if false; }
   }
 }

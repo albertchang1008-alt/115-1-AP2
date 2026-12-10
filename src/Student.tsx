@@ -771,18 +771,48 @@ export function Quiz({
   }
   useEffect(() => {
     if (mode !== 'quiz') return;
-    const timer = setInterval(() => {
+    let timer: ReturnType<typeof setInterval> | undefined;
+    let finished = false;
+    const stop = () => {
+      if (timer !== undefined) {
+        clearInterval(timer);
+        timer = undefined;
+      }
+    };
+    const update = () => {
       const left = Math.max(
         0,
         questions.length * 60 - Math.floor((Date.now() - start.current) / 1000),
       );
       setRemaining(left);
-      if (left === 0) {
-        clearInterval(timer);
+      if (left === 0 && !finished) {
+        finished = true;
+        stop();
         void finish('timeout');
       }
-    }, 1000);
-    return () => clearInterval(timer);
+    };
+    const startLoop = () => {
+      stop();
+      if (finished || (typeof document !== 'undefined' && document.hidden)) return;
+      timer = setInterval(update, 1000);
+    };
+    startLoop();
+    const onVisibility = () => {
+      if (typeof document !== 'undefined' && document.hidden) stop();
+      else {
+        update();
+        startLoop();
+      }
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibility);
+    }
+    return () => {
+      stop();
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibility);
+      }
+    };
   }, []);
   function choose(value: string) {
     if (result || locked[q.id]) return;

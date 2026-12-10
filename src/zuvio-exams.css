@@ -59,3 +59,15 @@
 @media (max-width: 480px) {
   .zuvio .z-group-picked { grid-column: 1 / 4; }
 }
+@media (max-width: 600px) {
+  .zuvio .z-table { display: block; max-width: 100%; overflow-x: auto; }
+  .zuvio .z-sittings-table thead { display: none; }
+  .zuvio .z-sittings-table tbody { display: grid; gap: 8px; }
+  .zuvio .z-sittings-table tr {
+    display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center;
+    padding: 10px 8px; border: 1px solid #e1e5ea; border-radius: 10px;
+  }
+  .zuvio .z-sittings-table td { border-bottom: 0; padding: 0; }
+  .zuvio .z-sittings-table td:last-child { flex-basis: 100%; margin-top: 4px; }
+  .zuvio button { min-height: 44px; }
+}

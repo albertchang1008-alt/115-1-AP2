@@ -1,6 +1,6 @@
 {
   "name": "course-platform",
-  "version": "1.17.8",
+  "version": "1.17.10",
   "private": true,
   "type": "module",
   "scripts": {
@@ -21,7 +21,8 @@
     "readability:check": "node --experimental-strip-types scripts/readability-check.mjs",
     "readability:record": "node --experimental-strip-types scripts/readability-check.mjs --record",
     "readability:all": "node --experimental-strip-types scripts/readability-check.mjs --all",
-    "quiz:emulator": "firebase emulators:exec --only firestore --project demo-platform-quiz \"node scripts/platform-quiz-emulator.mjs\""
+    "quiz:emulator": "firebase emulators:exec --only firestore --project demo-platform-quiz \"node scripts/platform-quiz-emulator.mjs\"",
+    "polling:emulator": "firebase emulators:exec --only firestore --project demo-polling-signals \"node scripts/polling-to-signals-emulator.mjs\""
   },
   "dependencies": {
     "firebase": "^11.0.0",

@@ -13,6 +13,8 @@ const require = createRequire(new URL('../functions/package.json', import.meta.u
 const { initializeApp, deleteApp } = require('firebase-admin/app');
 const { getFirestore } = require('firebase-admin/firestore');
 const { createZuvioHandlers } = require('./lib/functions/src/zuvioExams.js');
+const { parseZuvioMatrix } = require('./lib/shared/zuvio.js');
+const { fakeZuvioExport } = require('./lib/shared/zuvioSample.js');
 const app = initializeApp({ projectId });
 const db = getFirestore(app);
 const counts = { reads: 0, writes: 0 };
@@ -68,10 +70,12 @@ const access = async (req, courseId, teacherOnly) => {
   if (!member?.enabled) throw Error('denied');
   return { p: { ...member, uid: req.auth.uid, teacher: false }, c };
 };
-const handlers = createZuvioHandlers(measured, access, {});
+let clockNow = Date.now();
+const handlers = createZuvioHandlers(measured, access, {}, { now: () => clockNow });
 const course = 'platform-quiz-fixture';
 const part = 'one';
 const foreign = 'two';
+const third = 'three';
 const unit = 'sample-unit';
 const bank = 'synthetic-version';
 const teacher = { uid: 'teacher-one' };
@@ -91,7 +95,7 @@ const qItems = Array.from({ length: 20 }, (_, i) => ({ questionId: 'sample-' + i
 const answers = Object.fromEntries(qItems.map((item) => [item.questionId, 'a']));
 const seed = [
   [cRef, { teacherIds: [teacher.uid, teacher2.uid], rosterVersion: 2, features: { zuvioExams: true, zuvioMood: true },
-    published: { classIds: [part, foreign, 'test'], units: [{ id: unit, title: '合成分類', bankVersion: bank }] } }],
+    published: { classIds: [part, foreign, third, 'test'], units: [{ id: unit, title: '合成分類', bankVersion: bank }] } }],
   [db.doc('banks/' + [course, unit, bank].join('_')), { unitId: unit, version: bank, chunks: ['0'] }],
   [db.doc('banks/' + [course, unit, bank].join('_') + '/chunks/0'), { questions: qItems.map((it, i) => ({
     id: it.questionId, text: '合成題幹 ' + i,
@@ -102,7 +106,11 @@ const seed = [
   ...Array.from({ length: 54 }, (_, i) => [db.doc('enrollments/' + course + '__' + student(i).email),
     { courseId: course, classId: part, studentId: studentId(i), uid: student(i).uid, name: '合成學生 ' + i, enabled: true }]),
   [db.doc('enrollments/' + course + '__' + student(0, foreign).email),
-    { courseId: course, classId: foreign, studentId: 'SIM-foreign', name: '合成其他班級', enabled: true }],
+    { courseId: course, classId: foreign, studentId: 'SIM-foreign', uid: student(0, foreign).uid, name: '合成其他班級', enabled: true }],
+  [db.doc('enrollments/' + course + '__' + student(0, third).email),
+    { courseId: course, classId: third, studentId: 'SIM-third', uid: student(0, third).uid, name: '合成第三班級', enabled: true }],
+  [db.doc('enrollments/' + course + '__' + student(0, 'test').email),
+    { courseId: course, classId: 'test', studentId: 'SIM-test', uid: student(0, 'test').uid, name: '合成測試班學生', enabled: true }],
 ];
 const env = await initializeTestEnvironment({
   projectId, firestore: { rules: fs.readFileSync(new URL('../firestore.rules', import.meta.url), 'utf8') },
@@ -297,6 +305,264 @@ try {
   assert.equal(after.scores.find((row) => row.studentId === studentId(2)).makeup, 1);
   assert.equal(after.scores.find((row) => row.studentId === studentId(0)).score, 80);
   console.log('PASS board permissions, dose of concurrent control, timeout, one-round mood, stale save and makeup generation');
+
+  // 第二段 Emulator 驗證：追加班級（保留建立冪等）、同卷三班批次建場（原子回滾＋重送冪等）、撤回公告訊號、刪除競態與隔離、測試班隔離與封存報表
+  const added = await call('zuvioAddExamClasses', teacher, { examId, addClassIds: [third] });
+  assert.deepEqual(added.classIds, [part, foreign, third]);
+  await assert.rejects(call('zuvioAddExamClasses', teacher, { examId, addClassIds: ['test'] }), /分開/);
+  assert.equal((await call('zuvioCreateExam', teacher, args)).examId, examId, '擴大適用班級後原建立重送仍冪等');
+
+  const issueBatchTok = async (targetExamId) => (await call('zuvioIssueBatchToken', teacher, { examId: targetExamId })).requestId;
+  const badBatchReq = await issueBatchTok(examId);
+  await assert.rejects(call('zuvioCreateSittingBatch', teacher, {
+    examId, requestId: badBatchReq,
+    items: [
+      { classId: part, label: '失敗場A', date: '2026-12-07', durationSeconds: 600 },
+      { classId: 'nonexistent', label: '失敗場B', date: '2026-12-07', durationSeconds: 600 },
+    ],
+  }));
+  assert.equal((await call('zuvioGetExam', teacher, { examId })).summary.sittings.length, 2, '批次失敗不得留下部分場次');
+
+  const batchReqId = await issueBatchTok(examId);
+  const batchInput = {
+    examId, requestId: batchReqId,
+    items: [
+      { classId: part, label: '三班甲', date: '2026-12-07', durationSeconds: 600 },
+      { classId: foreign, label: '三班乙', date: '2026-12-08', durationSeconds: 990 },
+      { classId: third, label: '三班丙', date: '2026-12-09', durationSeconds: 450 },
+    ],
+  };
+  const batch1 = await call('zuvioCreateSittingBatch', teacher, batchInput);
+  assert.equal(batch1.sittings.length, 3);
+  assert.ok(batch1.sittings.every((s) => s.platformState === 'prepared'));
+  const batchRetry = await call('zuvioCreateSittingBatch', teacher, batchInput);
+  assert.equal(batchRetry.idempotent, true);
+  assert.deepEqual(batchRetry.sittings.map((s) => s.id), batch1.sittings.map((s) => s.id));
+
+  // 各班獨立公告、撤回只清該班訊號、刪除只影響該場次
+  const [bOne, bTwo, bThree] = batch1.sittings;
+  await action(bOne.id, (await getTeacher(bOne.id)).quiz, 'announce');
+  await action(bTwo.id, (await getTeacher(bTwo.id)).quiz, 'announce');
+  assert.equal((await assertSucceeds(getDoc(doc(studentDb, signalPath)))).data().sittingId, bOne.id);
+  await action(bOne.id, (await getTeacher(bOne.id)).quiz, 'withdraw');
+  assert.equal((await assertSucceeds(getDoc(doc(studentDb, signalPath)))).exists(), false);
+  await assert.rejects(call('quizGet', student(0), { sittingId: bOne.id }), /撤回/);
+  assert.equal((await assertSucceeds(getDoc(doc(otherDb, 'quizSignals/' + course + '_' + foreign)))).data().sittingId, bTwo.id);
+
+  // 已公告場次不可直接刪；撤回後可刪，且「刪除 vs 公告」競態只一方勝出
+  await assert.rejects(call('zuvioDeleteSitting', teacher, { examId, sittingId: bTwo.id }), /撤回/);
+  await action(bTwo.id, (await getTeacher(bTwo.id)).quiz, 'withdraw');
+  const raceDel = await Promise.allSettled([
+    call('zuvioDeleteSitting', teacher, { examId, sittingId: bOne.id }),
+    action(bOne.id, (await getTeacher(bOne.id)).quiz, 'announce'),
+  ]);
+  assert.equal(raceDel.filter((r) => r.status === 'fulfilled').length, 1);
+  if (raceDel[1].status === 'fulfilled') {
+    await action(bOne.id, (await getTeacher(bOne.id)).quiz, 'withdraw');
+    await call('zuvioDeleteSitting', teacher, { examId, sittingId: bOne.id });
+  }
+  await call('zuvioDeleteSitting', teacher, { examId, sittingId: bTwo.id });
+  await call('zuvioDeleteSitting', teacher, { examId, sittingId: bThree.id });
+  // 歷史兩場 (id, repeat) 及成績依然完整
+  const afterCleanup = await call('zuvioGetExam', teacher, { examId });
+  assert.deepEqual(afterCleanup.summary.sittings.map((s) => s.id), [id, repeat.id]);
+  assert.equal((await call('zuvioReport', teacher, { examId, sittingIds: [id], classId: part })).report.students, 54);
+
+  // 測試班獨立開考，不與正式班混用
+  const testExamId = randomUUID();
+  await call('zuvioCreateExam', teacher, { examId: testExamId, title: '測試班誤建卷', answerMode: 'platform', score: 4, classIds: ['test'], items: qItems });
+  const testReqId = await issueBatchTok(testExamId);
+  const testBatchInput = {
+    examId: testExamId, requestId: testReqId,
+    items: [{ classId: 'test', label: 'test 場次', date: '2026-12-07', durationSeconds: 300 }],
+  };
+  await call('zuvioCreateSittingBatch', teacher, testBatchInput);
+  const usageBeforeDel = (await call('zuvioPool', teacher, {})).usage[qItems[0].questionId].n;
+  await call('zuvioDeleteExam', teacher, { examId: testExamId });
+  await assert.rejects(call('zuvioGetExam', teacher, { examId: testExamId }), /找不到考卷/);
+  assert.equal((await examRef(testExamId).collection('batchRequests').get()).size, 0);
+  await assert.rejects(call('zuvioCreateSittingBatch', teacher, testBatchInput), /找不到考卷/);
+  assert.equal((await examRef(testExamId).get()).exists, false);
+  assert.equal((await call('zuvioPool', teacher, {})).usage[qItems[0].questionId].n, usageBeforeDel - 1);
+
+  // 阻擋 3 Emulator：三班批次刪單場後，原 requestId 重送拒絕，其餘兩場保留
+  const ghostExamId = randomUUID();
+  await call('zuvioCreateExam', teacher, { examId: ghostExamId, title: '批次單刪回歸卷', answerMode: 'platform', score: 4, classIds: [part, foreign, third], items: qItems });
+  const ghostReqId = await issueBatchTok(ghostExamId);
+  const ghostBatchInput = {
+    examId: ghostExamId, requestId: ghostReqId,
+    items: [
+      { classId: part, label: '甲', date: '2026-12-08', durationSeconds: 600 },
+      { classId: foreign, label: '乙', date: '2026-12-08', durationSeconds: 600 },
+      { classId: third, label: '丙', date: '2026-12-08', durationSeconds: 600 },
+    ],
+  };
+  const ghostCreated = await call('zuvioCreateSittingBatch', teacher, ghostBatchInput);
+  assert.equal((await call('zuvioCreateSittingBatch', teacher, ghostBatchInput)).idempotent, true);
+  await call('zuvioDeleteSitting', teacher, { examId: ghostExamId, sittingId: ghostCreated.sittings[0].id });
+  await assert.rejects(call('zuvioCreateSittingBatch', teacher, ghostBatchInput), /這批場次已被刪除或考卷已不存在/);
+  assert.equal((await call('zuvioGetExam', teacher, { examId: ghostExamId })).summary.sittings.length, 2);
+  await call('zuvioDeleteExam', teacher, { examId: ghostExamId });
+
+  // 阻擋 2 Emulator：Zuvio 匯入預覽保護刪場與刪卷、可注入時鐘過期後一併移除、併發不留幽靈預覽
+  const zuvioExamId = randomUUID();
+  await call('zuvioCreateExam', teacher, { examId: zuvioExamId, title: '預覽保護Zuvio卷', answerMode: 'zuvio', score: 4, classIds: [part], items: qItems });
+  const zs1 = await call('zuvioCreateSitting', teacher, { examId: zuvioExamId, label: 'Z1', date: '2026-12-08', classIds: [part] });
+  const zView = (await call('zuvioGetExam', teacher, { examId: zuvioExamId })).view;
+  const zParsed = parseZuvioMatrix(fakeZuvioExport(zView, [{ studentId: studentId(0), name: '合成0' }], () => 0));
+  const zPv = await call('zuvioImportResults', teacher, { examId: zuvioExamId, sittingId: zs1.id, parsed: zParsed });
+  assert.ok(zPv.previewId);
+  await assert.rejects(call('zuvioDeleteSitting', teacher, { examId: zuvioExamId, sittingId: zs1.id }), /預覽/);
+  await assert.rejects(call('zuvioDeleteExam', teacher, { examId: zuvioExamId }), /預覽/);
+  clockNow += 16 * 60 * 1000;
+  await call('zuvioDeleteSitting', teacher, { examId: zuvioExamId, sittingId: zs1.id });
+  assert.equal((await examRef(zuvioExamId).collection('previews').doc(zPv.previewId).get()).exists, false);
+  const zs2 = await call('zuvioCreateSitting', teacher, { examId: zuvioExamId, label: 'Z2', date: '2026-12-08', classIds: [part] });
+  const zRace = await Promise.allSettled([
+    call('zuvioImportResults', teacher, { examId: zuvioExamId, sittingId: zs2.id, parsed: zParsed }),
+    call('zuvioDeleteSitting', teacher, { examId: zuvioExamId, sittingId: zs2.id }),
+  ]);
+  assert.equal(zRace.filter((r) => r.status === 'fulfilled').length, 1);
+  if (zRace[0].status === 'fulfilled') {
+    clockNow += 16 * 60 * 1000;
+    await call('zuvioDeleteExam', teacher, { examId: zuvioExamId });
+    await assert.rejects(call('zuvioImportResults', teacher, { examId: zuvioExamId, sittingId: zs2.id, parsed: zParsed, confirm: true, previewId: zRace[0].value.previewId }), /找不到考卷/);
+  } else {
+    await call('zuvioDeleteExam', teacher, { examId: zuvioExamId });
+  }
+
+  // 收據上限回歸：反覆建刪 35 次，batchRequests 不超過 30 筆且失效 requestId 不可重建
+  const capExamId = randomUUID();
+  await call('zuvioCreateExam', teacher, { examId: capExamId, title: '收據上限測試卷', answerMode: 'platform', score: 4, classIds: [part], items: qItems });
+  let firstCapReqId = '';
+  let lastCapReqId = '';
+  for (let i = 0; i < 35; i++) {
+    clockNow += 1000;
+    const reqId = await issueBatchTok(capExamId);
+    if (i === 0) firstCapReqId = reqId;
+    lastCapReqId = reqId;
+    const created = await call('zuvioCreateSittingBatch', teacher, {
+      examId: capExamId, requestId: reqId,
+      items: [{ classId: part, label: `循環${i}`, date: '2026-12-08', durationSeconds: 600 }],
+    });
+    await call('zuvioDeleteSitting', teacher, { examId: capExamId, sittingId: created.sittings[0].id });
+  }
+  const capBatchSnap = await examRef(capExamId).collection('batchRequests').get();
+  assert.ok(capBatchSnap.size <= 30, `expected batchRequests <= 30, got ${capBatchSnap.size}`);
+  await assert.rejects(call('zuvioCreateSittingBatch', teacher, {
+    examId: capExamId, requestId: firstCapReqId,
+    items: [{ classId: part, label: '循環0', date: '2026-12-08', durationSeconds: 600 }],
+  }), /過期或失效/);
+  await assert.rejects(call('zuvioCreateSittingBatch', teacher, {
+    examId: capExamId, requestId: lastCapReqId,
+    items: [{ classId: part, label: '循環34', date: '2026-12-08', durationSeconds: 600 }],
+  }), /這批場次已被刪除或考卷已不存在/);
+  // 7 天 TTL：有效期內可重送，超過 7 天清理前後皆拒收
+  const ttlReqId = await issueBatchTok(capExamId);
+  const ttlBatch = {
+    examId: capExamId, requestId: ttlReqId,
+    items: [{ classId: part, label: '期限場', date: '2026-12-08', durationSeconds: 600 }],
+  };
+  await call('zuvioCreateSittingBatch', teacher, ttlBatch);
+  clockNow += 6 * 24 * 60 * 60 * 1000;
+  assert.equal((await call('zuvioCreateSittingBatch', teacher, ttlBatch)).idempotent, true);
+  clockNow += 2 * 24 * 60 * 60 * 1000;
+  await assert.rejects(call('zuvioCreateSittingBatch', teacher, ttlBatch), /過期或失效/);
+  await call('zuvioCreateSittingBatch', teacher, {
+    examId: capExamId, requestId: await issueBatchTok(capExamId),
+    items: [{ classId: part, label: '觸發清理', date: '2026-12-08', durationSeconds: 600 }],
+  });
+  await assert.rejects(call('zuvioCreateSittingBatch', teacher, ttlBatch), /過期或失效/);
+  assert.equal((await call('zuvioGetExam', teacher, { examId: capExamId })).summary.sittings.length, 2);
+
+  // 退休清單滿額溢出（仍在七天效期內）：validTok 退出最後一層紀錄後仍被拒絕且零寫入，並測延後首次建場清理
+  const validTok = await issueBatchTok(capExamId);
+  const validDel = await call('zuvioCreateSittingBatch', teacher, {
+    examId: capExamId, requestId: validTok,
+    items: [{ classId: part, label: '有效期內淘汰場', date: '2026-12-08', durationSeconds: 600 }],
+  });
+  await call('zuvioDeleteSitting', teacher, { examId: capExamId, sittingId: validDel.sittings[0].id });
+  const retiredRef = examRef(capExamId).collection('batchMeta').doc('retired');
+  const retiredSnap = await retiredRef.get();
+  const prevEntries = retiredSnap.exists ? (retiredSnap.data()?.entries || []) : [];
+  const filler = Array.from({ length: 1000 }, (_, idx) => ({ key: `emu_filler_${idx}`, seq: 1000 + idx }));
+  await retiredRef.set({ cutoffSeq: retiredSnap.data()?.cutoffSeq || 0, entries: [...prevEntries, ...filler], updatedAt: clockNow });
+  await db.doc(`courses/${course}/zuvioMeta/batchKey`).set({ seq: 2100 }, { merge: true });
+  for (let i = 0; i < 31; i++) {
+    clockNow += 1000;
+    const c = await call('zuvioCreateSittingBatch', teacher, {
+      examId: capExamId, requestId: await issueBatchTok(capExamId),
+      items: [{ classId: part, label: `水位移_${i}`, date: '2026-12-08', durationSeconds: 600 }],
+    });
+    await call('zuvioDeleteSitting', teacher, { examId: capExamId, sittingId: c.sittings[0].id });
+  }
+  const retiredAfter = (await retiredRef.get()).data();
+  assert.equal(retiredAfter.entries.length, 1000);
+  const validSeq = Number(validTok.split('.')[1]);
+  assert.ok(retiredAfter.cutoffSeq >= validSeq);
+  const sittingsBefore = (await call('zuvioGetExam', teacher, { examId: capExamId })).summary.sittings.length;
+  const ctrlsBefore = (await db.collection(`courses/${course}/platformQuizzes`).get()).size;
+  const usageBefore = (await call('zuvioPool', teacher, {})).usage[qItems[0].questionId].n;
+  await assert.rejects(call('zuvioCreateSittingBatch', teacher, {
+    examId: capExamId, requestId: validTok,
+    items: [{ classId: part, label: '有效期內淘汰場', date: '2026-12-08', durationSeconds: 600 }],
+  }), /過期或失效/);
+  assert.equal((await call('zuvioGetExam', teacher, { examId: capExamId })).summary.sittings.length, sittingsBefore);
+  assert.equal((await db.collection(`courses/${course}/platformQuizzes`).get()).size, ctrlsBefore);
+  assert.equal((await call('zuvioPool', teacher, {})).usage[qItems[0].questionId].n, usageBefore);
+
+  // 延後首次建場：第 0 天簽發，第 6 天首次建場，第 7 天到期即依 expiresAt 清理
+  const delayedTok = await issueBatchTok(capExamId);
+  clockNow += 6 * 24 * 60 * 60 * 1000;
+  await call('zuvioCreateSittingBatch', teacher, {
+    examId: capExamId, requestId: delayedTok,
+    items: [{ classId: part, label: '延後首次', date: '2026-12-08', durationSeconds: 600 }],
+  });
+  clockNow += 1 * 24 * 60 * 60 * 1000;
+  await call('zuvioCreateSittingBatch', teacher, {
+    examId: capExamId, requestId: await issueBatchTok(capExamId),
+    items: [{ classId: part, label: '到期清理', date: '2026-12-08', durationSeconds: 600 }],
+  });
+  const remReceipts = (await examRef(capExamId).collection('batchRequests').get()).docs.map((d) => d.data().requestId);
+  assert.equal(remReceipts.includes(delayedTok), false);
+  await call('zuvioDeleteExam', teacher, { examId: capExamId });
+
+  // 封存與還原＋舊報表可讀
+  await call('zuvioArchiveExam', teacher, { examId, archived: true });
+  assert.equal((await call('zuvioListExams', teacher, {})).length, 0);
+  assert.equal((await call('zuvioListExams', teacher, { includeArchived: true })).length, 1);
+  assert.equal((await call('zuvioReport', teacher, { examId, sittingIds: [id], classId: part })).report.students, 54);
+  await call('zuvioArchiveExam', teacher, { examId, archived: false });
+  assert.equal((await call('zuvioListExams', teacher, {})).length, 1);
+
+  // 交易內使用證據保護：moodResponses 存在且 moodState 切走後，刪場與刪卷皆須在交易內拒絕
+  const moodExamId = randomUUID();
+  await call('zuvioCreateExam', teacher, { examId: moodExamId, title: '情緒交易保護卷', answerMode: 'zuvio', score: 4, classIds: [part], items: qItems });
+  const ms1 = await call('zuvioCreateSitting', teacher, { examId: moodExamId, label: 'M1', date: '2026-12-08', classIds: [part] });
+  await examRef(moodExamId).collection('moods').doc(ms1.id).collection('responses').doc('u-mood-0').set({
+    uid: 'u-mood-0', studentId: studentId(0), classId: part, mood: 'calm', submittedAt: clockNow,
+  });
+  await assert.rejects(call('zuvioDeleteSitting', teacher, { examId: moodExamId, sittingId: ms1.id }), /已有作答或情緒紀錄/);
+  await assert.rejects(call('zuvioDeleteExam', teacher, { examId: moodExamId }), /已有情緒簽到紀錄/);
+
+  // 報表寫考前快取與刪單場／刪整卷併發：刪除勝出時不留孤立 prep 快取
+  for (const mode of ['deleteSitting', 'deleteExam']) {
+    const prepExamId = randomUUID();
+    await call('zuvioCreateExam', teacher, { examId: prepExamId, title: `快取併發_${mode}`, answerMode: 'zuvio', score: 4, classIds: [part], items: qItems });
+    const sp = await call('zuvioCreateSitting', teacher, { examId: prepExamId, label: 'P1', date: '2026-12-08', classIds: [part], startsAt: clockNow - 1000 });
+    await Promise.allSettled([
+      call('zuvioReport', teacher, { examId: prepExamId, sittingIds: [sp.id], classId: part, threshold: 80 }),
+      mode === 'deleteSitting'
+        ? call('zuvioDeleteSitting', teacher, { examId: prepExamId, sittingId: sp.id })
+        : call('zuvioDeleteExam', teacher, { examId: prepExamId }),
+    ]);
+    const exSnap = await examRef(prepExamId).get();
+    const sittingStillThere = exSnap.exists && (exSnap.data()?.sittings || []).some((s) => s.id === sp.id);
+    if (!sittingStillThere) {
+      assert.equal((await examRef(prepExamId).collection('prep').doc(sp.id).get()).exists, false, `${mode}: 刪除後不應殘留 prep 快取`);
+    }
+  }
+  console.log('PASS phase-2 emulator checks: 3-class batch, add classes, withdraw, delete race, test isolation, archive restore');
 } finally {
   stop?.();
   await env.cleanup();

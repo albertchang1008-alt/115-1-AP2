@@ -4,9 +4,20 @@ import { API } from './service';
 import { Course } from '../shared/model';
 import { ExamQuestion } from '../shared/assessment';
 import { QuestionImage, ExplanationText } from './QuestionContent';
+import { firestoreSignals, watchLiveSignal, type LiveSignalTransport } from './liveSignals';
+import type { AssessmentsSignal } from '../shared/liveSignals';
+import { useVisibleInterval } from './useVisibleInterval';
 const errorText = (e: unknown) => (e as Error).message;
 const time = (at: number) => new Date(at).toLocaleString('zh-TW');
-export function StudentAssessments({ api, course }: { api: API; course: Course }) {
+export function StudentAssessments({
+  api,
+  course,
+  signals = firestoreSignals,
+}: {
+  api: API;
+  course: Course;
+  signals?: LiveSignalTransport;
+}) {
   const [exams, setExams] = useState<any[]>([]),
     [current, setCurrent] = useState<any>(null),
     [answers, setAnswers] = useState<Record<string, string>>({}),
@@ -38,14 +49,29 @@ export function StudentAssessments({ api, course }: { api: API; course: Course }
   useEffect(() => {
     setCurrent(null);
     setAnswers({});
-    refresh();
-    const t = setInterval(refresh, 15000);
-    return () => clearInterval(t);
-  }, [course.id, api]);
-  useEffect(() => {
-    const t = setInterval(() => setTick(Date.now()), 1000);
-    return () => clearInterval(t);
-  }, []);
+    void refresh();
+    let initialized = false;
+    let seenVersion = 0;
+    const stopSignal = watchLiveSignal<AssessmentsSignal>(
+      course.id,
+      'assessments',
+      (sig) => {
+        if (!initialized) {
+          initialized = true;
+          seenVersion = sig?.version ?? 0;
+          return;
+        }
+        if (sig && sig.version > seenVersion) {
+          seenVersion = sig.version;
+          void refresh();
+        }
+      },
+      () => { /* Keep existing assessments list usable when live signal listener terminates. */ },
+      signals,
+    );
+    return () => stopSignal();
+  }, [course.id, api, signals]);
+  useVisibleInterval(() => setTick(Date.now()), 1000, Boolean(exams.length || current));
   const dirty =
     !!current && JSON.stringify(answers) !== JSON.stringify(current.session?.answers || {});
   function adopt(e: any) {

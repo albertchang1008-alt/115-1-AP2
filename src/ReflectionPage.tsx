@@ -12,6 +12,7 @@ import {
   validateReflectionAnswers,
 } from '../shared/reflection';
 import type { API } from './service';
+import { useVisibleInterval } from './useVisibleInterval';
 
 export function ReflectionPage({
   course,
@@ -45,10 +46,7 @@ export function ReflectionPage({
   const [now, setNow] = useState(Date.now());
   const changed = useRef(false);
   const [retry, setRetry] = useState(0);
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, []);
+  useVisibleInterval(() => setNow(Date.now()), 1000);
   useEffect(() => {
     let live = true;
     changed.current = false;

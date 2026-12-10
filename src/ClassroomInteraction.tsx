@@ -3,6 +3,7 @@ import { featureEnabled } from '../shared/features';
 import { MOOD_STATES } from '../shared/zuvioExt';
 import { cloudZuvioApi, type ExamSummary, type MoodLiveState } from './zuvioApi';
 import { visiblePoll } from './VisiblePoll';
+import { useVisibleInterval } from './useVisibleInterval';
 import { useEffect, useState, useRef, useId } from 'react';
 import { API } from './service';
 import { Course } from '../shared/model';
@@ -38,13 +39,12 @@ function usePoll(
 export function useInteractionClock(serverNow?: number) {
   const anchor = useRef({ server: serverNow ?? Date.now(), local: performance.now() });
   const [now, setNow] = useState(anchor.current.server);
+  const tick = () => setNow(anchor.current.server + performance.now() - anchor.current.local);
   useEffect(() => {
     if (serverNow !== undefined) anchor.current = { server: serverNow, local: performance.now() };
-    const tick = () => setNow(anchor.current.server + performance.now() - anchor.current.local);
     tick();
-    const timer = setInterval(tick, 250);
-    return () => clearInterval(timer);
   }, [serverNow]);
+  useVisibleInterval(tick, 250);
   return now;
 }
 
@@ -1172,7 +1172,9 @@ export function TeacherZuvioMoodPanel({ api, course }: { api: API; course: Cours
     const reqExamId = examId;
     const reqSittingId = sittingId;
     let alive = true;
+    let t: ReturnType<typeof setInterval> | undefined;
     const poll = async () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       const order = ++liveOrderRef.current;
       try {
         const res = await zApi.getMoodLive(reqExamId || undefined, reqSittingId || undefined);
@@ -1181,9 +1183,33 @@ export function TeacherZuvioMoodPanel({ api, course }: { api: API; course: Cours
         if (alive) applyLive(reqSeq, order, reqCourseId, reqExamId, reqSittingId, null);
       }
     };
-    void poll();
-    const t = setInterval(() => void poll(), visibleLive?.state?.open ? 2500 : 8000);
-    return () => { alive = false; clearInterval(t); };
+    const stop = () => {
+      if (t !== undefined) {
+        clearInterval(t);
+        t = undefined;
+      }
+    };
+    const start = () => {
+      stop();
+      if (typeof document !== 'undefined' && document.hidden) return;
+      void poll();
+      t = setInterval(() => void poll(), visibleLive?.state?.open ? 2500 : 8000);
+    };
+    start();
+    const onVisibility = () => {
+      if (document.hidden) stop();
+      else start();
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibility);
+    }
+    return () => {
+      alive = false;
+      stop();
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibility);
+      }
+    };
   }, [course.id, moodOn, examId, sittingId, visibleLive?.state?.open]);
 
   const curExam = exams.find((e) => e.id === examId);

@@ -138,7 +138,7 @@ export function createPlatformQuizHandlers(db: Firestore, access: CallAccess, op
   };
   const qualify = (p: any, quiz: QuizControl, session?: Session) => {
     if (p.teacher || p.classId !== quiz.classId || !studentKey(p.studentId) || (session && session.uid !== p.uid))
-      reject('此小考未開放給你的帳號', 'permission-denied');
+      reject('帳號或班級不符，此小考未開放給你的帳號', 'permission-denied');
   };
   const inRound = (quiz: QuizControl, studentId: string) => !quiz.round || quiz.makeupIds.includes(studentId);
   const studentDeadline = (quiz: QuizControl, studentId: string) => quiz.deadline + (quiz.extensions[studentId] || 0) * 1000;
@@ -204,7 +204,10 @@ export function createPlatformQuizHandlers(db: Firestore, access: CallAccess, op
     qualify(p, quiz);
     const session = (await sessionFor(ref, p.studentId).get()).data() as Session | undefined;
     qualify(p, quiz, session);
-    if (quiz.state === 'prepared' || (quiz.round > 0 && !session && !inRound(quiz, p.studentId)))
+    if (quiz.state === 'prepared') {
+      reject(quiz.withdrawnAt ? '此場小考公告已撤回，目前尚未開放' : '此場小考尚未公告，請等待老師公告後再試');
+    }
+    if (quiz.round > 0 && !session && !inRound(quiz, p.studentId))
       reject('此小考尚未開放給你的帳號');
     const [paper, mood] = session ? await Promise.all([paperFor(ref).get(), moodFor(quiz, sittingId, p.uid).get()]) : [];
     return sessionView(ref, quiz, session, paper?.data() as Paper | undefined, !!mood?.exists, c.features?.zuvioMood === true, p.studentId);
@@ -491,7 +494,7 @@ export function createPlatformQuizHandlers(db: Firestore, access: CallAccess, op
     const { ref, courseId } = identifiers(req.data);
     const { p, c } = await authenticate(req, courseId, true);
     const action = req.data.action;
-    if (!['duration', 'announce', 'open', 'extend', 'extendStudent', 'end', 'makeup'].includes(action))
+    if (!['duration', 'announce', 'withdraw', 'open', 'extend', 'extendStudent', 'end', 'makeup'].includes(action))
       reject('操作無效', 'invalid-argument');
     const expected = boundedInt(req.data.ctl, 0, Number.MAX_SAFE_INTEGER);
     const before = readQuiz((await ref.get()).data());
@@ -517,6 +520,13 @@ export function createPlatformQuizHandlers(db: Firestore, access: CallAccess, op
       if (action === 'duration') {
         if (state !== 'prepared' && state !== 'announced') reject('作答已經開始');
         quiz.baseSeconds = boundedInt(req.data.seconds, 1, MAX_SECONDS);
+      } else if (action === 'withdraw') {
+        if (state !== 'announced' || current.round !== 0) reject('只有已公告且尚未開放的場次可以撤回');
+        const activeSignal = await tx.get(signalFor(quiz));
+        quiz.state = 'prepared';
+        quiz.withdrawnAt = now;
+        if (activeSignal.exists && activeSignal.data()?.sittingId === ref.id) tx.delete(signalFor(quiz));
+        tx.set(monitorFor(ref), { state: 'prepared', ctl: quiz.ctl }, { merge: true });
       } else if (action === 'announce' || action === 'open' || action === 'makeup') {
         const scope = db.collection('quizSignalScopes').doc(signalFor(quiz).id);
         const [active, scopeDoc, rosterDoc] = await tx.getAll(signalFor(quiz), scope, rosterFor(ref));
@@ -550,6 +560,7 @@ export function createPlatformQuizHandlers(db: Firestore, access: CallAccess, op
           }, { merge: true });
         }
         if (!scopeDoc.exists) tx.create(scope, { courseId, classId: quiz.classId });
+        if (action === 'announce') delete quiz.withdrawnAt;
         quiz.state = action === 'announce' ? 'announced' : 'open';
         if (quiz.state === 'open') {
           quiz.openedAt = now;

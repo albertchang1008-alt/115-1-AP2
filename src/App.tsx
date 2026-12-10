@@ -13,14 +13,17 @@ import { featureEnabled } from '../shared/features';
 import { AttendPage, AttendanceBanner, MyAttendancePage, isMyAttendanceHash } from './Attendance';
 import AttendanceAdmin from './AttendanceAdmin';
 import { parseAttendHash } from '../shared/attendance';
-import { parseQuizHash } from '../shared/platformQuiz';
+import { parseQuizHash, parseTeacherQuizHash, teacherQuizHash } from '../shared/platformQuiz';
 import { QuizLinkPage } from './PlatformQuizStudent';
+import { QuizTeacherLinkPage } from './PlatformQuizTeacher';
 import TeachingControl from './TeachingControl';
 import { TeacherAssessments } from './Assessments';
 import CompletionBoard from './CompletionBoard';
 import { ZuvioTab } from './ZuvioExams';
 import { attendanceClassDirectory, onTeacherIdle, quizClassDirectory } from './teacherClassDirectories';
 import { startClassroomWarmup } from './warmCallables';
+import { firestoreSignals, watchLiveSignal, type LiveSignalTransport } from './liveSignals';
+import type { MoodSignal, VersionSignal } from '../shared/liveSignals';
 import { ZuvioMoodOverlay, type ActiveMoodPrompt } from './ZuvioMoodCard';
 import type { MoodCode } from '../shared/zuvioExt';
 import { carryMessage, CarryResult } from '../shared/wrongCarry';
@@ -189,12 +192,17 @@ function Empty({ title, detail }: { title: string; detail: string }) {
     </div>
   );
 }
-export default function App({ initialApi = cloud }: { initialApi?: API } = {}) {
+const hashTab = (hash = location.hash) => (hash.slice(1).split('?')[0] || 'overview');
+
+export default function App({
+  initialApi = cloud,
+  signals = firestoreSignals,
+}: { initialApi?: API; signals?: LiveSignalTransport } = {}) {
   const [api, setApi] = useState<API>(initialApi),
     [profile, setProfile] = useState<Profile | null>(null),
     [courses, setCourses] = useState<Course[]>([]),
     [courseId, setCourseId] = useState(''),
-    [tab, setTab] = useState(location.hash.slice(1) || 'overview'),
+    [tab, setTab] = useState(() => hashTab()),
     [error, setError] = useState(''),
     [toast, setToast] = useState(''),
     [loading, setLoading] = useState(false),
@@ -254,23 +262,51 @@ export default function App({ initialApi = cloud }: { initialApi?: API } = {}) {
       .catch((e) => setError(e.message))
       .finally(() => setLoading(false));
   }
+  const courseFocusAtRef = useRef(0);
+  const classroomCourseEnabled = featureEnabled(course, 'teachingConsole') || featureEnabled(course, 'classroomInteraction');
   useEffect(() => {
-    if (api.preview || !profile || profile.teacher || !(featureEnabled(courses.find(c => c.id === courseId), 'teachingConsole') || featureEnabled(courses.find(c => c.id === courseId), 'classroomInteraction') || featureEnabled(courses.find(c => c.id === courseId), 'zuvioMood'))) return;
-    let alive = true, pending = false;
+    if (api.preview || !profile?.uid || profile.teacher || !currentCourseId || !classroomCourseEnabled) return;
+    const courseId = currentCourseId;
+    let alive = true, pending = false, needRefetch = false;
+    let initialized = false, seenVersion = 0;
+    courseFocusAtRef.current = Date.now();
     const refresh = async () => {
-      if (pending) return;
+      if (pending) {
+        needRefetch = true;
+        return;
+      }
       pending = true;
       try {
-        const updated = await api.call<Course>('getClassroomCourse', { courseId });
-        if (alive) setCourses(old => old.map(c => c.id === courseId && JSON.stringify(c) !== JSON.stringify(updated) ? updated : c));
+        do {
+          needRefetch = false;
+          const updated = await api.call<Course>('getClassroomCourse', { courseId });
+          if (alive) setCourses(old => old.map(c => c.id === courseId && JSON.stringify(c) !== JSON.stringify(updated) ? updated : c));
+        } while (alive && needRefetch);
       } catch { /* Existing course remains usable while temporarily offline. */ }
       finally { pending = false; }
     };
-    const timer = setInterval(() => void refresh(), 15000);
-    const focus = () => void refresh();
+    const stopSignal = watchLiveSignal<VersionSignal>(courseId, 'course', (sig) => {
+      if (!alive) return;
+      if (!initialized) {
+        initialized = true;
+        seenVersion = sig?.version ?? 0;
+        return;
+      }
+      if (sig && sig.version > seenVersion) {
+        seenVersion = sig.version;
+        void refresh();
+      }
+    }, () => { /* Listener terminated (e.g. permission-denied); focus fallback remains active. */ }, signals);
+    const focus = () => {
+      if (document.hidden) return;
+      const now = Date.now();
+      if (now - courseFocusAtRef.current < 60000) return;
+      courseFocusAtRef.current = now;
+      void refresh();
+    };
     window.addEventListener('focus', focus);
-    return () => { alive = false; clearInterval(timer); window.removeEventListener('focus', focus); };
-  }, [api, profile?.uid, profile?.teacher, courseId]);
+    return () => { alive = false; stopSignal(); window.removeEventListener('focus', focus); };
+  }, [api, profile?.uid, profile?.teacher, currentCourseId, classroomCourseEnabled, signals]);
   useEffect(() => {
     if (!toast) return;
     const t = setTimeout(() => setToast(''), 7000);
@@ -286,7 +322,9 @@ export default function App({ initialApi = cloud }: { initialApi?: API } = {}) {
       setTestEmails(Array.isArray(data.testEmails) ? data.testEmails : []);
       setCourseId((old) => {
         const link = parseQuizHash(location.hash);
-        return (link && data.courses.some((course: Course) => course.id === link.courseId) ? link.courseId : old) || data.courses[0]?.id || '';
+        const teacherLink = data.profile?.teacher ? parseTeacherQuizHash(location.hash) : null;
+        const targetId = link?.courseId || teacherLink?.courseId;
+        return (targetId && data.courses.some((course: Course) => course.id === targetId) ? targetId : old) || data.courses[0]?.id || '';
       });
     } catch (e) {
       setError((e as Error).message);
@@ -305,7 +343,7 @@ export default function App({ initialApi = cloud }: { initialApi?: API } = {}) {
     });
   }, [api]);
   useEffect(() => {
-    const fn = () => setTab(location.hash.slice(1) || 'overview');
+    const fn = () => setTab(hashTab());
     window.addEventListener('hashchange', fn);
     return () => window.removeEventListener('hashchange', fn);
   }, []);
@@ -313,7 +351,7 @@ export default function App({ initialApi = cloud }: { initialApi?: API } = {}) {
     if (dirty && !confirm('有尚未保存的編輯，確定離開？')) return;
     setDirty(false);
     location.hash = t;
-    setTab(t);
+    setTab(hashTab('#' + t));
     setMobile(false);
   }
   useEffect(() => {
@@ -377,10 +415,23 @@ export default function App({ initialApi = cloud }: { initialApi?: API } = {}) {
   if (attendRoute)
     return <AttendPage api={api} profile={profile} courses={courses} loading={loading} error={error} onLogin={() => { setError(''); login().catch((e) => setError(e.message)); }} />;
   const quizRoute = !api.preview ? parseQuizHash(location.hash) : null;
+  if (quizRoute && profile?.teacher) {
+    const target = courses.find((c) => c.id === quizRoute.courseId);
+    return <QuizTeacherLinkPage api={api} courseId={quizRoute.courseId} sittingId={quizRoute.sittingId}
+      courseTitle={target?.title}
+      authorized={Boolean(target && featureEnabled(target, 'zuvioExams'))}
+      onOpenManage={(examId, classId) => {
+        if (target) setCourseId(target.id);
+        nav(teacherQuizHash({ courseId: quizRoute.courseId, subTab: 'classes', classId, examId, sittingId: quizRoute.sittingId, from: 'link' }).slice(1));
+      }}
+      onBackHome={() => nav('overview')} />;
+  }
   if (quizRoute && !profile?.teacher) {
     const target = courses.find((c) => c.id === quizRoute.courseId);
     return <QuizLinkPage api={api} {...quizRoute} classId={featureEnabled(target, 'zuvioExams') ? target?.enrollmentClassId : undefined}
-      signedIn={!!profile} loading={loading} error={error} login={() => { setError(''); login().catch((e) => setError(e.message)); }} />;
+      signedIn={!!profile} loading={loading} error={error} accountEmail={profile?.email}
+      login={() => { setError(''); login().catch((e) => setError(e.message)); }}
+      onSwitchAccount={doSwitchAccount} />;
   }
   if (!profile)
     return (
@@ -558,7 +609,13 @@ export default function App({ initialApi = cloud }: { initialApi?: API } = {}) {
         {course ? (
           <>
             {!api.preview && featureEnabled(course, 'zuvioMood') && (
-              <StudentMoodGate key={`mood-${course.id}`} api={api} courseId={course.id} />
+              <StudentMoodGate
+                key={`mood-${course.id}`}
+                api={api}
+                courseId={course.id}
+                enrollmentClassId={course.enrollmentClassId}
+                signals={signals}
+              />
             )}
             {featureEnabled(course, 'classroomInteraction') && (
               <div className="student-interaction-host">
@@ -672,7 +729,16 @@ export default function App({ initialApi = cloud }: { initialApi?: API } = {}) {
             <select
               aria-label="目前課程"
               value={course?.id || ''}
-              onChange={(e) => { if (!dirty || confirm('有尚未保存的編輯，確定切換課程？')) { setDirty(false); setCourseId(e.target.value); } }}
+              onChange={(e) => {
+                if (!dirty || confirm('有尚未保存的編輯，確定切換課程？')) {
+                  setDirty(false);
+                  const nextCourseId = e.target.value;
+                  setCourseId(nextCourseId);
+                  if (tab === 'zuvio' && parseTeacherQuizHash(location.hash)) {
+                    location.hash = teacherQuizHash({ courseId: nextCourseId, subTab: 'classes' });
+                  }
+                }
+              }}
             >
               {courses.filter((c) => !termFilter || c.term === termFilter || c.id === course?.id).map((c) => (
                 <option key={c.id} value={c.id}>
@@ -2183,30 +2249,109 @@ function QuestionDetail({
 }
 
 
-function StudentMoodGate({ api, courseId }: { api: { call<T = any>(name: string, data?: any): Promise<T> }; courseId: string }) {
+export function StudentMoodGate({
+  api,
+  courseId,
+  enrollmentClassId,
+  signals = firestoreSignals,
+}: {
+  api: { call<T = any>(name: string, data?: any): Promise<T> };
+  courseId: string;
+  enrollmentClassId?: string;
+  signals?: LiveSignalTransport;
+}) {
   const [prompt, setPrompt] = useState<ActiveMoodPrompt | null>(null);
   const [dismissedIds, setDismissedIds] = useState<string[]>([]);
+  const fetchedKeyRef = useRef('');
+  const fallbackCheckedRef = useRef(false);
+  const closesAtRef = useRef(0);
+  closesAtRef.current = prompt?.closesAt || 0;
+
+  useEffect(() => {
+    if (!prompt?.active || !prompt.closesAt) return;
+    const remaining = prompt.closesAt - Date.now();
+    if (remaining <= 0) {
+      setPrompt(null);
+      return;
+    }
+    const timer = setTimeout(() => {
+      setPrompt((cur) => (cur?.closesAt === prompt.closesAt ? null : cur));
+    }, Math.min(2_147_000_000, remaining + 50));
+    return () => clearTimeout(timer);
+  }, [prompt?.active, prompt?.closesAt]);
 
   useEffect(() => {
     let alive = true;
+    let epoch = 0;
+    fetchedKeyRef.current = '';
+    fallbackCheckedRef.current = false;
     const load = async () => {
+      const myEpoch = ++epoch;
       try {
         const res = await api.call<ActiveMoodPrompt>('zuvioGetActiveMood', { courseId });
-        if (alive) setPrompt(res?.active ? res : null);
+        if (!alive || myEpoch !== epoch) return;
+        const stillOpen = Boolean(res?.active && (!res.closesAt || Date.now() <= res.closesAt));
+        setPrompt(stillOpen ? res : null);
       } catch {
         /* Keep student view usable if offline or feature disabled */
       }
     };
-    void load();
-    const timer = setInterval(() => void load(), 5000);
-    const onFocus = () => void load();
-    window.addEventListener('focus', onFocus);
+    if (!signals.available()) {
+      void load();
+      return () => {
+        alive = false;
+      };
+    }
+    const stopSignal = watchLiveSignal<MoodSignal>(
+      courseId,
+      'mood',
+      (sig) => {
+        if (!alive) return;
+        if (!sig) {
+          if (!fallbackCheckedRef.current) {
+            fallbackCheckedRef.current = true;
+            void load();
+          }
+          return;
+        }
+        const classMatch =
+          !enrollmentClassId || !sig.classIds?.length || sig.classIds.includes(enrollmentClassId);
+        const withinWindow = sig.active === true && (!sig.closesAt || Date.now() <= sig.closesAt);
+        if (!withinWindow || !classMatch) {
+          epoch++;
+          fetchedKeyRef.current = '';
+          setPrompt(null);
+          return;
+        }
+        const key = `${sig.sittingId}:${sig.version}`;
+        if (fetchedKeyRef.current === key) return;
+        fetchedKeyRef.current = key;
+        void load();
+      },
+      () => {
+        if (!alive) return;
+        epoch++;
+        fetchedKeyRef.current = '';
+        setPrompt(null);
+      },
+      signals,
+    );
+    const onVisibility = () => {
+      if (typeof document !== 'undefined' && !document.hidden && closesAtRef.current && Date.now() > closesAtRef.current) {
+        setPrompt(null);
+      }
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibility);
+    }
     return () => {
       alive = false;
-      clearInterval(timer);
-      window.removeEventListener('focus', onFocus);
+      stopSignal();
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibility);
+      }
     };
-  }, [api, courseId]);
+  }, [api, courseId, enrollmentClassId, signals]);
 
   if (!prompt?.active || !prompt.sittingId || dismissedIds.includes(prompt.sittingId)) return null;
 
