@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { allocate, drawItems, optionOrderFor, parseZuvioMatrix, type ZPoolEntry, type ZExamView, type ZItem } from '../shared/zuvio';
 import { fakeZuvioExport } from '../shared/zuvioSample';
 import { readXlsxFirstSheetMatrix } from './pptImportFiles';
@@ -1123,16 +1123,19 @@ export function Report({ api, initial, moodEnabled = true, classScope, sittingSc
                 <div className="z-metric">最高 <b>{platformStats.max ?? '—'}</b></div>
                 <div className="z-metric">最低 <b>{platformStats.min ?? '—'}</b></div>
               </div>
-              <div className="pq-distribution" role="group" aria-label="分數區間成績分布">
-                {platformStats.bins.map((bin) => {
-                  const [range, unit] = bin.label.split(' ');
-                  return <div key={bin.label} role="group" aria-label={`${bin.label}，${bin.count} 人`}>
-                    <b aria-hidden="true">{bin.count}</b>
-                    <i aria-hidden="true" style={{ height: (bin.count / largestBin) * 105 }} />
-                    <span aria-hidden="true"><span className="pq-score-range">{range}</span>{' '}<span className="pq-score-unit">{unit}</span></span>
-                  </div>;
-                })}
+              <div className="pq-distribution-scroll">
+                <div className="pq-distribution" role="group" aria-label="分數區間成績分布"
+                  style={{ '--pq-bins': platformStats.bins.length } as CSSProperties}>
+                  {platformStats.bins.map((bin) => (
+                    <div key={bin.label} role="group" aria-label={`${bin.label} 分，${bin.count} 人`}>
+                      <b aria-hidden="true">{bin.count}</b>
+                      <i aria-hidden="true" style={{ height: (bin.count / largestBin) * 105 }} />
+                      <span aria-hidden="true" className="pq-score-range">{bin.label}</span>
+                    </div>
+                  ))}
+                </div>
               </div>
+              <p className="pq-axis-note">橫軸：原始分數，每 10 分一組（滿分 {platformStats.maxScore} 分）</p>
             </section>
           )}
           {!moodOn && !platform && (

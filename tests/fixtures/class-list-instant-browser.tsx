@@ -59,7 +59,7 @@ const api: API = {
       case 'zuvioListExams': return (params.has('chart') ? [exam] : []) as T;
       case 'zuvioReport': return {
         report: { students: scores.length, questions: [], subunits: [], classes: [] },
-        compare: null, moodEnabled: false, platformStats: { ...platformScoreDistribution(scores), maxScore },
+        compare: null, moodEnabled: false, platformStats: platformScoreDistribution(scores, maxScore),
       } as T;
       default: throw Error('未預期的合成請求 ' + name);
     }

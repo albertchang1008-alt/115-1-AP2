@@ -153,17 +153,21 @@ export function parseQuizHash(hash: string): { courseId: string; sittingId: stri
   }
 }
 
-export function platformScoreDistribution(scores: number[]) {
+/** 成績分布（教師 2026-12-10）：X 軸為原始分數，每 10 分一組，固定從 0 排到滿分，不看本場最高分。 */
+export function platformScoreDistribution(scores: number[], maxScore?: number) {
   const sorted = [...scores].sort((a, b) => a - b);
   const count = sorted.length;
-  const bins = ['0–59 分', '60–69 分', '70–79 分', '80–89 分', '90 分以上']
-    .map((label) => ({ label, count: 0 }));
-  for (const score of sorted) {
-    const bin = score >= 60 ? Math.min(4, Math.floor(score / 10) - 5) : 0;
-    bins[bin].count++;
-  }
+  const top = Math.max(0, maxScore ?? 0, sorted.at(-1) ?? 0);
+  const binCount = Math.max(1, Math.ceil(top / 10));
+  const bins = Array.from({ length: binCount }, (_, i) => {
+    const from = i * 10;
+    const to = i === binCount - 1 ? Math.max(from, Math.floor(top)) : from + 9;
+    return { label: from === to ? String(from) : `${from}–${to}`, from, to, count: 0 };
+  });
+  for (const score of sorted) bins[Math.min(binCount - 1, Math.max(0, Math.floor(score / 10)))].count++;
   return {
     count,
+    maxScore: top,
     mean: count ? Math.round((sorted.reduce((sum, score) => sum + score, 0) / count) * 100) / 100 : null,
     median: count ? (sorted[Math.floor((count - 1) / 2)] + sorted[Math.floor(count / 2)]) / 2 : null,
     min: sorted[0] ?? null,

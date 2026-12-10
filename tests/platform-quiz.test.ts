@@ -45,30 +45,39 @@ test('platform quiz deep link only carries valid scope and sitting identifiers',
   assert.equal(parseQuizHash('#/course/%zz/quiz/' + sittingId), null);
 });
 
-test('platform distribution uses raw scores and includes every score of 90 or higher in the last bin', () => {
-  const scores = [132, 100, 90, 89.5, 59, 0];
-  assert.deepEqual(platformScoreDistribution(scores), {
-    count: 6,
-    mean: 78.42,
-    median: 89.75,
-    min: 0,
-    max: 132,
-    bins: [
-      { label: '0–59 分', count: 2 },
-      { label: '60–69 分', count: 0 },
-      { label: '70–79 分', count: 0 },
-      { label: '80–89 分', count: 1 },
-      { label: '90 分以上', count: 3 },
-    ],
+const binCounts = (stats: ReturnType<typeof platformScoreDistribution>) =>
+  Object.fromEntries(stats.bins.filter((bin) => bin.count).map((bin) => [bin.label, bin.count]));
+
+test('platform distribution bins raw scores by 10 points from 0 up to the full score', () => {
+  const stats = platformScoreDistribution([132, 100, 90, 89.5, 59, 0], 132);
+  assert.deepEqual({ ...stats, bins: undefined }, {
+    count: 6, maxScore: 132, mean: 78.42, median: 89.75, min: 0, max: 132, bins: undefined,
   });
+  assert.deepEqual(stats.bins.map((bin) => bin.label), [
+    '0–9', '10–19', '20–29', '30–39', '40–49', '50–59', '60–69', '70–79', '80–89', '90–99',
+    '100–109', '110–119', '120–129', '130–132',
+  ]);
+  assert.deepEqual(binCounts(stats), { '0–9': 1, '50–59': 1, '80–89': 1, '90–99': 1, '100–109': 1, '130–132': 1 });
 });
 
-test('platform distribution counts fractional scores below the next threshold without rounding', () => {
-  const scores = [0, 59.5, 60, 69.5, 70, 79.5, 80, 89.5, 90];
-  assert.deepEqual(platformScoreDistribution(scores).bins.map(({ count }) => count), [2, 2, 2, 2, 1]);
-  const { count, mean, median, min, max, bins } = platformScoreDistribution([]);
-  assert.deepEqual({ count, mean, median, min, max }, { count: 0, mean: null, median: null, min: null, max: null });
-  assert.deepEqual(bins.map((bin) => bin.count), [0, 0, 0, 0, 0]);
+test('platform distribution keeps the axis at the full score even when nobody scores high', () => {
+  const stats = platformScoreDistribution([20, 35], 132);
+  assert.equal(stats.bins.length, 14);
+  assert.equal(stats.bins.at(-1)?.label, '130–132');
+  assert.deepEqual(binCounts(stats), { '20–29': 1, '30–39': 1 });
+});
+
+test('platform distribution puts a round full score into the last 10-point bin and floors fractions', () => {
+  const stats = platformScoreDistribution([0, 9.5, 10, 89.5, 90, 99.5, 100], 100);
+  assert.equal(stats.bins.length, 10);
+  assert.equal(stats.bins.at(-1)?.label, '90–100');
+  assert.deepEqual(binCounts(stats), { '0–9': 2, '10–19': 1, '80–89': 1, '90–100': 3 });
+  assert.equal(platformScoreDistribution([4]).bins.map((bin) => bin.label).join(), '0–4');
+  const empty = platformScoreDistribution([], 132);
+  assert.deepEqual({ count: empty.count, mean: empty.mean, median: empty.median, min: empty.min, max: empty.max },
+    { count: 0, mean: null, median: null, min: null, max: null });
+  assert.deepEqual(empty.bins.map((bin) => bin.count), Array(14).fill(0));
+  assert.deepEqual(platformScoreDistribution([]).bins.map((bin) => bin.label), ['0']);
 });
 
 test('research CSV appends makeup and leaves legacy field order intact', () => {

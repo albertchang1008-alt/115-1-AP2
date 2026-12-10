@@ -106,9 +106,10 @@
 .zuvio .pq-score-report h3 { font-size: calc(21px * max(1, var(--font-scale, 1))); }
 .zuvio .pq-score-report .z-metric { font-size: calc(18px * max(1, var(--font-scale, 1))); line-height: 1.6; }
 .zuvio .pq-score-report .z-metric b { font-size: calc(24px * max(1, var(--font-scale, 1))); }
+.pq-distribution-scroll { max-width: 100%; overflow-x: auto; }
 .pq-distribution {
   display: grid;
-  grid-template-columns: repeat(5, minmax(max-content, 1fr));
+  grid-template-columns: repeat(var(--pq-bins, 5), minmax(max-content, 1fr));
   align-items: end;
   gap: 2px;
   min-width: 0;
@@ -120,11 +121,9 @@
 .pq-distribution b { font-size: calc(18px * max(1, var(--font-scale, 1))); }
 .pq-distribution i { background: #2774ac; width: min(100% - 4px, 42px); justify-self: center; }
 .pq-distribution > div > span { font-size: calc(12px * max(1, var(--font-scale, 1))); white-space: nowrap; }
-.pq-score-range { white-space: nowrap; }
+.pq-score-range { white-space: nowrap; padding-inline: 2px; }
+.pq-axis-note { margin: 4px 0 0; text-align: center; color: #44546a; font-size: calc(13px * max(1, var(--font-scale, 1))); }
 .pq-teacher fieldset { min-width: 0; }
-@container (max-width: 314px) {
-  .pq-score-unit { display: block; }
-}
 @media (max-width: 600px) {
   .zuvio .pq-score-report { padding-inline: 12px; }
   .pq-teacher-actions { align-items: stretch; }
