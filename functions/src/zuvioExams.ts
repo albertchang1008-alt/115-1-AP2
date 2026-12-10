@@ -1751,11 +1751,9 @@ export function createZuvioHandlers(
       (req.data.classId && req.data.classId !== sittings[0].classIds[0]))) bad('請選同一班級的場次');
     const reportMaps = req.data.classId ? maps.map((map) => new Map([...map].filter(([, row]) => row.classId === req.data.classId))) : maps;
     const compare = ids.length === 2 ? compareSittings(view, reportMaps[0], reportMaps[1]) : null;
-    const platformStats = platform ? {
-      ...platformScoreDistribution(all.map((row) => row.score)),
-      // 保留滿分欄位供後端先部署時的舊前端讀取。
-      maxScore: view.items.length * view.score,
-    } : undefined;
+    const platformStats = platform
+      ? platformScoreDistribution(all.map((row) => row.score), view.items.length * view.score)
+      : undefined;
     if (!c.features?.zuvioMood && !platform) return { report, compare, moodEnabled: false };
 
     const analysis =

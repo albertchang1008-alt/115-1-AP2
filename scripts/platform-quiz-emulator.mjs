@@ -253,7 +253,8 @@ try {
   assert.equal(released.result.questions[0].answer, 'a');
   const result = await call('zuvioReport', teacher, { examId, sittingIds: [id], classId: part });
   assert.equal(result.platformStats.maxScore, 80);
-  assert.deepEqual(result.platformStats.bins.map(({ count }) => count), [0, 0, 0, 54, 0]);
+  assert.deepEqual(result.platformStats.bins.map(({ count }) => count), [0, 0, 0, 0, 0, 0, 0, 54]);
+  assert.equal(result.platformStats.bins.at(-1).label, '70–80');
   assert.equal(result.platformStats.median, 80);
   const csv = await call('zuvioExportCsv', teacher, { examId, sittingIds: [id], classId: part, kind: 'itemAnalysis' });
   assert.ok(csv.csv);

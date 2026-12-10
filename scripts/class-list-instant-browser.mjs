@@ -72,18 +72,21 @@ async function measureList(page, target, scenario) {
 }
 
 async function verifyChart(page, scale, maxScore) {
-  const labels = ['0–59 分', '60–69 分', '70–79 分', '80–89 分', '90 分以上'];
-  const counts = [2, 1, 1, 1, 3];
+  const binCount = Math.ceil(maxScore / 10);
+  const labels = Array.from({ length: binCount }, (_, i) => i * 10 + '–' + (i === binCount - 1 ? maxScore : i * 10 + 9));
+  const scores = [0, 59, 60, 70, 89.5, 90, 100, maxScore === 100 ? 99 : 132];
+  const counts = labels.map((_, i) => scores.filter((score) => Math.min(binCount - 1, Math.floor(score / 10)) === i).length);
   await page.goto(host + '/?chart&scale=' + scale + '&max=' + maxScore);
   const chart = page.getByRole('group', { name: '分數區間成績分布' });
   await chart.waitFor();
   const bins = chart.getByRole('group');
-  assert.equal(await bins.count(), 5);
+  assert.equal(await bins.count(), binCount);
   for (const [i, label] of labels.entries()) {
-    assert.equal(await bins.nth(i).getAttribute('aria-label'), label + '，' + counts[i] + ' 人');
+    assert.equal(await bins.nth(i).getAttribute('aria-label'), label + ' 分，' + counts[i] + ' 人');
     assert.equal(await bins.nth(i).locator('span[aria-hidden="true"]').textContent(), label);
   }
   const scoreReport = page.locator('.pq-score-report');
+  assert.equal(await scoreReport.locator('.pq-axis-note').textContent(), '橫軸：原始分數，每 10 分一組（滿分 ' + maxScore + ' 分）');
   assert.equal(await scoreReport.getByText('已換算為百分制', { exact: true }).count(), 0);
   assert.equal(await scoreReport.locator('.z-metric').filter({ hasText: '最高' }).locator('b').textContent(),
     maxScore === 100 ? '100' : '132');
@@ -114,10 +117,10 @@ async function verifyChart(page, scale, maxScore) {
       titleSize: size(section.querySelector('h3')),
       bins: [...element.children].map((bin) => {
         const [count, bar, label] = bin.children;
-        const [range, unit] = label.children;
+        const lines = label.getClientRects().length;
         return {
           labelSize: size(label), countSize: size(count), count: Number(count.textContent),
-          baseline: rect(bar).bottom, onOneLine: Math.abs(rect(range).top - rect(unit).top) < 1,
+          baseline: rect(bar).bottom, onOneLine: lines === 1,
           clips: [count, label].some((node) => textBounds(node).width > rect(bin).width + 1),
           countAboveBar: rect(count).bottom <= rect(bar).top + 1,
           contrast: Math.min(contrast(label), contrast(count)),
