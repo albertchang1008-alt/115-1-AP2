@@ -4,6 +4,8 @@ import { useLeaveTracking, LeaveTrackingNotice } from './LeaveTracking';
 import { featureEnabled } from '../shared/features';
 import { researchBridge } from './ResearchBridge';
 import { ReflectionPage } from './ReflectionPage';
+import { AssignmentPage } from './AssignmentPage';
+import { storageUploader } from './assignmentUpload';
 import { StudentAssessments } from './Assessments';
 import { MixedScopeCard, MixedPractice } from './MixedPractice';
 import { selectPracticeRows } from '../shared/practice';
@@ -32,6 +34,7 @@ import {
   Image as ImageIcon,
   ExternalLink,
   ListChecks,
+  Upload,
 } from 'lucide-react';
 import {
   Course,
@@ -369,6 +372,8 @@ export default function Student({
     return <><StudentSettings /><main><p role={progressLoad.error ? 'alert' : 'status'}>{progressLoad.error ? '無法載入學習紀錄，請重試。' : '正在載入學習紀錄…'}</p>{progressLoad.error && <button onClick={() => setProgressLoad(s => ({ ...s, retry: s.retry + 1 }))}>重新載入</button>}<button onClick={() => route(`/unit/${encodeURIComponent(unit.id)}?tab=${phaseTab(activity.phase)}`)}>返回單元</button></main></>;
   if (activity?.type === 'reflection' && unit && chapter)
     return <><StudentSettings /><ReflectionPage key={course.id + selectedChapterName + activity.id} course={course} chapterId={selectedChapterName} dueAt={chapter.dueAt} activity={activity} api={preview ? { ...api, preview: true } : api} uid={uid} onProgress={setProgress} onBack={() => route(`/unit/${encodeURIComponent(unit.id)}?tab=${phaseTab(activity.phase)}`)} /></>;
+  if (activity?.type === 'assignment' && unit && chapter)
+    return <><StudentSettings /><AssignmentPage key={course.id + selectedChapterName + activity.id} course={course} chapterId={selectedChapterName} activity={activity} api={preview ? { ...api, preview: true } : api} uid={uid} uploader={storageUploader} onProgress={setProgress} onBack={() => route(`/unit/${encodeURIComponent(unit.id)}?tab=${phaseTab(activity.phase)}`)} /></>;
   if (activity && unit && chapter)
     return <><StudentSettings /><ReadingPage course={course} unit={unit} chapterName={selectedChapterName} activity={activity} api={api} uid={uid} progress={progress} onSave={saveActivity} onBack={() => route(`/unit/${encodeURIComponent(unit.id)}?tab=${phaseTab(activity.phase)}`)} /></>;
   if (taking && unit && mode === 'flashcard') return <><StudentSettings /><Flashcards api={api} courseId={course.id} rows={questions.map(q => ({q,unit}))} onBack={() => {setTaking(false);route(`/unit/${encodeURIComponent(unit.id)}?tab=practice`);}} onPractice={() => {setTaking(false);route(`/unit/${encodeURIComponent(unit.id)}/quiz?mode=draw&n=10`);void start('quiz',10,unit);}} /></>;
@@ -527,7 +532,7 @@ export function defaultTab(unit: Pick<Unit | Chapter, 'activities'>, progress: P
 }
 function ActivityCard({ ownerKey, activity, progress, onOpen }: { ownerKey: string; activity: any; progress: Progress; onOpen: () => void }) {
   const done = !!progress.activities[`${ownerKey}_${activity.id}`]?.completed;
-  const label = activity.type === 'youtube' ? (isRequiredActivity(activity) ? '必做' : '選看') : activity.type === 'reflection' ? (isRequiredActivity(activity) ? '必做' : '選做') : isRequiredActivity(activity) ? '必做' : activity.type === 'quiz' ? '計入成績' : '活動';
+  const label = activity.type === 'youtube' ? (isRequiredActivity(activity) ? '必做' : '選看') : activity.type === 'reflection' || activity.type === 'assignment' ? (isRequiredActivity(activity) ? '必做' : '選做') : isRequiredActivity(activity) ? '必做' : activity.type === 'quiz' ? '計入成績' : '活動';
   const state = done ? '已完成' : activity.type === 'youtube' ? (progress.activities[`${ownerKey}_${activity.id}`]?.position ? '看過部分' : '未看') : '未開始';
   const contentTypes = {
     youtube: { label: 'YouTube 影片', Icon: YoutubeIcon },
@@ -538,7 +543,7 @@ function ActivityCard({ ownerKey, activity, progress, onOpen }: { ownerKey: stri
   // 一般閱讀的 HTML 沒有闖關與診斷，不能標成互動資訊圖表，否則學生點開會落差。
   const contentType = activity.type === 'html' && activity.tracking !== 'interactive'
     ? { label: '閱讀教材', Icon: BookOpen }
-    : activity.type === 'reflection' ? { label: '反思', Icon: BookOpen } : contentTypes[activity.type as keyof typeof contentTypes] || contentTypes.link;
+    : activity.type === 'reflection' ? { label: '反思', Icon: BookOpen } : activity.type === 'assignment' ? { label: '作業上傳', Icon: Upload } : contentTypes[activity.type as keyof typeof contentTypes] || contentTypes.link;
   return <button className="activitycard" onClick={onOpen} aria-label={`${activity.title}，${contentType.label}，${label}，${state}`}><div className="activitycard-tags"><span className="activity-type"><contentType.Icon size={15} aria-hidden="true" />{contentType.label}</span><span className="badge">{label}</span></div><h3>{activity.title}</h3>{activity.description && activity.description !== activity.title && <p>{activity.description}</p>}<footer>{done ? <><CheckCircle2 size={16} /> 已完成</> : <><BookOpen size={16} /> {state}</>}</footer></button>;
 }
 export function ProgressUnitCard({ index, row, progress, route, studentName = '' }: { index: number; row: { name: string; chapter: Chapter; units: Unit[]; summary: UnitProgressSummary }; progress: Progress; route: (path?: string) => void; studentName?: string }) {

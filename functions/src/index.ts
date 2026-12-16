@@ -15,6 +15,7 @@ import { createAttendanceHandlers } from './attendance';
 import { createTeachingHandlers } from './teaching';
 import { createAssessmentHandlers, assertPracticeBank, storeAssessmentSources } from './assessments';
 import { createZuvioHandlers } from './zuvioExams';
+import { createAssignmentHandlers, AssignmentBucket } from './assignments';
 import { appendWrongCarry, wrongCarryDrop, CarryResult } from '../../shared/wrongCarry';
 import { parseRosterSheet, parseBankSheet, looksLikeBankSheet } from '../../shared/sheets';
 import { validEvent, type LearningEvent } from '../../shared/learning';
@@ -825,6 +826,7 @@ export const saveActivity = onCall('saveActivity', options, async (req) => {
     fail('活動資料無效');
   const activity = activityOwner.activities.find((a: any) => a.id === activityId);
   if (activity?.type === 'reflection') fail('反思需填寫並送出，不能直接標記完成');
+  if (activity?.type === 'assignment') fail('作業需上傳檔案並送出，不能直接標記完成');
   if (activity?.tracking === 'interactive') fail('互動教材需由事件回報通關');
   const ref = db.doc(`courses/${req.data.courseId}/progress/${p.uid}`);
   await ref.set(
@@ -1627,3 +1629,8 @@ export const {
   quizGet, quizRecentMood, quizStart, quizSave, quizMood, quizLeave, quizTeacherGet, quizControl, quizExpireDue,
 } = createZuvioHandlers(db, classroomAccess, options);
 export const { attendanceClassCards, attendanceDeleteSession, attendanceRestoreSession, attendancePurgeDeleted, attendanceStart, attendanceControl, attendanceReopen, attendanceLive, attendanceCheckIn, attendanceCurrent, attendanceMine, attendanceSessions, attendanceRoster, attendanceSetStatus, attendanceBackfill, attendanceSummary, attendanceAuditLog, attendanceExport, attendanceMailConfig, attendanceConfirm, attendanceNotifyDrafts, attendanceMarkNotified, attendanceUndoNotified } = createAttendanceHandlers(db, classroomAccess, options);
+/** 作業上傳 P1；測試可用 assignmentHandlersFor 注入記憶體 Storage。 */
+export function assignmentHandlersFor(bucket: () => AssignmentBucket) {
+  return createAssignmentHandlers(db, access, enrollmentRef, rosterQuery, options, bucket);
+}
+export const { submitAssignment, getMyAssignment, getAssignmentSubmissions, assignmentFileUrl } = assignmentHandlersFor(() => getStorage().bucket() as unknown as AssignmentBucket);

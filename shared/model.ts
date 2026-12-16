@@ -47,10 +47,19 @@ export interface ReflectionResponse {
   answers: Record<string, string>; promptsSnapshot: ReflectionPrompt[];
   submittedAt: number; updatedAt: number; editCount: number;
 }
+/** 作業上傳：時間為台北時間字串；closesAt 空白＝dueAt 即關閉。說明沿用 Activity.description。 */
+export interface AssignmentConfig { opensAt: string; dueAt: string; closesAt: string; maxFiles: number; }
+export type AssignmentContentType = 'image/jpeg' | 'image/png' | 'application/pdf';
+export interface AssignmentFile { fileId: string; contentType: AssignmentContentType; size: number; }
+export interface AssignmentSubmission {
+  uid: string; classCode: string; studentId: string; name: string;
+  files: AssignmentFile[]; fileIds: string[]; submittedAt: number; firstSubmittedAt: number;
+  submitHistory: number[]; late: boolean; retainUntil: number;
+}
 export interface Activity {
   id: string;
   title: string;
-  type: 'html' | 'youtube' | 'link' | 'quiz' | 'reflection';
+  type: 'html' | 'youtube' | 'link' | 'quiz' | 'reflection' | 'assignment';
   phase: Phase;
   url: string;
   start?: number;
@@ -60,6 +69,7 @@ export interface Activity {
   /** 未設定時沿用活動類型的既有必做推導；設定後可明確覆寫為必做或選做。 */
   required?: boolean;
   reflection?: ReflectionConfig;
+  assignment?: AssignmentConfig;
   materialVersion?: string;
   nodeTotal?: number;
   questionTotal?: number;
