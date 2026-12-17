@@ -117,8 +117,12 @@ test('後台分類排序、首尾、欄位、發布與學生端及完成度明�
     await card.getByRole('button', { name: /還沒達標：總覽/ }).click();
     const practice = page.locator('.practice-row-title strong');
     await practice.first().waitFor();
+    assert.deepEqual(await practice.allTextContents(), ['總覽']);
+    await page.getByRole('button', { name: /展開其他主題（3）/ }).click();
     assert.deepEqual(await practice.allTextContents(), titles);
     assert.equal(await page.locator('.practice-row .practice-full').count(), 4);
+    await page.getByRole('tab', { name: /^練習/ }).click();
+    assert.deepEqual(await practice.allTextContents(), titles);
 
     await page.evaluate(() => window.categoryOrderTest.mount('completion'));
     await page.getByRole('button', { name: 'A', exact: true }).click();

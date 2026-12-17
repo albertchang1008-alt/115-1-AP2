@@ -1,6 +1,6 @@
 export type StudentRoute =
   | { kind: 'home' }
-  | { kind: 'unit'; unitId: string; tab: 'pre' | 'class' | 'post' | 'practice'; focus?: string }
+  | { kind: 'unit'; unitId: string; tab?: 'pre' | 'class' | 'post' | 'practice'; focus?: string }
   | { kind: 'activity'; unitId: string; activityId: string }
   | { kind: 'quiz'; unitId: string; mode: 'full' | 'draw'; count?: number }
   | { kind: 'flashcard'; unitId: string }
@@ -20,7 +20,12 @@ export function parseStudentRoute(hash: string, courseId: string): StudentRoute 
   if (unit) {
     const tab = q.get('tab');
     const focus = q.get('focus');
-    return { kind: 'unit', unitId: decodeURIComponent(unit[1]), tab: ['pre', 'class', 'post', 'practice'].includes(tab || '') ? tab as 'pre' | 'class' | 'post' | 'practice' : 'pre', ...(focus ? { focus } : {}) };
+    return {
+      kind: 'unit',
+      unitId: decodeURIComponent(unit[1]),
+      ...(['pre', 'class', 'post', 'practice'].includes(tab || '') ? { tab: tab as 'pre' | 'class' | 'post' | 'practice' } : {}),
+      ...(focus ? { focus } : {}),
+    };
   }
   const activity = rest.match(/^\/unit\/([^/]+)\/activity\/([^/]+)$/);
   if (activity) return { kind: 'activity', unitId: decodeURIComponent(activity[1]), activityId: decodeURIComponent(activity[2]) };

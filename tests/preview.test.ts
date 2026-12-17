@@ -129,7 +129,7 @@ test('練習分頁每個題目分類是一列並保留四種入口', async () =>
     readFile(new URL('../src/style.css', import.meta.url), 'utf8'),
   ]);
   const row = source.slice(source.indexOf('function PracticeRow('), source.indexOf('function ReadingPage('));
-  assert.match(source, /className=\{tab === 'practice' \? 'practice-list' : 'activitycards'\}/);
+  assert.match(source, /className=\{(?:activeTab|tab) === 'practice' \? 'practice-list' : 'activitycards'\}/);
   assert.match(source, /只有完整測驗計入最高分/);
   assert.match(row, /className="practice-row"/);
   assert.match(row, />完整測驗<\/button>/);
@@ -224,7 +224,7 @@ test('1.6 首頁以既有 progress 顯示待辦與可展開的必做／選看單
   assert.match(source, /progress-dots/); assert.match(source, /next-step/);
   assert.match(source, /summary\.state !== 'locked'/, '未開放單元不可進入待辦');
   assert.match(source, /aria-expanded=\{expanded\}/); assert.match(source, /expanded \? <ChevronUp/);
-  assert.match(source, /課前.*課堂.*課後/); assert.match(source, /已達標 \{doneCategories\.length\} 個/);
+  assert.match(source, /studentPhaseLabel\('before'[\s\S]*studentPhaseLabel\('during'[\s\S]*studentPhaseLabel\('after'/); assert.match(source, /已達標 \{doneCategories\.length\} 個/);
   assert.match(source, /選做（不計完成度）・\{optionalActivities\.length\} 項活動/);
   assert.doesNotMatch(source, /選做題目分類/);
   assert.match(source, /function PartialCircle/);

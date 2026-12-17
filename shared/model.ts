@@ -445,8 +445,17 @@ export function forClass(course: Course, classId: string): Course {
 export const phases: Record<Phase, string> = {
   before: '課前準備',
   during: '課堂學習',
-  after: '課後練習',
+  after: '課後（學生端顯示：資訊圖表）',
 };
+export function studentPhaseLabel(
+  phase: Phase | 'pre' | 'class' | 'post',
+  activities: readonly Pick<Activity, 'phase' | 'type'>[] = [],
+): string {
+  if (phase === 'before' || phase === 'pre') return '課前';
+  if (phase === 'during' || phase === 'class') return '課堂';
+  const afterItems = activities.filter((a) => a.phase === 'after');
+  return afterItems.length > 0 && afterItems.every((a) => a.type === 'html') ? '資訊圖表' : '課後';
+}
 export const modes: Record<Mode, string> = {
   quiz: '一般測驗',
   flashcard: '閃卡作答',
