@@ -198,8 +198,9 @@ test('首頁清單整列可點、無空心圓圈、課後改名、鎖定不可�
 
     // 舊網址 ?tab=class 在無課堂活動的單元導回 defaultTab，不顯示空白頁
     await openApp(page, 'student', '#/course/nav-batch1/unit/dg-done?tab=class');
-    assert.equal(await page.locator('.empty').count(), 0);
-    assert.equal(await page.getByRole('tab', { name: /^資訊圖表/ }).getAttribute('aria-selected'), 'true');
+    // 只換 hash 不會重新載入文件：先等前一頁換掉、進度載入並導到「資訊圖表」，再檢查沒有空白頁
+    await page.getByRole('tab', { name: /^資訊圖表/, selected: true }).waitFor();
+    assert.equal(await page.locator('.unit-tabs ~ [role="tabpanel"] .empty').count(), 0);
 
     // 預覽模式與學生行為一致（focus 到主題置頂、單元標題走 defaultTab）
     await openApp(page, 'preview');

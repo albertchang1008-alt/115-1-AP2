@@ -163,6 +163,13 @@ async function startTestServer(initialApp: string, initialJson: string): Promise
   };
 }
 
+/** 假時鐘只推進頁面計時器；實際 HTTP 請求是非同步，需輪詢到伺服器收到為止。 */
+async function waitForCount(read: () => number, expected: number, message?: string) {
+  const deadline = Date.now() + 5_000;
+  while (read() < expected && Date.now() < deadline) await new Promise((r) => setTimeout(r, 20));
+  assert.equal(read(), expected, message);
+}
+
 async function waitForAppVersion(page: Page, version: string) {
   await page.waitForFunction(
     (expected) => document.querySelector('[data-testid="bundle-version"]')?.textContent === expected,
@@ -372,8 +379,7 @@ test('學生端所有填寫／作答元件均已掛載 useUpdateProtection 與�
     assert.match(raw, pattern, `${rel} 缺少預期保護：${pattern}`);
   }
   const guideHtml = await fs.readFile(new URL('../public/guide/index.html', import.meta.url), 'utf8');
-  assert.match(guideHtml, /把程式完全關掉/);
-  assert.doesNotMatch(guideHtml, /把課序完全關掉/);
+  assert.match(guideHtml, /把課序完全關掉/); // 「課序」是平台名稱，不是錯字
 });
 
 test(
@@ -616,7 +622,7 @@ test(
 
         await page.goto(`${server.baseUrl}#/course/c1/unit/u1/quiz`);
         await page.clock.runFor(50);
-        assert.equal(server.state.versionRequests, 1);
+        await waitForCount(() => server.state.versionRequests, 1);
 
         // 60 秒內切回單元頁：受節流保護不重發請求
         server.state.jsonVersion = '1.17.12';
@@ -637,7 +643,7 @@ test(
         server.state.jsonVersion = '1.17.13';
         const before30m = server.state.versionRequests;
         await page.clock.runFor(30 * 60_000 + 200);
-        assert.ok(server.state.versionRequests > before30m, '30 分鐘定時應再次檢查 version.json');
+        await waitForCount(() => Number(server.state.versionRequests > before30m), 1, '30 分鐘定時應再次檢查 version.json');
         await context.close();
       }
 
