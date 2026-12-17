@@ -406,7 +406,7 @@ export default function Student({
         onClose={() => { setTaking(false); setExitRequested(false); if (/\/(quiz|flashcard)(?:\?|$)/.test(location.hash)) route(`/unit/${encodeURIComponent(unit.id)}?tab=practice`); else setTimeout(() => dispatchEvent(new HashChangeEvent('hashchange')), 0); }}
       /></>);
   return (
-    <><StudentSettings /><div className="student">
+    <div className="student">
       {!preview && !unit && !activityId && course.enrollmentClassId && featureEnabled(course, 'zuvioExams') &&
         <QuizEntry api={api} courseId={course.id} classId={course.enrollmentClassId} moodEnabled={featureEnabled(course, 'zuvioMood')} />}
       {!unit && <><div className="prefs-bar student-guide-prefs"><ThemePicker /><FontSizePicker /><a className="button" href="./guide/index.html" target="_blank" rel="noopener">？使用說明</a></div>{!preview && <FirstUseTips courseId={course.id} uid={uid} />}</>}
@@ -421,10 +421,13 @@ export default function Student({
           <h1>{chapter ? chapter.title : course.title}</h1>
           <p>{chapter ? chapter.description : course.description}</p>
         </div>
-        <button onClick={() => loadHistory()} disabled={busy}>
-          <Clock size={17} />
-          學習紀錄
-        </button>
+        <div className="actions">
+          <button onClick={() => loadHistory()} disabled={busy}>
+            <Clock size={17} />
+            學習紀錄
+          </button>
+          <StudentSettings inline />
+        </div>
       </header>
       {queueCount > 0 && (
         <div className="notice warning">
@@ -536,15 +539,15 @@ export default function Student({
           </section>
         </div>
       )}
-    </div></>
+    </div>
   );
 }
-function StudentSettings() {
+function StudentSettings({ inline = false }: { inline?: boolean }) {
   const [open, setOpen] = useState(false);
   useEffect(() => { const close = () => setOpen(false); addEventListener('popstate', close); return () => removeEventListener('popstate', close); }, []);
   const show = () => { history.pushState({ studentSettings: true }, ''); setOpen(true); };
   const close = () => { if (open) history.back(); else setOpen(false); };
-  return <><button className="student-settings-button" aria-label="顯示設定" onClick={show}><Settings2 size={20} /></button>{open && <div className="settings-shade" onClick={close}><section className="settings-sheet" aria-label="顯示設定" onClick={(e) => e.stopPropagation()}><header><strong>顯示設定</strong><button aria-label="關閉顯示設定" onClick={close}><X size={20} /></button></header><ThemePicker /><FontSizePicker /></section></div>}</>;
+  return <><button className={inline ? 'student-settings-button inline' : 'student-settings-button'} aria-label="顯示設定" onClick={show}><Settings2 size={20} /></button>{open && <div className="settings-shade" onClick={close}><section className="settings-sheet" aria-label="顯示設定" onClick={(e) => e.stopPropagation()}><header><strong>顯示設定</strong><button aria-label="關閉顯示設定" onClick={close}><X size={20} /></button></header><ThemePicker /><FontSizePicker /></section></div>}</>;
 }
 function phaseTab(phase: string) { return phase === 'before' ? 'pre' : phase === 'during' ? 'class' : 'post'; }
 function tabPhase(tab: string) { return tab === 'pre' ? 'before' : tab === 'class' ? 'during' : 'after'; }

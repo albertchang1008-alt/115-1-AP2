@@ -256,30 +256,112 @@ test('寬度 320–1024px 與預設／特大字級無水平溢出、按鈕不被
         await dgCard.getByRole('button', { name: /^胃與消化酶.*去練習/ }).click();
         await page.locator('#practice-dg-partial').waitFor();
 
-        const practiceCheck = await page.evaluate(() => {
+        const practiceCheck = await page.evaluate((w) => {
           const doc = document.documentElement;
           const tabList = document.querySelector('.unit-tabs')!;
           const tabs = [...tabList.querySelectorAll('button')].map((b) => b.getBoundingClientRect());
+          const settingsBox = document.querySelector('.student-settings-button')?.getBoundingClientRect();
+          const tabsOverlapSettings = !!settingsBox && tabs.some((t) => !(t.right <= settingsBox.left || t.left >= settingsBox.right || t.bottom <= settingsBox.top || t.top >= settingsBox.bottom));
+          const sameRow = w > 600 || tabs.every((t) => Math.abs(t.top - tabs[0].top) <= 2);
+          const equalWidth = w > 600 || tabs.every((t) => Math.abs(t.width - tabs[0].width) <= 2);
           const rowButtons = [...document.querySelectorAll<HTMLButtonElement>('#practice-dg-partial button')].filter((b) => getComputedStyle(b).display !== 'none' && b.offsetParent !== null).map((b) => b.getBoundingClientRect());
           return {
             overflow: doc.scrollWidth > doc.clientWidth,
             tabOverflow: tabList.scrollWidth > tabList.clientWidth + 1,
             tabsFit: tabs.every((b) => b.left >= 0 && b.right <= doc.clientWidth + 0.5 && b.height >= 44),
+            tabsOverlapSettings,
+            sameRow,
+            equalWidth,
             buttonsFit: rowButtons.every((b) => b.left >= 0 && b.right <= doc.clientWidth + 0.5),
           };
-        });
+        }, width);
         assert.equal(practiceCheck.overflow, false, `practice ${width} ${scaleName} overflow`);
         assert.equal(practiceCheck.tabOverflow, false, `practice ${width} ${scaleName} tabOverflow`);
         assert(practiceCheck.tabsFit, `practice ${width} ${scaleName} tabsFit`);
+        assert.equal(practiceCheck.tabsOverlapSettings, false, `practice ${width} ${scaleName} tabsOverlapSettings`);
+        assert(practiceCheck.sameRow, `practice ${width} ${scaleName} sameRow`);
+        assert(practiceCheck.equalWidth, `practice ${width} ${scaleName} equalWidth`);
         assert(practiceCheck.buttonsFit, `practice ${width} ${scaleName} buttonsFit`);
         if (evidenceDir) await page.screenshot({ path: path.join(evidenceDir, `practice-${width}-${scaleName}.png`), fullPage: true });
 
         await page.getByRole('button', { name: '返回課程' }).click();
-        await page.locator('.progress-unit, .unit-tabs').first().waitFor();
+        await page.locator('.progress-unit').first().waitFor();
+
+        // 驗證 4 個分頁（血液：課前、課堂、資訊圖表、練習）在 320–600px 也維持單排等寬不溢出
+        if (width <= 600) {
+          const bloodCard = page.locator('.progress-unit').filter({ has: page.getByRole('heading', { name: '血液', exact: true }) });
+          await bloodCard.locator('.progress-unit-title').click();
+          await page.locator('.unit-tabs').waitFor();
+          const fourTabCheck = await page.evaluate(() => {
+            const doc = document.documentElement;
+            const tabList = document.querySelector('.unit-tabs')!;
+            const tabs = [...tabList.querySelectorAll('button')].map((b) => b.getBoundingClientRect());
+            return {
+              count: tabs.length,
+              overflow: doc.scrollWidth > doc.clientWidth,
+              sameRow: tabs.every((t) => Math.abs(t.top - tabs[0].top) <= 2),
+              equalWidth: tabs.every((t) => Math.abs(t.width - tabs[0].width) <= 2),
+            };
+          });
+          assert.equal(fourTabCheck.count, 4);
+          assert.equal(fourTabCheck.overflow, false, `4-tab ${width} ${scaleName} overflow`);
+          assert(fourTabCheck.sameRow, `4-tab ${width} ${scaleName} sameRow`);
+          assert(fourTabCheck.equalWidth, `4-tab ${width} ${scaleName} equalWidth`);
+          await page.getByRole('button', { name: '返回課程' }).click();
+          await page.locator('.progress-unit').first().waitFor();
+        }
       }
       assert.deepEqual(errors, []);
       await page.close();
     }
+  } finally {
+    await browser.close();
+  }
+});
+
+test('所有色系下清單右側動作文字對比 ≥4.5:1，且主按鈕懸停維持高對比白字', async () => {
+  const browser = await launchBrowser();
+  try {
+    const page = await browser.newPage({ viewport: { width: 390, height: 900 } });
+    await openApp(page, 'student');
+    const dgCard = page.locator('.progress-unit').filter({ has: page.getByRole('heading', { name: '消化', exact: true }) });
+    await dgCard.getByRole('button', { name: '展開消化' }).click();
+
+    const themes = ['blossom', 'blossom-rose', 'blossom-violet', 'ocean', 'forest', 'violet', 'night'];
+    const parse = (rgb: string) => (rgb.match(/\d+/g) || []).slice(0, 3).map(Number);
+    const lum = ([r, g, b]: number[]) => {
+      const f = (c: number) => {
+        const s = c / 255;
+        return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+      };
+      return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+    };
+    for (const theme of themes) {
+      await page.evaluate((t) => document.documentElement.setAttribute('data-theme', t), theme);
+      if (theme === 'night') {
+        await page.waitForFunction(() => getComputedStyle(document.querySelector('.progress-item-button')!).backgroundColor === 'rgb(18, 28, 38)');
+      }
+      const colors = await page.evaluate(() => {
+        const btn = document.querySelector('.progress-item-button')!;
+        const action = btn.querySelector('.progress-item-action')!;
+        return { fg: getComputedStyle(action).color, bg: getComputedStyle(btn).backgroundColor };
+      });
+      const l1 = Math.max(lum(parse(colors.fg)), lum(parse(colors.bg)));
+      const l2 = Math.min(lum(parse(colors.fg)), lum(parse(colors.bg)));
+      const contrast = (l1 + 0.05) / (l2 + 0.05);
+      assert(contrast >= 4.5, `${theme} contrast ${contrast.toFixed(2)} < 4.5`);
+    }
+
+    await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'blossom'));
+    await dgCard.getByRole('button', { name: /^胃與消化酶.*去練習/ }).click();
+    await page.locator('#practice-dg-partial').waitFor();
+    const primaryBtn = page.locator('#practice-dg-partial .practice-full.primary');
+    await primaryBtn.hover();
+    const hoverColors = await primaryBtn.evaluate((el) => {
+      const cs = getComputedStyle(el);
+      return { color: cs.color, bg: cs.backgroundColor };
+    });
+    assert.equal(hoverColors.color, 'rgb(255, 255, 255)');
   } finally {
     await browser.close();
   }

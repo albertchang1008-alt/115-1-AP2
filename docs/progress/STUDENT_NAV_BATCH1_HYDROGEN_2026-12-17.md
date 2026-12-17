@@ -5,7 +5,7 @@
 - 分支：`feature/student-nav-batch1`（worktree `.worktrees/student-nav`，由 `origin/main` `edd24def` 開出）。
 - 修改檔案：`shared/model.ts`、`src/studentRoute.ts`、`src/Student.tsx`、`src/style.css`、`public/guide/index.html`、`scripts/reflection-verify.mjs`、`tests/preview.test.ts`、`tests/unit-category-order.test.ts`、新增 `tests/fixtures/student-nav-batch1.tsx` 與 `tests/student-nav-batch1.test.ts`。
 - 實作重點：(1) 題目分類（含「已達標 n 個」內）與學習活動（含選做）整列改按鈕可點、移除空心圓圈、保留已達標／進行中圖示與文字；(2) 鎖定項目維持不可點；(3) 藍色「還沒完成：…」按鈕直開活動；(4) 單元標題走 `defaultTab`，隱藏空階段分頁，舊 `?tab=class` 無活動導回 `defaultTab`；(5) `focus` 進練習置頂展開並收合其餘至「其他主題（n）」、保留 2 秒亮起（修正預覽模式原本未解析 `focus` 的缺口）；(6) 「課後」由共用函式 `studentPhaseLabel` 依純 `html`／混合判定顯示「資訊圖表」或「課後」，後台改「課後（學生端顯示：資訊圖表）」；(7) 修復 320–1024px 預設／特大字級 `.unit-tabs` 換行與 601–850px `.practice-row` 直向排版，無切字與水平捲動。
-- 檢查結果：前端 `npm test` 402/402 PASS、後端 `functions` 172/172 PASS、`npm run build` PASS、`readability:check` 17/17 PASS（4864 screens, 0 issues）、macOS 跨 5 寬度×2 字級（含 320/850px）截圖與目視全數通過。
+- 檢查結果（2026-12-17 11:43:09 CST）：前端 `npm test` 403/403 PASS、後端 `functions` 172/172 PASS、`npm run build` PASS、`readability:check` 17/17 PASS（4864 screens, 0 issues）、7 色系對比 ≥4.5:1 與跨 5 寬度×2 字級截圖 PASS。
 - 未驗／繞過：未跑 Ubuntu 非 root 重播（依分工交後續驗收）；測試與截圖為本機 fixture，未連正式 Firebase／真實課程資料；未觸及預覽模式以外的教師後台互動截圖。
 - 建議 Claude 抽查項目（5 項）：
   1. `shared/model.ts`（`phases.after` 與 `studentPhaseLabel` 判定邏輯）
@@ -47,6 +47,10 @@
 2. **1024px 特大字級練習列寬度**：原 `.practice-row` 右側 `flash` 欄設 `minmax(250px, max-content)`，在 1024px × `1.3` 倍字級下可能推寬超過容器，改為 `minmax(220px, 1.6fr)` 使其內縮換行不溢出。
 3. **複習考手機 grid 區域與測試等待**：補上 `id="practice-${unit.id}"` 及 `@media (max-width: 600px)` `.wrong` 區域；`PracticeSection` `aria-label` 補上 `（n）` 供讀屏與測試精確定位。
 4. **冷啟動 `getProgress` 後同步 `defaultTab`**：直接從書籤或舊網址 `?tab=class` 進入時，先顯示非空分頁，待雲端進度載入完成後重算一次 `defaultTab`。
+5. **Claude 初審補修（2026-12-17 11:20）**：
+   - **手機 320–600px 單排等寬分頁與防遮擋**：`.unit-tabs` 於 `@media (max-width: 600px)` 改用 `grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr)`，名稱在上、狀態小字在下、格內自動換行；將 `.student` 的 `<StudentSettings inline />` 移入 `.pageheading` 動作列與「學習紀錄」並排，避免固定浮動鈕遮住右側分頁。
+   - **清單動作文字對比 ≥4.5:1**：`.progress-item-action` 淺色系改用 `#1b559a`（實測對比 > 6.5:1），夜間模式改用 `var(--blue)`（`#85bcff`）並補齊 `.progress-unit` 夜間深色底（實測對比 8.9:1）。
+   - **「完整測驗・計分」深色字原因確認與修復**：確認為 CSS 樣式 bug（非純假象）：先前提測試點擊後游標剛好停留在 `.practice-full.primary` 位置，觸發 `src/style.css` 原第 1795 行 `button:hover { color: var(--ink) }` 覆寫 `button.primary` 的白字（`button.primary:hover` 僅改背景 `#1a63aa` 未重設文字顏色）。已改為 `button:not(.primary):hover` 並補 `button.primary:hover { color: #fff }`（夜間 `#101923`），並補自動化測試驗證 7 色系對比與主按鈕 `:hover` 白字。
 
 ---
 
@@ -63,9 +67,9 @@
 ## 四、檢查輸出與環境相容自查
 
 - 路徑硬編碼自查（`grep -rnE "/private/tmp|/Users/|homedir"` 於所有修改／新增檔案）：`CLEAN: no hardcoded local paths`。
-- `npm run check`（`tests/student-nav-batch1.test.ts` 最終型別微調後重跑結果）：
-  - `npm test`：402 / 402 PASS
+- `npm run check`（2026-12-17 11:43:09 CST 最終結果）：
+  - `npm test`：403 / 403 PASS（含 `tests/student-nav-batch1.test.ts` 5 / 5 PASS）
   - `npm run build`（`version:check` + `tsc -b` + `vite build`）：PASS（`1.17.11`）
   - `npm --prefix functions test`：172 / 172 PASS
   - `npm run readability:check`：17 / 17 教材 PASS（4864 screens, 0 issues, 0 errors）
-- 新增測試 `tests/student-nav-batch1.test.ts`：4 / 4 PASS。
+- 已重拍並目視確認 `360`、`390` 預設與特大字級練習頁／首頁展開截圖（分頁單排等寬、無浮動設定鈕遮擋、「完整測驗・計分」白字清晰）。
