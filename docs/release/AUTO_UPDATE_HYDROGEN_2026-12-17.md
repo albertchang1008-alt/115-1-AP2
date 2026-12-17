@@ -80,3 +80,14 @@
 
 1. 未連接真實線上 Firebase 專案、真實教師按「更新到學生端」跨視窗通知與真實 Chrome / Safari「加到主畫面」獨立 PWA 視窗之實機重載行為（瀏覽器測試以本機 HTTP 伺服器模擬多個 `version` bundle、`localStorage` 配額失敗及偽造時間時鐘完成驗證）。
 2. 未於 GitHub Actions Ubuntu Linux 環境實跑本次新增的 Playwright 測試（已以路徑 grep 確認無 `/Users/` 或 `/private/tmp` 寫死且支援系統 Playwright Chromium 回退，待 Claude／CI 於雲端 Linux 實跑）。
+
+## 五、測試穩定性返修（12/17 下午）
+
+- **補丁 commit**：`4684a61d`（於 `649421fd` 之後獨立提交，無改動 `src/`、後端、規則與版號）。
+- **異動內容**（`git apply` 套用 `docs/release/student-nav-test-race-fix.patch`，僅 3 檔）：
+  1. `tests/student-nav-batch1.test.ts`：先等待「資訊圖表」分頁選取完成再檢查空白頁狀態，避免只換 hash 時讀到前一頁殘留節點。
+  2. `tests/auto-update.test.ts`：改以 `waitForCount` 輪詢伺服器實際收到的 `/version.json` 請求次數，消除假時鐘推進與非同步 HTTP 請求間的競態。
+  3. `public/guide/index.html` 與 `tests/auto-update.test.ts`：將說明文字改回「把**課序**完全關掉」（「課序」為平台名稱，並非錯字）並同步調整測試斷言。
+- **最後一次驗證結果**：
+  - `npx tsx --test tests/auto-update.test.ts tests/student-nav-batch1.test.ts` 連續執行 **5 次全數通過**（每次 11/11 PASS，耗時 14.38s–15.10s）。
+  - `npm run check`（`2026-12-17 14:59:09 CST` ~ `15:21:48 CST`，exit 0）：`npm test` **409/409 PASS**（`278076.59ms`）、`npm run build` **PASS**（`version:check` `1.17.11`，`vite build` `3.63s`）、`npm --prefix functions test` **172/172 PASS**（`1440.30ms`）、`npm run readability:check` **17/17 PASS**（4864 畫面、0 問題）。
