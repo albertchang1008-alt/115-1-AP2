@@ -8,6 +8,7 @@ import { createLeaveTracker } from './leaveTracker';
 import { quizLive, quizStudent, type QuizLive } from './platformQuizApi';
 import { MoodLineIcon } from './ZuvioMoodCard';
 import FontSizePicker from './FontSizePicker';
+import { useUpdateProtection } from './updateActivity';
 import { useVisibleInterval } from './useVisibleInterval';
 
 type Answers = Record<string, string>;
@@ -346,16 +347,18 @@ function QuizRun({ api, courseId, sittingId, deep, signal, retry, recheck, close
   };
 
   const home = () => { location.hash = courseHash(courseId); };
-  if (!view) return deep ? (error
-    ? <QuizErrorAction error={error} recheck={recheck} home={home} onSwitchAccount={onSwitchAccount} />
-    : <section className="pq-student" data-ui><h1>平台小考</h1><p role="status">正在確認小考…</p></section>
-  ) : null;
   const open = () => { location.hash = quizHash(courseId, sittingId); };
-  const screen: QuizStudentScreen = view.moodRequired && feedback ? 'feedback' :
+  const screen: QuizStudentScreen = !view ? 'waiting' :
+    view.moodRequired && feedback ? 'feedback' :
     feedback ? 'feedback' : view.moodRequired ? 'mood' : view.result ? 'released' :
     taking ? (confirming ? 'confirm' : 'answering') :
     view.session?.state === 'active' ? 'ready' :
     view.session || ['closing', 'released'].includes(view.state) ? 'submitted' : view.canStart ? 'ready' : 'waiting';
+  useUpdateProtection(Boolean(busy || saving || confirming || taking || (view && screen === 'mood')));
+  if (!view) return deep ? (error
+    ? <QuizErrorAction error={error} recheck={recheck} home={home} onSwitchAccount={onSwitchAccount} />
+    : <section className="pq-student" data-ui><h1>平台小考</h1><p role="status">正在確認小考…</p></section>
+  ) : null;
   if (!deep && ['released', 'submitted'].includes(screen)) {
     if (!view.session) return null;
     return <section className="pq-student" data-ui>

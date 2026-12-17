@@ -10,6 +10,38 @@ function classify(error: unknown): Outcome {
   if (!code && /network|offline|fetch|socket|connection|斷線|連線/i.test(String(value?.message || ''))) return 'retry';
   return 'hold';
 }
+const activeEventFlushers = new Set<() => Promise<boolean>>();
+const volatileEventQueues = new Set<symbol>();
+
+export function hasVolatileEventBatches(): boolean {
+  return volatileEventQueues.size > 0;
+}
+
+function verifyEventsPersisted<T extends { id: string }>(key: string, queue: T[]): boolean {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return false;
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return false;
+    const storedIds = new Set(
+      parsed
+        .map((item: unknown) => (item as { id?: unknown })?.id)
+        .filter((id): id is string => typeof id === 'string'),
+    );
+    return queue.every((event) => storedIds.has(event.id));
+  } catch {
+    return false;
+  }
+}
+
+export async function flushActiveEventBatches(): Promise<boolean> {
+  if (!activeEventFlushers.size) return !hasVolatileEventBatches();
+  const results = await Promise.all(
+    [...activeEventFlushers].map((fn) => fn().catch(() => false)),
+  );
+  return results.every(Boolean) && !hasVolatileEventBatches();
+}
+
 // Persist first; acknowledge only IDs accepted by the server. Retries retain IDs.
 export function eventBatcher<T extends { id: string }>(options: {
   key: string;
@@ -28,6 +60,8 @@ export function eventBatcher<T extends { id: string }>(options: {
   const accepted = new Set<string>();
   const discarded = new Set<string>();
   const discardedKey = `${options.key}:discarded`;
+  const volatileToken = Symbol(options.key);
+  let isVolatile = false;
   let rejectionShown = false;
   const readDiscarded = () => {
     const stored = JSON.parse(localStorage.getItem(discardedKey) || '[]');
@@ -46,10 +80,26 @@ export function eventBatcher<T extends { id: string }>(options: {
         if (options.valid(event) && !accepted.has(event.id) && !discarded.has(event.id)) merged.set(event.id, event);
       }
       queue = [...merged.values()];
-      localStorage.setItem(options.key, JSON.stringify(queue));
+      const encoded = JSON.stringify(queue);
+      localStorage.setItem(options.key, encoded);
+      if (localStorage.getItem(options.key) !== encoded) {
+        throw new Error('localStorage read-back mismatch');
+      }
+      isVolatile = false;
+      volatileEventQueues.delete(volatileToken);
       return true;
     }
-    catch { if (!closed) (options.volatile ?? options.failed)?.(); return false; }
+    catch {
+      if (queue.length > 0) {
+        isVolatile = true;
+        volatileEventQueues.add(volatileToken);
+      } else {
+        isVolatile = false;
+        volatileEventQueues.delete(volatileToken);
+      }
+      if (!closed) (options.volatile ?? options.failed)?.();
+      return false;
+    }
   };
   try {
     const stored = JSON.parse(localStorage.getItem(options.key) || '[]');
@@ -130,6 +180,16 @@ export function eventBatcher<T extends { id: string }>(options: {
   window.addEventListener('pagehide', onPageHide);
   window.addEventListener('pageshow', onPageShow);
   document.addEventListener('visibilitychange', onHidden);
+  const flusher = async () => {
+    await flush();
+    if (queue.length === 0) {
+      isVolatile = false;
+      volatileEventQueues.delete(volatileToken);
+      return true;
+    }
+    return !isVolatile && verifyEventsPersisted(options.key, queue);
+  };
+  activeEventFlushers.add(flusher);
   if (queue.length) void flush();
   return {
     enqueue(events: T[], urgent = false): Promise<string[]> {
@@ -154,7 +214,12 @@ export function eventBatcher<T extends { id: string }>(options: {
       window.removeEventListener('pageshow', onPageShow);
       document.removeEventListener('visibilitychange', onHidden);
       // Best effort on navigation; failed events remain durable for a later visit.
-      void flush();
+      void flush().finally(() => {
+        if (queue.length === 0 || (!isVolatile && verifyEventsPersisted(options.key, queue))) {
+          volatileEventQueues.delete(volatileToken);
+          activeEventFlushers.delete(flusher);
+        }
+      });
     },
   };
 }

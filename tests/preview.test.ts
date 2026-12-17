@@ -429,9 +429,10 @@ test('All 編輯 Chapter 共用設定，會清理同欄位覆寫並提示例外�
 
 test('重新同步時單筆失敗不會卡住後面的待同步紀錄，並回報原因', async () => {
   const source = await readFile(new URL('../src/Student.tsx', import.meta.url), 'utf8');
-  const sync = source.slice(source.indexOf('async function sync()'), source.indexOf('async function loadHistory('));
-  assert.match(sync, /for \(const a of pending\(uid\)\) \{[\s\S]*try \{[\s\S]*submitAttempt[\s\S]*\} catch \(e\) \{/);
-  assert.match(sync, /組未能保存/);
+  const syncBlock = source.slice(source.indexOf('async function flushPendingAttempts'), source.indexOf('async function loadHistory('));
+  assert.match(syncBlock, /for \(const a of pending\(uid\)\) \{[\s\S]*try \{[\s\S]*submitAttempt[\s\S]*\} catch \(e\) \{/);
+  assert.match(syncBlock, /組未能保存/);
+  assert.match(syncBlock, /async function sync\(\)[\s\S]*await flushPendingAttempts\(false\)/);
 });
 test('1.7.0 實際 React 閃卡與錯題操作：翻面、自評、待複習題數、伺服器摘要與手機', async () => {
   const { buildSync } = await import('esbuild'), { chromium } = await import('playwright');

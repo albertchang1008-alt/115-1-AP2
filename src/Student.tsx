@@ -1,4 +1,4 @@
-import { useUpdateProtection } from './updateActivity';
+import { registerPendingSync, useAutoUpdateWhitelist, useUpdateProtection } from './updateActivity';
 import { ANSWER_INTEGRITY, integrityApplies, classifyAttemptIntegrity } from '../shared/answerIntegrity';
 import { useLeaveTracking, LeaveTrackingNotice } from './LeaveTracking';
 import { featureEnabled } from '../shared/features';
@@ -132,6 +132,7 @@ export default function Student({
   takingRef.current = taking;
   const unit = course.units.find((u) => u.id === unitId);
   const researchQueue = useRef<ReturnType<typeof researchBridge> | null>(null);
+  const volatileAttemptsRef = useRef<Map<string, Attempt>>(new Map());
   const researchNotify = useRef(notify);
   researchNotify.current = notify;
   useEffect(() => {
@@ -153,6 +154,7 @@ export default function Student({
   const chapter = selectedChapterName ? chaptersOf(course)[selectedChapterName] : undefined;
   const chapterUnits = selectedChapterName ? course.units.filter((u) => chapterName(u) === selectedChapterName) : [];
   const activity = chapter?.activities.find((a) => a.id === activityId);
+  useAutoUpdateWhitelist(!preview && !api.preview && !activityId && !activity && !taking, course.id);
   const ratio = completion(course, progress);
   const currentUnits = course.units.filter((u) => unitVisibility(u) === 'current');
   const archivedUnits = course.units.filter((u) => unitVisibility(u) === 'archived');
@@ -255,30 +257,67 @@ export default function Student({
     const timer = setTimeout(() => row.classList.remove('focus-pulse'), 2000);
     return () => clearTimeout(timer);
   }, [tab, unitId, course.id, focusUnitId]);
+  async function flushPendingAttempts(silent = false) {
+    if (preview) return true;
+    let saved = 0;
+    const errors = new Map<string, number>();
+    for (const a of pending(uid)) {
+      if (a.courseId !== course.id) continue;
+      try {
+        const r = await api.call('submitAttempt', { attempt: a });
+        try { dequeue(uid, a.id); } catch {}
+        volatileAttemptsRef.current.delete(a.id);
+        setProgress(r.progress);
+        saved++;
+      } catch (e) {
+        const msg = (e as Error).message || '未知錯誤';
+        errors.set(msg, (errors.get(msg) || 0) + 1);
+      }
+    }
+    for (const a of [...volatileAttemptsRef.current.values()]) {
+      if (a.courseId !== course.id) continue;
+      try {
+        const r = await api.call('submitAttempt', { attempt: a });
+        volatileAttemptsRef.current.delete(a.id);
+        try { dequeue(uid, a.id); } catch {}
+        setProgress(r.progress);
+        saved++;
+      } catch (e) {
+        const msg = (e as Error).message || '未知錯誤';
+        errors.set(msg, (errors.get(msg) || 0) + 1);
+        try {
+          enqueue(uid, a);
+          if (pending(uid).some((x) => x.id === a.id)) {
+            volatileAttemptsRef.current.delete(a.id);
+          }
+        } catch {
+          /* 無法寫入 localStorage，留在記憶體等待下次連線或由更新前檢查阻擋 */
+        }
+      }
+    }
+    const remaining = pending(uid);
+    setQueueCount(remaining.length + volatileAttemptsRef.current.size);
+    if (!silent && (saved > 0 || errors.size > 0)) {
+      const failed = [...errors.values()].reduce((n, v) => n + v, 0);
+      notify(failed
+        ? `已保存 ${saved} 組；${failed} 組未能保存：${[...errors].map(([m, n]) => `${m}（${n} 組）`).join('；')}`
+        : `待同步紀錄已保存（${saved} 組）`);
+    }
+    return volatileAttemptsRef.current.size === 0;
+  }
+  const flushPendingRef = useRef(flushPendingAttempts);
+  flushPendingRef.current = flushPendingAttempts;
+  useEffect(() => {
+    if (preview || api.preview) return;
+    return registerPendingSync(() => flushPendingRef.current(true));
+  }, [preview, api, course.id, uid]);
   async function sync() {
     if (preview) return;
     setBusy(true);
     try {
       // 逐筆送出；某一筆被拒時不再中斷整批（以前第一筆失敗會卡住後面所有紀錄）。
       // 被拒的紀錄保留在本機佇列、不刪除，並顯示伺服器給的原因，方便回報。
-      let saved = 0;
-      const errors = new Map<string, number>();
-      for (const a of pending(uid)) {
-        if (a.courseId !== course.id) continue;
-        try {
-          const r = await api.call('submitAttempt', { attempt: a });
-          dequeue(uid, a.id);
-          setProgress(r.progress);
-          saved++;
-        } catch (e) {
-          const msg = (e as Error).message || '未知錯誤';
-          errors.set(msg, (errors.get(msg) || 0) + 1);
-        }
-      }
-      const failed = [...errors.values()].reduce((n, v) => n + v, 0);
-      notify(failed
-        ? `已保存 ${saved} 組；${failed} 組未能保存：${[...errors].map(([m, n]) => `${m}（${n} 組）`).join('；')}`
-        : `待同步紀錄已保存（${saved} 組）`);
+      await flushPendingAttempts(false);
     } catch (e) {
       notify((e as Error).message);
     } finally {
@@ -338,18 +377,29 @@ export default function Student({
     }
   }
   async function submit(a: Attempt) {
-    if (!preview) enqueue(uid, a);
+    if (!preview) {
+      try {
+        enqueue(uid, a);
+        if (!pending(uid).some((x) => x.id === a.id)) throw new Error('localStorage read-back missing');
+        volatileAttemptsRef.current.delete(a.id);
+      } catch {
+        volatileAttemptsRef.current.set(a.id, a);
+      }
+    }
     try {
       const r = await api.call('submitAttempt', { attempt: a });
-      if (!preview) dequeue(uid, a.id);
+      if (!preview) {
+        volatileAttemptsRef.current.delete(a.id);
+        try { dequeue(uid, a.id); } catch {}
+      }
       setProgress(r.progress);
-      setQueueCount(preview ? 0 : pending(uid).length);
+      setQueueCount(preview ? 0 : pending(uid).length + volatileAttemptsRef.current.size);
       if (r.attempt) { a.answers = r.attempt.answers; a.score = r.attempt.score; delete a.integrity; if (r.attempt.integrity) a.integrity = r.attempt.integrity; }
       const summary = r.wrongSummary;
       const detail = summary && (summary.removed || summary.todayCorrect) ? `・移除錯題 ${summary.removed} 題・今天已答對 ${summary.todayCorrect} 題（明天以後再答對就會移除）` : '';
       return (preview ? '預覽已完成，不會寫入正式紀錄' : a.integrity === 'left-screen' ? '已保存；本次不列入最高有效分數與達標' : '已保存，完成度已更新') + detail;
     } catch (e) {
-      setQueueCount(preview ? 0 : pending(uid).length);
+      setQueueCount(preview ? 0 : pending(uid).length + volatileAttemptsRef.current.size);
       throw e;
     }
   }
