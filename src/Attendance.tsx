@@ -1,6 +1,7 @@
 // 課堂點名（#67）學生端：掃 QR 簽到頁、首頁橫幅（數字碼備用）、我的出缺席。
 // 文字與版面沿用教師 2026-11-16 核可的樣張（src/AttendanceSample.tsx）。
 import { useEffect, useRef, useState } from 'react';
+import { useUpdateProtection } from './updateActivity';
 import { useVisibleInterval } from './useVisibleInterval';
 import type { API } from './service';
 import type { Course, Profile } from '../shared/model';
@@ -139,6 +140,7 @@ export function AttendPage({
   const [useCode, setUseCode] = useState(!token);
   const [code, setCode] = useState('');
   const [copied, setCopied] = useState(false);
+  useUpdateProtection(state.kind === 'sending' || code.length > 0);
   const send = async (by: { token?: string; code?: string }) => {
     setState({ kind: 'sending' });
     try {
@@ -477,6 +479,7 @@ export function AttendanceBanner({ api, course }: { api: API; course: Course }) 
   }, [api, enabled, course.id]);
   const s = cur.session;
   useVisibleInterval(() => setTick((n) => n + 1), 1000, Boolean(s));
+  useUpdateProtection(Boolean(enabled && (busy || code.length > 0)));
   if (!enabled) return null;
   void tick;
   const remain = s ? Math.max(0, Math.ceil((s.endsAt - (Date.now() + offset)) / 1000)) : 0;

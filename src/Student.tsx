@@ -1,4 +1,4 @@
-import { useUpdateProtection } from './updateActivity';
+import { registerPendingSync, useAutoUpdateWhitelist, useUpdateProtection } from './updateActivity';
 import { ANSWER_INTEGRITY, integrityApplies, classifyAttemptIntegrity } from '../shared/answerIntegrity';
 import { useLeaveTracking, LeaveTrackingNotice } from './LeaveTracking';
 import { featureEnabled } from '../shared/features';
@@ -48,6 +48,7 @@ import {
   unitVisibility,
   phases,
   modes,
+  studentPhaseLabel,
   grade,
   shuffle,
   wrongEntries,
@@ -113,6 +114,7 @@ export default function Student({
     [outstandingAll, setOutstandingAll] = useState(false),
     [exitRequested, setExitRequested] = useState(false),
     [tab, setTab] = useState<'pre' | 'class' | 'post' | 'practice'>('pre'),
+    [focusUnitId, setFocusUnitId] = useState(''),
     [queueCount, setQueueCount] = useState(preview ? 0 : pending(uid).length);
   useEffect(() => {
     if (!unitId || course.units.some(u => u.id === unitId)) return;
@@ -130,6 +132,7 @@ export default function Student({
   takingRef.current = taking;
   const unit = course.units.find((u) => u.id === unitId);
   const researchQueue = useRef<ReturnType<typeof researchBridge> | null>(null);
+  const volatileAttemptsRef = useRef<Map<string, Attempt>>(new Map());
   const researchNotify = useRef(notify);
   researchNotify.current = notify;
   useEffect(() => {
@@ -151,6 +154,7 @@ export default function Student({
   const chapter = selectedChapterName ? chaptersOf(course)[selectedChapterName] : undefined;
   const chapterUnits = selectedChapterName ? course.units.filter((u) => chapterName(u) === selectedChapterName) : [];
   const activity = chapter?.activities.find((a) => a.id === activityId);
+  useAutoUpdateWhitelist(!preview && !api.preview && !activityId && !activity && !taking, course.id);
   const ratio = completion(course, progress);
   const currentUnits = course.units.filter((u) => unitVisibility(u) === 'current');
   const archivedUnits = course.units.filter((u) => unitVisibility(u) === 'archived');
@@ -164,16 +168,22 @@ export default function Student({
   const soonItems = todoItems.filter((item) => item.chapter.summary.daysLeft !== undefined && item.chapter.summary.daysLeft! >= 0 && item.chapter.summary.daysLeft! <= 7);
   const route = (path = '') => {
     if (preview) {
-      if (!path) { setUnitId(''); setActivityId(''); setTaking(false); return; }
+      if (!path) { setUnitId(''); setActivityId(''); setFocusUnitId(''); setTaking(false); return; }
       const parsed = parseStudentRoute(`#/course/${encodeURIComponent(course.id)}${path}`, course.id);
       if (!parsed) return;
-      if (parsed.kind === 'mixed') { setUnitId(''); setActivityId(`__mixed_${parsed.practiceMode || 'quiz'}_${parsed.count}`); setTaking(false); return; }
-      if (parsed.kind === 'home') { setUnitId(''); setActivityId(''); setTaking(false); return; }
+      if (parsed.kind === 'mixed') { setUnitId(''); setActivityId(`__mixed_${parsed.practiceMode || 'quiz'}_${parsed.count}`); setFocusUnitId(''); setTaking(false); return; }
+      if (parsed.kind === 'home') { setUnitId(''); setActivityId(''); setFocusUnitId(''); setTaking(false); return; }
       const nextUnit = course.units.find((u) => u.id === parsed.unitId);
       if (!nextUnit) return;
       setUnitId(nextUnit.id);
       setActivityId(parsed.kind === 'activity' ? parsed.activityId : parsed.kind === 'wrongcards' ? '__wrongcards' : '');
-      if (parsed.kind === 'unit') setTab(parsed.tab || defaultTab(chaptersOf(course)[chapterName(nextUnit)], pRef.current, `chapter:${chapterName(nextUnit)}`));
+      if (parsed.kind === 'unit') {
+        const nextChapterName = chapterName(nextUnit);
+        setTab(resolveUnitTab(chaptersOf(course)[nextChapterName], pRef.current, `chapter:${nextChapterName}`, parsed.tab));
+        setFocusUnitId(parsed.focus || '');
+      } else {
+        setFocusUnitId('');
+      }
       if (!['quiz', 'flashcard'].includes(parsed.kind)) setTaking(false);
       return;
     }
@@ -185,8 +195,8 @@ export default function Student({
       const parsed = parseStudentRoute(location.hash, course.id);
       if (!parsed) { if (location.hash) { route(); notify('此單元目前未開放'); } return; }
       if (takingRef.current && !['quiz', 'flashcard'].includes(parsed.kind)) { setExitRequested(true); return; }
-      if (parsed.kind === 'home') { setUnitId(''); setActivityId(''); setTaking(false); return; }
-      if (parsed.kind === 'mixed') { setUnitId(''); setActivityId(`__mixed_${parsed.practiceMode || 'quiz'}_${parsed.count}`); setTaking(false); return; }
+      if (parsed.kind === 'home') { setUnitId(''); setActivityId(''); setFocusUnitId(''); setTaking(false); return; }
+      if (parsed.kind === 'mixed') { setUnitId(''); setActivityId(`__mixed_${parsed.practiceMode || 'quiz'}_${parsed.count}`); setFocusUnitId(''); setTaking(false); return; }
       const nextUnit = parsed.unitId;
       const nextActivity = parsed.kind === 'activity' ? parsed.activityId : parsed.kind === 'wrongcards' ? '__wrongcards' : '';
       const allowed = course.units.find((u) => u.id === nextUnit);
@@ -194,7 +204,13 @@ export default function Student({
       if (isReviewUnit(allowed) && (parsed.kind === 'flashcard' || (parsed.kind === 'quiz' && parsed.mode === 'draw'))) { route(`/unit/${encodeURIComponent(allowed.id)}?tab=practice`); return; }
       setUnitId(nextUnit);
       setActivityId(nextActivity);
-      if (parsed.kind === 'unit') setTab(location.hash.includes('?tab=') ? parsed.tab : defaultTab(chaptersOf(course)[chapterName(allowed)], pRef.current, `chapter:${chapterName(allowed)}`));
+      if (parsed.kind === 'unit') {
+        const nextChapterName = chapterName(allowed);
+        setTab(resolveUnitTab(chaptersOf(course)[nextChapterName], pRef.current, `chapter:${nextChapterName}`, parsed.tab));
+        setFocusUnitId(parsed.focus || '');
+      } else {
+        setFocusUnitId('');
+      }
       if (parsed.kind === 'quiz') void start('quiz', parsed.mode === 'draw' ? parsed.count : undefined, allowed);
       else if (parsed.kind === 'flashcard') void start('flashcard', undefined, allowed);
       // 作答路由由 start() 載入題庫後開啟；不要讓 hashchange 把剛開啟的全螢幕作答關掉。
@@ -217,6 +233,14 @@ export default function Student({
         }
         if (preview) void api.call('setPreviewProgress', { progress: p });
         setProgress(p);
+        if (!preview) {
+          const parsed = parseStudentRoute(location.hash, course.id);
+          const targetUnit = parsed?.kind === 'unit' ? course.units.find((u) => u.id === parsed.unitId) : undefined;
+          const targetChapter = targetUnit ? chaptersOf(course)[chapterName(targetUnit)] : undefined;
+          if (parsed?.kind === 'unit' && targetUnit && targetChapter && (!parsed.tab || (parsed.tab !== 'practice' && !targetChapter.activities.some((a) => a.phase === tabPhase(parsed.tab!))))) {
+            setTab(resolveUnitTab(targetChapter, p, `chapter:${chapterName(targetUnit)}`, parsed.tab));
+          }
+        }
         setProgressLoad(s => ({ ...s, ready: true, error: '' }));
       })
       .catch((e) => { if (active) { setProgressLoad(s => ({ ...s, error: e.message })); notify(e.message); } });
@@ -225,40 +249,75 @@ export default function Student({
     };
   }, [api, course.id, sim, progressLoad.retry]);
   useEffect(() => {
-    if (tab !== 'practice') return;
-    const parsed = parseStudentRoute(location.hash, course.id);
-    if (parsed?.kind !== 'unit' || !parsed.focus) return;
-    const row = document.getElementById(`practice-${parsed.focus}`);
+    if (tab !== 'practice' || !focusUnitId) return;
+    const row = document.getElementById(`practice-${focusUnitId}`);
     if (!row) return;
     row.scrollIntoView({ behavior: 'smooth', block: 'center' });
     row.classList.add('focus-pulse');
     const timer = setTimeout(() => row.classList.remove('focus-pulse'), 2000);
     return () => clearTimeout(timer);
-  }, [tab, unitId, course.id]);
+  }, [tab, unitId, course.id, focusUnitId]);
+  async function flushPendingAttempts(silent = false) {
+    if (preview) return true;
+    let saved = 0;
+    const errors = new Map<string, number>();
+    for (const a of pending(uid)) {
+      if (a.courseId !== course.id) continue;
+      try {
+        const r = await api.call('submitAttempt', { attempt: a });
+        try { dequeue(uid, a.id); } catch {}
+        volatileAttemptsRef.current.delete(a.id);
+        setProgress(r.progress);
+        saved++;
+      } catch (e) {
+        const msg = (e as Error).message || '未知錯誤';
+        errors.set(msg, (errors.get(msg) || 0) + 1);
+      }
+    }
+    for (const a of [...volatileAttemptsRef.current.values()]) {
+      if (a.courseId !== course.id) continue;
+      try {
+        const r = await api.call('submitAttempt', { attempt: a });
+        volatileAttemptsRef.current.delete(a.id);
+        try { dequeue(uid, a.id); } catch {}
+        setProgress(r.progress);
+        saved++;
+      } catch (e) {
+        const msg = (e as Error).message || '未知錯誤';
+        errors.set(msg, (errors.get(msg) || 0) + 1);
+        try {
+          enqueue(uid, a);
+          if (pending(uid).some((x) => x.id === a.id)) {
+            volatileAttemptsRef.current.delete(a.id);
+          }
+        } catch {
+          /* 無法寫入 localStorage，留在記憶體等待下次連線或由更新前檢查阻擋 */
+        }
+      }
+    }
+    const remaining = pending(uid);
+    setQueueCount(remaining.length + volatileAttemptsRef.current.size);
+    if (!silent && (saved > 0 || errors.size > 0)) {
+      const failed = [...errors.values()].reduce((n, v) => n + v, 0);
+      notify(failed
+        ? `已保存 ${saved} 組；${failed} 組未能保存：${[...errors].map(([m, n]) => `${m}（${n} 組）`).join('；')}`
+        : `待同步紀錄已保存（${saved} 組）`);
+    }
+    return volatileAttemptsRef.current.size === 0;
+  }
+  const flushPendingRef = useRef(flushPendingAttempts);
+  flushPendingRef.current = flushPendingAttempts;
+  useEffect(() => {
+    if (preview || api.preview) return;
+    return registerPendingSync(() => flushPendingRef.current(true));
+  }, [preview, api, course.id, uid]);
   async function sync() {
     if (preview) return;
     setBusy(true);
     try {
       // 逐筆送出；某一筆被拒時不再中斷整批（以前第一筆失敗會卡住後面所有紀錄）。
       // 被拒的紀錄保留在本機佇列、不刪除，並顯示伺服器給的原因，方便回報。
-      let saved = 0;
-      const errors = new Map<string, number>();
-      for (const a of pending(uid)) {
-        if (a.courseId !== course.id) continue;
-        try {
-          const r = await api.call('submitAttempt', { attempt: a });
-          dequeue(uid, a.id);
-          setProgress(r.progress);
-          saved++;
-        } catch (e) {
-          const msg = (e as Error).message || '未知錯誤';
-          errors.set(msg, (errors.get(msg) || 0) + 1);
-        }
-      }
-      const failed = [...errors.values()].reduce((n, v) => n + v, 0);
-      notify(failed
-        ? `已保存 ${saved} 組；${failed} 組未能保存：${[...errors].map(([m, n]) => `${m}（${n} 組）`).join('；')}`
-        : `待同步紀錄已保存（${saved} 組）`);
+      await flushPendingAttempts(false);
     } catch (e) {
       notify((e as Error).message);
     } finally {
@@ -318,18 +377,29 @@ export default function Student({
     }
   }
   async function submit(a: Attempt) {
-    if (!preview) enqueue(uid, a);
+    if (!preview) {
+      try {
+        enqueue(uid, a);
+        if (!pending(uid).some((x) => x.id === a.id)) throw new Error('localStorage read-back missing');
+        volatileAttemptsRef.current.delete(a.id);
+      } catch {
+        volatileAttemptsRef.current.set(a.id, a);
+      }
+    }
     try {
       const r = await api.call('submitAttempt', { attempt: a });
-      if (!preview) dequeue(uid, a.id);
+      if (!preview) {
+        volatileAttemptsRef.current.delete(a.id);
+        try { dequeue(uid, a.id); } catch {}
+      }
       setProgress(r.progress);
-      setQueueCount(preview ? 0 : pending(uid).length);
+      setQueueCount(preview ? 0 : pending(uid).length + volatileAttemptsRef.current.size);
       if (r.attempt) { a.answers = r.attempt.answers; a.score = r.attempt.score; delete a.integrity; if (r.attempt.integrity) a.integrity = r.attempt.integrity; }
       const summary = r.wrongSummary;
       const detail = summary && (summary.removed || summary.todayCorrect) ? `・移除錯題 ${summary.removed} 題・今天已答對 ${summary.todayCorrect} 題（明天以後再答對就會移除）` : '';
       return (preview ? '預覽已完成，不會寫入正式紀錄' : a.integrity === 'left-screen' ? '已保存；本次不列入最高有效分數與達標' : '已保存，完成度已更新') + detail;
     } catch (e) {
-      setQueueCount(preview ? 0 : pending(uid).length);
+      setQueueCount(preview ? 0 : pending(uid).length + volatileAttemptsRef.current.size);
       throw e;
     }
   }
@@ -386,7 +456,7 @@ export default function Student({
         onClose={() => { setTaking(false); setExitRequested(false); if (/\/(quiz|flashcard)(?:\?|$)/.test(location.hash)) route(`/unit/${encodeURIComponent(unit.id)}?tab=practice`); else setTimeout(() => dispatchEvent(new HashChangeEvent('hashchange')), 0); }}
       /></>);
   return (
-    <><StudentSettings /><div className="student">
+    <div className="student">
       {!preview && !unit && !activityId && course.enrollmentClassId && featureEnabled(course, 'zuvioExams') &&
         <QuizEntry api={api} courseId={course.id} classId={course.enrollmentClassId} moodEnabled={featureEnabled(course, 'zuvioMood')} />}
       {!unit && <><div className="prefs-bar student-guide-prefs"><ThemePicker /><FontSizePicker /><a className="button" href="./guide/index.html" target="_blank" rel="noopener">？使用說明</a></div>{!preview && <FirstUseTips courseId={course.id} uid={uid} />}</>}
@@ -401,10 +471,13 @@ export default function Student({
           <h1>{chapter ? chapter.title : course.title}</h1>
           <p>{chapter ? chapter.description : course.description}</p>
         </div>
-        <button onClick={() => loadHistory()} disabled={busy}>
-          <Clock size={17} />
-          學習紀錄
-        </button>
+        <div className="actions">
+          <button onClick={() => loadHistory()} disabled={busy}>
+            <Clock size={17} />
+            學習紀錄
+          </button>
+          <StudentSettings inline />
+        </div>
       </header>
       {queueCount > 0 && (
         <div className="notice warning">
@@ -424,15 +497,24 @@ export default function Student({
             <span>必做單元完成 {requiredProgress.filter((x) => x.summary.state === 'done').length} / {requiredProgress.filter((x) => x.summary.state !== 'locked').length}</span>
             <button onClick={() => setOutstandingAll((x) => !x)}>查看全部待辦</button>
           </section>
-          {outstandingAll && <section className="panel todo-list"><h2>待辦</h2>{todoItems.length ? <ul>{todoItems.map((item) => <li key={`${item.chapter.name}_${item.kind}_${item.id}`}><button onClick={() => route(`/unit/${encodeURIComponent(item.chapter.units[0].id)}?tab=${item.kind === 'category' ? `practice&focus=${encodeURIComponent(item.id)}` : phaseTab(item.phase || 'during')}`)}>{item.chapter.chapter.title}｜{item.kind === 'category' ? '還沒達標：' : '還沒完成：'}{item.title}</button></li>)}</ul> : <p>目前沒有待辦</p>}</section>}
+          {outstandingAll && <section className="panel todo-list"><h2>待辦</h2>{todoItems.length ? <ul>{todoItems.map((item) => <li key={`${item.chapter.name}_${item.kind}_${item.id}`}><button onClick={() => route(itemRoute(item.chapter.units[0].id, item))}>{item.chapter.chapter.title}｜{item.kind === 'category' ? '還沒達標：' : '還沒完成：'}{item.title}</button></li>)}</ul> : <p>目前沒有待辦</p>}</section>}
           {currentUnits.some((u) => Object.keys(wrongEntries(progress, u.id, u.bankVersion, u)).length) && <section className="panel"><h2>建議複習｜錯題</h2>{currentUnits.filter((u) => Object.keys(wrongEntries(progress, u.id, u.bankVersion, u)).length).map((u) => <button key={u.id} onClick={() => route(`/unit/${encodeURIComponent(u.id)}/wrongcards`)}>{u.title}　{Object.keys(wrongEntries(progress, u.id, u.bankVersion, u)).length} 題</button>)}</section>}
           {currentUnits.some((u) => !isReviewUnit(u)) && <MixedScopeCard key={`${course.id}:${uid}`} course={course} progress={progress} uid={uid} onStart={(m,n,ids)=>{setMixedIds(ids);route(`/mixed?n=${n}&mode=${m}`);}} />}
           {requiredProgress.length ? <section><h2>必做單元</h2><div className="progress-unit-list">{requiredProgress.map((row, i) => <ProgressUnitCard key={row.name} index={i + 1} row={row} progress={progress} route={route} studentName={preview ? '預覽學生' : course.studentName || ''} />)}</div></section> : null}
           {optionalProgress.length ? <section><h2>選看單元・不計完成度</h2><div className="progress-unit-list optional-units">{optionalProgress.map((row, i) => <ProgressUnitCard key={row.name} index={i + 1} row={row} progress={progress} route={route} studentName={preview ? '預覽學生' : course.studentName || ''} />)}</div></section> : null}
           {!currentUnits.length && <section className="panel empty"><h2>老師尚未開放新的單元</h2></section>}
-          {!!archivedChapters.length && <details className="panel" open={archiveOpen} onToggle={(e) => setArchiveOpen((e.target as HTMLDetailsElement).open)}><summary>已考完的單元（{archivedChapters.length}）</summary><div className="unitgrid">{archivedChapters.map(({ name, chapter, units }, i) => { const state = chapterCompletion(course, name, progress); return <button className="unitcard" key={name} onClick={() => route(`/unit/${encodeURIComponent(units[0].id)}?tab=pre`)}><span className="unitnumber">{String(i + 1).padStart(2, '0')}</span><div><span className={'badge ' + (state.done ? 'green' : '')}>{state.done ? '已完成' : '尚未完成'}</span><h3>{chapter.title}</h3><p>{units[0]?.archiveLabel || '其他'}</p></div></button>; })}</div></details>}
+          {!!archivedChapters.length && <details className="panel" open={archiveOpen} onToggle={(e) => setArchiveOpen((e.target as HTMLDetailsElement).open)}><summary>已考完的單元（{archivedChapters.length}）</summary><div className="unitgrid">{archivedChapters.map(({ name, chapter, units }, i) => { const state = chapterCompletion(course, name, progress); return <button className="unitcard" key={name} onClick={() => route(itemRoute(units[0].id))}><span className="unitnumber">{String(i + 1).padStart(2, '0')}</span><div><span className={'badge ' + (state.done ? 'green' : '')}>{state.done ? '已完成' : '尚未完成'}</span><h3>{chapter.title}</h3><p>{units[0]?.archiveLabel || '其他'}</p></div></button>; })}</div></details>}
         </>
-      ) : chapter ? (
+      ) : chapter ? (() => {
+        const activeTab = resolveUnitTab(chapter, progress, `chapter:${selectedChapterName}`, tab);
+        const postLabel = studentPhaseLabel('after', chapter.activities);
+        const tabs = [
+          ['pre', '課前', 'before'],
+          ['class', '課堂', 'during'],
+          ['post', postLabel, 'after'],
+          ['practice', '練習', 'practice'],
+        ] as const;
+        return (
         <>
           <button
             className="back"
@@ -452,21 +534,23 @@ export default function Student({
             )}
           </div>
           <div className="unit-tabs" role="tablist" aria-label="學習階段">
-            {([['pre', '課前', 'before'], ['class', '課堂', 'during'], ['post', '課後', 'after'], ['practice', '練習', 'practice']] as const).map(([id, label, phase]) => {
+            {tabs.map(([id, label, phase]) => {
               const rows = phase === 'practice' ? [] : chapter.activities.filter((a) => a.phase === phase);
+              if (phase !== 'practice' && !rows.length) return null;
               const required = rows.filter((a) => isRequiredActivity(a));
               const undone = required.filter((a) => !progress.activities[chapterActivityKey(selectedChapterName, a.id)]?.completed).length;
               const requiredCategories = chapterUnits.filter((u) => !!u.bankVersion);
               const practiceDone = requiredCategories.filter((u) => (progress.units[u.id]?.best ?? -1) >= chapter.threshold).length;
-              return <button key={id} role="tab" aria-selected={tab === id} className={tab === id ? 'active' : ''} onClick={() => { setTab(id); route(`/unit/${encodeURIComponent(unit.id)}?tab=${id}`); }}>{label} <small>{id === 'practice' ? `分類 ${practiceDone} / ${requiredCategories.length} 達標` : undone ? `${undone} 項待完成` : required.length ? `✓ ${required.length} / ${required.length}` : rows.length ? `${rows.length} 項` : '暫無'}</small></button>;
+              return <button key={id} role="tab" aria-selected={activeTab === id} className={activeTab === id ? 'active' : ''} onClick={() => { setTab(id); setFocusUnitId(''); route(`/unit/${encodeURIComponent(unit.id)}?tab=${id}`); }}>{label} <small>{id === 'practice' ? `分類 ${practiceDone} / ${requiredCategories.length} 達標` : undone ? `${undone} 項待完成` : required.length ? `✓ ${required.length} / ${required.length}` : `${rows.length} 項`}</small></button>;
             })}
           </div>
-          <section className={tab === 'practice' ? 'practice-list' : 'activitycards'} role="tabpanel">
-            {tab === 'practice' ? <PracticePanel units={chapterUnits} threshold={chapter.threshold} progress={progress} busy={busy} start={start} route={route} /> : chapter.activities.filter((a) => a.phase === tabPhase(tab)).map((a) => <ActivityCard key={a.id} ownerKey={`chapter:${selectedChapterName}`} activity={a} progress={progress} onOpen={() => route(`/unit/${encodeURIComponent(unit.id)}/activity/${encodeURIComponent(a.id)}`)} />)}
-            {tab !== 'practice' && !chapter.activities.some((a) => a.phase === tabPhase(tab)) && <p className="empty">本單元暫無{tab === 'pre' ? '課前' : tab === 'class' ? '課堂' : '課後'}內容。</p>}
+          <section className={activeTab === 'practice' ? 'practice-list' : 'activitycards'} role="tabpanel">
+            {activeTab === 'practice' ? <PracticePanel units={chapterUnits} threshold={chapter.threshold} progress={progress} busy={busy} start={start} route={route} focusId={focusUnitId} /> : chapter.activities.filter((a) => a.phase === tabPhase(activeTab)).map((a) => <ActivityCard key={a.id} ownerKey={`chapter:${selectedChapterName}`} activity={a} progress={progress} onOpen={() => route(`/unit/${encodeURIComponent(unit.id)}/activity/${encodeURIComponent(a.id)}`)} />)}
+            {activeTab !== 'practice' && !chapter.activities.some((a) => a.phase === tabPhase(activeTab)) && <p className="empty">本單元暫無{studentPhaseLabel(activeTab, chapter.activities)}內容。</p>}
           </section>
         </>
-      ) : null}
+        );
+      })() : null}
       {historyOpen && (
         <div className="modalshade">
           <section className="modal wide">
@@ -505,18 +589,25 @@ export default function Student({
           </section>
         </div>
       )}
-    </div></>
+    </div>
   );
 }
-function StudentSettings() {
+function StudentSettings({ inline = false }: { inline?: boolean }) {
   const [open, setOpen] = useState(false);
   useEffect(() => { const close = () => setOpen(false); addEventListener('popstate', close); return () => removeEventListener('popstate', close); }, []);
   const show = () => { history.pushState({ studentSettings: true }, ''); setOpen(true); };
   const close = () => { if (open) history.back(); else setOpen(false); };
-  return <><button className="student-settings-button" aria-label="顯示設定" onClick={show}><Settings2 size={20} /></button>{open && <div className="settings-shade" onClick={close}><section className="settings-sheet" aria-label="顯示設定" onClick={(e) => e.stopPropagation()}><header><strong>顯示設定</strong><button aria-label="關閉顯示設定" onClick={close}><X size={20} /></button></header><ThemePicker /><FontSizePicker /></section></div>}</>;
+  return <><button className={inline ? 'student-settings-button inline' : 'student-settings-button'} aria-label="顯示設定" onClick={show}><Settings2 size={20} /></button>{open && <div className="settings-shade" onClick={close}><section className="settings-sheet" aria-label="顯示設定" onClick={(e) => e.stopPropagation()}><header><strong>顯示設定</strong><button aria-label="關閉顯示設定" onClick={close}><X size={20} /></button></header><ThemePicker /><FontSizePicker /></section></div>}</>;
 }
 function phaseTab(phase: string) { return phase === 'before' ? 'pre' : phase === 'during' ? 'class' : 'post'; }
 function tabPhase(tab: string) { return tab === 'pre' ? 'before' : tab === 'class' ? 'during' : 'after'; }
+function itemRoute(unitId: string, item?: { kind?: string; id?: string; phase?: string }) {
+  const base = `/unit/${encodeURIComponent(unitId)}`;
+  if (!item) return base;
+  if (item.kind === 'category' && item.id) return `${base}?tab=practice&focus=${encodeURIComponent(item.id)}`;
+  if (item.kind === 'activity' && item.id) return `${base}/activity/${encodeURIComponent(item.id)}`;
+  return `${base}?tab=${phaseTab(item.phase || 'during')}`;
+}
 export function defaultTab(unit: Pick<Unit | Chapter, 'activities'>, progress: Progress, ownerId = (unit as Unit).id || ''): 'pre' | 'class' | 'post' | 'practice' {
   const stages = [['before', 'pre'], ['during', 'class'], ['after', 'post']] as const;
   const activityKey = (id: string) => ownerId.startsWith('chapter:') ? `${ownerId}_${id}` : `${ownerId}_${id}`;
@@ -524,6 +615,16 @@ export function defaultTab(unit: Pick<Unit | Chapter, 'activities'>, progress: P
   if (unfinished) return unfinished[1];
   const populated = stages.find(([phase]) => unit.activities.some((a) => a.phase === phase));
   return populated ? populated[1] : 'practice';
+}
+export function resolveUnitTab(
+  unit: Pick<Unit | Chapter, 'activities'>,
+  progress: Progress,
+  ownerId: string,
+  requestedTab?: 'pre' | 'class' | 'post' | 'practice',
+): 'pre' | 'class' | 'post' | 'practice' {
+  if (requestedTab === 'practice') return 'practice';
+  if (requestedTab && unit.activities.some((a) => a.phase === tabPhase(requestedTab))) return requestedTab;
+  return defaultTab(unit, progress, ownerId);
 }
 function ActivityCard({ ownerKey, activity, progress, onOpen }: { ownerKey: string; activity: any; progress: Progress; onOpen: () => void }) {
   const done = !!progress.activities[`${ownerKey}_${activity.id}`]?.completed;
@@ -554,7 +655,10 @@ export function ProgressUnitCard({ index, row, progress, route, studentName = ''
   const activities = summary.requiredItems.filter((item) => item.kind === 'activity');
   const optionalActivities = summary.optionalItems.filter((item) => item.kind === 'activity');
   const review = isReviewUnit(units[0]);
-  const go = (item?: any) => route(`/unit/${encodeURIComponent(units[0].id)}?tab=${item?.kind === 'category' ? `practice&focus=${encodeURIComponent(item.id)}` : phaseTab(item?.phase || 'during')}`);
+  const go = (item?: any) => {
+    if (item?.status === 'locked') return;
+    route(itemRoute(units[0].id, item));
+  };
   if (summary.required && summary.state === 'locked') return <article className="progress-unit locked"><Lock size={20} aria-hidden="true" /><span className="unitnumber">{String(index).padStart(2, '0')}</span><div><span className="badge">鎖定・{chapter.opensAt ? new Date(chapter.opensAt).toLocaleDateString() : ''} 開放</span><h3>{chapter.title}</h3><p>題目分類 {units.filter((u) => !!u.bankVersion).length}・活動 {chapter.activities.length}・開放後才計入待辦</p></div></article>;
   return <article className={`progress-unit ${summary.required ? '' : 'optional'} ${summary.state}`}>
     <header><span className="unitnumber">{String(index).padStart(2, '0')}</span><span className="badge">{review ? '作業・複習考' : summary.required ? '必做單元' : '選看單元'}</span>{(summary.required || completed) && <div className="progress-status-stack"><span className={`status status-${summary.state}`}>{summary.state === 'overdue' && <AlertCircle size={15} aria-hidden="true" />}{review && completed && isOverdue(chapter, progress.units[units[0].id]) ? '已完成（逾期）' : statusLabel}</span>{completionName && <span className="status completion-student-name" title={completionName} aria-label={`學生姓名：${completionName}`}>{completionName}</span>}</div>}<button className="expand" aria-expanded={expanded} aria-label={`${expanded ? '收合' : '展開'}${chapter.title}`} onClick={open}>{expanded ? <ChevronUp size={18} /> : <ChevronDown size={18} />}</button></header>
@@ -562,7 +666,7 @@ export function ProgressUnitCard({ index, row, progress, route, studentName = ''
     {review && <p>每次 {units[0].review!.drawCount} 題・需達 {chapter.threshold} 分</p>}{summary.dueAt && summary.required && summary.state !== 'done' && <p className={summary.state === 'overdue' ? 'due overdue' : 'due'}>期限 {new Date(summary.dueAt).toLocaleDateString()}・{summary.daysLeft! < 0 ? `已過 ${Math.abs(summary.daysLeft!)} 天` : `還有 ${summary.daysLeft} 天`}</p>}
     {summary.required && <><div className="progress-dots" aria-label={`必做項目完成 ${summary.doneCount} / ${summary.totalCount}`}>{summary.requiredItems.map((item) => <i key={`${item.kind}-${item.id}`} className={`dot ${item.status} ${summary.state === 'overdue' && item.status !== 'done' ? 'late' : ''}`} />)}</div><p>{[categories.length ? `題目分類 ${categories.filter((item) => item.status === 'done').length} / ${categories.length} 達標` : '', activities.length ? `活動 ${activities.filter((item) => item.status === 'done').length} / ${activities.length} 完成` : ''].filter(Boolean).join('・')}</p></>}
     {summary.required && summary.next && summary.state !== 'done' && <button className={`next-step ${summary.state === 'overdue' ? 'late' : ''}`} onClick={() => go(summary.next)}>{review ? `開始作答（${units[0].review!.drawCount} 題）` : <>{summary.next.required ? (summary.next.kind === 'category' ? '還沒達標：' : '還沒完成：') : '選做：'}{summary.next.title}{summary.next.kind === 'category' && (summary.next.best ?? -1) >= 0 ? `（最高 ${summary.next.best} / ${chapter.threshold} 分）` : ''}<span>{summary.next.kind === 'category' ? '去練習' : '前往'}</span></>}</button>}
-    {expanded && <ProgressDetails categories={categories} activities={activities} optionalActivities={optionalActivities} threshold={chapter.threshold} />}
+    {expanded && <ProgressDetails categories={categories} activities={activities} optionalActivities={optionalActivities} chapterActivities={chapter.activities} threshold={chapter.threshold} onOpenItem={go} />}
   </article>;
 }
 function PartialCircle() {
@@ -575,46 +679,69 @@ function StatusIcon({ status, optional = false }: { status: string; optional?: b
   if (status === 'locked') return <Lock size={18} aria-hidden="true" />;
   return optional ? <CircleDashed size={18} aria-hidden="true" /> : <Circle size={18} aria-hidden="true" />;
 }
-function ProgressItem({ item, optional = false }: { item: any; optional?: boolean }) {
+function ProgressItem({ item, optional = false, onOpen }: { item: any; optional?: boolean; onOpen?: (item: any) => void }) {
   let text = item.status === 'done' ? (optional ? '看過' : '已完成') : item.status === 'partial' ? '看過部分' : optional ? '還沒看過' : '還沒開始';
   if (item.kind === 'category') {
     if (item.best >= 0) text = item.status === 'done' ? `最高 ${item.best}・已達標・錯題 ${item.wrongCount || 0}` : `最高 ${item.best}・還差 ${Math.max(0, item.threshold - item.best)} 分・錯題 ${item.wrongCount || 0}`;
     else if (item.attempted || item.wrongCount) text = '只做過練習，還沒完整測驗';
     else text = '還沒開始';
   }
-  return <p className={`progress-item ${item.status}`}><span><StatusIcon status={item.status} optional={optional} /></span><strong>{item.title}</strong><small>{text}{item.detail ? `・${item.detail}` : ''}</small></p>;
+  const statusText = `${text}${item.detail ? `・${item.detail}` : ''}`;
+  const showIcon = item.status !== 'todo';
+  const locked = item.status === 'locked' || !onOpen;
+  const actionLabel = item.kind === 'category' ? (item.status === 'done' ? '再練習' : '去練習') : '開啟';
+  const cls = `progress-item ${item.status}${showIcon ? ' has-icon' : ''}`;
+  const body = (
+    <>
+      {showIcon && <span className="progress-item-icon"><StatusIcon status={item.status} optional={optional} /></span>}
+      <span className="progress-item-text">
+        <strong>{item.title}</strong>
+        <small>{statusText}</small>
+      </span>
+      {!locked && <span className="progress-item-action" aria-hidden="true">{actionLabel} ›</span>}
+    </>
+  );
+  if (locked) return <div className={cls}>{body}</div>;
+  return <button type="button" className={`${cls} progress-item-button`} onClick={() => onOpen(item)} aria-label={`${item.title}，${statusText}，${actionLabel}`}>{body}</button>;
 }
-function ProgressDetails({ categories, activities, optionalActivities, threshold }: { categories: any[]; activities: any[]; optionalActivities: any[]; threshold: number }) {
+function ProgressDetails({ categories, activities, optionalActivities, chapterActivities = [], threshold, onOpenItem }: { categories: any[]; activities: any[]; optionalActivities: any[]; chapterActivities?: any[]; threshold: number; onOpenItem?: (item: any) => void }) {
   const doneCategories = categories.filter((item) => item.status === 'done'), openCategories = categories.filter((item) => item.status !== 'done');
-  const phases = [['pre', '課前'], ['class', '課堂'], ['post', '課後']] as const;
+  const phases = [
+    ['pre', studentPhaseLabel('before', chapterActivities)],
+    ['class', studentPhaseLabel('during', chapterActivities)],
+    ['post', studentPhaseLabel('after', chapterActivities)],
+  ] as const;
   return <div className="progress-details">
     <h4>題目分類 <small>門檻 {threshold} 分・只有完整測驗計分</small></h4>
-    {openCategories.map((item) => <ProgressItem key={item.id} item={item} />)}
-    {!!doneCategories.length && <details className="completed-items"><summary>已達標 {doneCategories.length} 個：{doneCategories.map((item) => `${item.title} ${item.best}`).join('、')} <ChevronDown size={16} aria-hidden="true" /></summary>{doneCategories.map((item) => <ProgressItem key={item.id} item={item} />)}</details>}
+    {openCategories.map((item) => <ProgressItem key={item.id} item={item} onOpen={onOpenItem} />)}
+    {!!doneCategories.length && <details className="completed-items"><summary>已達標 {doneCategories.length} 個：{doneCategories.map((item) => `${item.title} ${item.best}`).join('、')} <ChevronDown size={16} aria-hidden="true" /></summary>{doneCategories.map((item) => <ProgressItem key={item.id} item={item} onOpen={onOpenItem} />)}</details>}
     <h4>學習活動</h4>
     {phases.map(([phase, label]) => {
       const items = activities.filter((item) => item.phase === phase);
       if (!items.length) return null;
       const done = items.filter((item) => item.status === 'done').length;
-      if (done === items.length) return <details className="completed-items activity-phase" key={phase}><summary>{label}・{items.length} 項都完成 <ChevronDown size={16} aria-hidden="true" /></summary>{items.map((item) => <ProgressItem key={item.id} item={item} />)}</details>;
+      if (done === items.length) return <details className="completed-items activity-phase" key={phase}><summary>{label}・{items.length} 項都完成 <ChevronDown size={16} aria-hidden="true" /></summary>{items.map((item) => <ProgressItem key={item.id} item={item} onOpen={onOpenItem} />)}</details>;
       const complete = items.filter((item) => item.status === 'done'), pending = items.filter((item) => item.status !== 'done');
-      return <section className="activity-phase" key={phase}><h5>{label}・{done} / {items.length} 完成</h5>{pending.map((item) => <ProgressItem key={item.id} item={item} />)}{!!complete.length && <details className="completed-items"><summary>已完成 {complete.length} 項 <ChevronDown size={16} aria-hidden="true" /></summary>{complete.map((item) => <ProgressItem key={item.id} item={item} />)}</details>}</section>;
+      return <section className="activity-phase" key={phase}><h5>{label}・{done} / {items.length} 完成</h5>{pending.map((item) => <ProgressItem key={item.id} item={item} onOpen={onOpenItem} />)}{!!complete.length && <details className="completed-items"><summary>已完成 {complete.length} 項 <ChevronDown size={16} aria-hidden="true" /></summary>{complete.map((item) => <ProgressItem key={item.id} item={item} onOpen={onOpenItem} />)}</details>}</section>;
     })}
-    {!!optionalActivities.length && <details className="optional-activities"><summary>選做（不計完成度）・{optionalActivities.length} 項活動，看過 {optionalActivities.filter((item) => item.status !== 'todo').length} 項</summary>{optionalActivities.map((item) => <ProgressItem key={item.id} item={item} optional />)}</details>}
+    {!!optionalActivities.length && <details className="optional-activities"><summary>選做（不計完成度）・{optionalActivities.length} 項活動，看過 {optionalActivities.filter((item) => item.status !== 'todo').length} 項</summary>{optionalActivities.map((item) => <ProgressItem key={item.id} item={item} optional onOpen={onOpenItem} />)}</details>}
   </div>;
 }
-function PracticePanel({ units, threshold, progress, busy, start, route }: { units: Unit[]; threshold: number; progress: Progress; busy: boolean; start: (m: Mode, n?: number, target?: Unit) => Promise<void>; route: (path: string) => void }) {
+function PracticePanel({ units, threshold, progress, busy, start, route, focusId = '' }: { units: Unit[]; threshold: number; progress: Progress; busy: boolean; start: (m: Mode, n?: number, target?: Unit) => Promise<void>; route: (path: string) => void; focusId?: string }) {
   const published = units.filter((unit) => !!unit.bankVersion);
   const state = (unit: Unit) => itemStatusForCategory({ ...unit, threshold }, progress).status;
   const incomplete = published.filter((unit) => state(unit) !== 'done').sort((a, b) => (state(a) === 'partial' ? 0 : 1) - (state(b) === 'partial' ? 0 : 1));
   const complete = published.filter((unit) => state(unit) === 'done');
   const optionalChapter = published.length > 0 && published.every((unit) => !unit.required);
   const [openMenu, setOpenMenu] = useState('');
-  return <><div className="practice-summary"><strong>分類達標 {complete.length} / {published.length}</strong><strong>達標門檻 {threshold} 分</strong></div><p className="muted practice-note"><b>計分：</b>只有完整測驗計入最高分。<br /><b>練習：</b>閃卡、抽題、錯題都不影響完成度，想用哪種就用哪種。</p>{incomplete.length > 0 && <PracticeSection title="還沒達標" units={incomplete} threshold={threshold} progress={progress} busy={busy} start={start} route={route} openMenu={openMenu} setOpenMenu={setOpenMenu} muted={optionalChapter} />}{complete.length > 0 && <PracticeSection title="已達標" units={complete} threshold={threshold} progress={progress} busy={busy} start={start} route={route} openMenu={openMenu} setOpenMenu={setOpenMenu} collapseOnMobile muted={optionalChapter} />}</>;
+  useEffect(() => { setOpenMenu(focusId || ''); }, [focusId]);
+  const focusedUnit = focusId ? published.find((unit) => unit.id === focusId) : undefined;
+  const otherUnits = focusedUnit ? [...incomplete, ...complete].filter((unit) => unit.id !== focusedUnit.id) : [];
+  return <><div className="practice-summary"><strong>分類達標 {complete.length} / {published.length}</strong><strong>達標門檻 {threshold} 分</strong></div><p className="muted practice-note"><b>計分：</b>只有完整測驗計入最高分。<br /><b>練習：</b>閃卡、抽題、錯題都不影響完成度，想用哪種就用哪種。</p>{focusedUnit ? <><PracticeRow key={focusedUnit.id} unit={focusedUnit} threshold={threshold} progress={progress} busy={busy} start={start} route={route} menuOpen={openMenu === focusedUnit.id} setMenuOpen={(value) => setOpenMenu(value ? focusedUnit.id : '')} muted={optionalChapter} />{otherUnits.length > 0 && <PracticeSection key={`other:${focusedUnit.id}`} title="其他主題" units={otherUnits} threshold={threshold} progress={progress} busy={busy} start={start} route={route} openMenu={openMenu} setOpenMenu={setOpenMenu} defaultCollapsed muted={optionalChapter} />}</> : <>{incomplete.length > 0 && <PracticeSection title="還沒達標" units={incomplete} threshold={threshold} progress={progress} busy={busy} start={start} route={route} openMenu={openMenu} setOpenMenu={setOpenMenu} muted={optionalChapter} />}{complete.length > 0 && <PracticeSection title="已達標" units={complete} threshold={threshold} progress={progress} busy={busy} start={start} route={route} openMenu={openMenu} setOpenMenu={setOpenMenu} collapseOnMobile muted={optionalChapter} />}</>}</>;
 }
-function PracticeSection({ title, units, threshold, progress, busy, start, route, muted = false, collapseOnMobile = false, openMenu, setOpenMenu }: { title: string; units: Unit[]; threshold: number; progress: Progress; busy: boolean; start: (m: Mode, n?: number, target?: Unit) => Promise<void>; route: (path: string) => void; muted?: boolean; collapseOnMobile?: boolean; openMenu: string; setOpenMenu: (id: string) => void }) {
-  const [open, setOpen] = useState(() => !(collapseOnMobile && typeof matchMedia !== 'undefined' && matchMedia('(max-width: 600px)').matches));
-  return <section className={`practice-section ${muted ? 'optional-chapter' : ''}`}><button className="practice-section-heading" aria-expanded={open} aria-label={`${open ? '收合' : '展開'}${title}`} onClick={() => setOpen(!open)}><h3>{title}（{units.length}）</h3>{open ? <ChevronUp size={18} /> : <ChevronDown size={18} />}</button>{open && units.map((unit) => <PracticeRow key={unit.id} unit={unit} threshold={threshold} progress={progress} busy={busy} start={start} route={route} menuOpen={openMenu === unit.id} setMenuOpen={(value) => setOpenMenu(value ? unit.id : '')} muted={muted} />)}</section>;
+function PracticeSection({ title, units, threshold, progress, busy, start, route, muted = false, collapseOnMobile = false, defaultCollapsed = false, openMenu, setOpenMenu }: { title: string; units: Unit[]; threshold: number; progress: Progress; busy: boolean; start: (m: Mode, n?: number, target?: Unit) => Promise<void>; route: (path: string) => void; muted?: boolean; collapseOnMobile?: boolean; defaultCollapsed?: boolean; openMenu: string; setOpenMenu: (id: string) => void }) {
+  const [open, setOpen] = useState(() => !defaultCollapsed && !(collapseOnMobile && typeof matchMedia !== 'undefined' && matchMedia('(max-width: 600px)').matches));
+  return <section className={`practice-section ${muted ? 'optional-chapter' : ''}`}><button className="practice-section-heading" aria-expanded={open} aria-label={`${open ? '收合' : '展開'}${title}（${units.length}）`} onClick={() => setOpen(!open)}><h3>{title}（{units.length}）</h3>{open ? <ChevronUp size={18} /> : <ChevronDown size={18} />}</button>{open && units.map((unit) => <PracticeRow key={unit.id} unit={unit} threshold={threshold} progress={progress} busy={busy} start={start} route={route} menuOpen={openMenu === unit.id} setMenuOpen={(value) => setOpenMenu(value ? unit.id : '')} muted={muted} />)}</section>;
 }
 function PracticeRow({ unit, threshold, progress, busy, start, route, menuOpen, setMenuOpen, muted = false }: { unit: Unit; threshold: number; progress: Progress; busy: boolean; start: (m: Mode, n?: number, target?: Unit) => Promise<void>; route: (path: string) => void; menuOpen: boolean; setMenuOpen: (value: boolean) => void; muted?: boolean }) {
   const go = (mode: Mode, suffix: string, n?: number) => { route(`/unit/${encodeURIComponent(unit.id)}${suffix}`); void start(mode, n, unit); };
@@ -629,7 +756,7 @@ function PracticeRow({ unit, threshold, progress, busy, start, route, menuOpen, 
   const onlyPractice = best < 0 && (attempted > 0 || wrong > 0);
   // best = -1 表示還沒有完整作答（抽題、錯題、綜合練習不計分），不能直接把哨兵值顯示給學生。
   const bestLabel = best < 0 ? '尚未完整作答' : `${best}`;
-  if (isReviewUnit(unit)) return <div className="practice-row"><div className="practice-row-title"><strong>{unit.title}</strong><span className="muted">作業・複習考｜每次 {unit.review!.drawCount} 題</span></div><div className="practice-row-score"><span>最高分 {bestLabel} / 門檻 {threshold}</span>{passed && <span className="badge green">{isOverdue(unit, progress.units[unit.id]) ? '逾期完成' : '已達標'}</span>}</div><button className="practice-full" disabled={busy} onClick={() => go('quiz', '/quiz?mode=full')}>開始作答（{unit.review!.drawCount} 題）</button><button className="practice-wrong" disabled={busy} onClick={() => route(`/unit/${encodeURIComponent(unit.id)}/wrongcards`)}>錯題複習（{due} 題）</button>{today > 0 && <small>另有 {today} 題今天剛錯，明天起可重做</small>}</div>;
+  if (isReviewUnit(unit)) return <div className="practice-row" id={`practice-${unit.id}`}><div className="practice-row-title"><strong>{unit.title}</strong><span className="muted">作業・複習考｜每次 {unit.review!.drawCount} 題</span></div><div className="practice-row-score"><span>最高分 {bestLabel} / 門檻 {threshold}</span>{passed && <span className="badge green">{isOverdue(unit, progress.units[unit.id]) ? '逾期完成' : '已達標'}</span>}</div><button className="practice-full" disabled={busy} onClick={() => go('quiz', '/quiz?mode=full')}>開始作答（{unit.review!.drawCount} 題）</button><button className="practice-wrong" disabled={busy} onClick={() => route(`/unit/${encodeURIComponent(unit.id)}/wrongcards`)}>錯題複習（{due} 題）</button>{today > 0 && <small>另有 {today} 題今天剛錯，明天起可重做</small>}</div>;
   const scoreHint = passed ? '已達標' : best >= 0 ? `還差 ${threshold - best} 分` : onlyPractice ? '只做過練習' : '還沒開始';
   return <div className={`practice-row ${muted ? 'optional-chapter' : ''} status-${passed ? 'done' : onlyPractice || best >= 0 ? 'partial' : 'todo'}`} id={`practice-${unit.id}`}>
     <StatusIcon status={passed ? 'done' : onlyPractice || best >= 0 ? 'partial' : 'todo'} />
@@ -1016,7 +1143,7 @@ function Socratic({ q }: { q: Question }) {
 export function FirstUseTips({ courseId, uid }: { courseId: string; uid: string }) {
   const key = `course-guide-seen:${courseId}:${uid}`;
   const [step, setStep] = useState(() => { try { return localStorage.getItem(key) ? -1 : 0; } catch { return 0; } });
-  const cards = [ ['待辦在哪裡', '首頁「待辦」列出還沒達標的分類與未完成的必做活動，點一下就能前往。'], ['單元頁的分頁', '依課前、課堂、課後與練習分頁，查看活動卡上的必做／選做標示。'], ['完成度怎麼算', '每個題目分類的完整測驗最高分達門檻，加上全部必做活動完成，單元才算完成；閃卡與練習不計分。'] ];
+  const cards = [ ['待辦在哪裡', '首頁「待辦」列出還沒達標的分類與未完成的必做活動，點一下就能前往。'], ['單元頁的分頁', '依有內容的分頁（課前、課堂、資訊圖表／課後與練習）查看活動卡上的必做／選做標示。'], ['完成度怎麼算', '每個題目分類的完整測驗最高分達門檻，加上全部必做活動完成，單元才算完成；閃卡與練習不計分。'] ];
   const dismiss = () => { try { localStorage.setItem(key, '1'); } catch {} setStep(-1); };
   if (step < 0) return null;
   return <section className="panel first-use-tips" aria-label="首次使用提示"><span>{step + 1} / 3</span><h2>{cards[step][0]}</h2><p>{cards[step][1]}</p><div className="actions"><button onClick={dismiss}>略過提示</button><button className="primary" onClick={() => step === 2 ? dismiss() : setStep(step + 1)}>{step === 2 ? '開始使用' : '下一張'}</button></div></section>;

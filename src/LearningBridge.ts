@@ -1,6 +1,7 @@
 import type { API } from './service';
 import { LearningEvent, validEvent } from '../shared/learning';
 import { eventBatcher } from './EventBatcher';
+import { markCourseMaterialStale } from './updateActivity';
 // One authenticated student's pending events; no identity is passed into the iframe.
 export function learningBridge(api: API, context: { courseId: string; unitId: string; chapterName?: string; activityId: string; materialVersion: string; uid: string }, changed: (message: string) => void, completed: () => void, sessionId?: string) {
   if (api.preview) return {
@@ -17,7 +18,16 @@ export function learningBridge(api: API, context: { courseId: string; unitId: st
   const batch = eventBatcher<LearningEvent>({
     key: `learning-v1:${context.uid}:${context.courseId}:${context.chapterName ? `chapter:${context.chapterName}` : context.unitId}:${context.activityId}:${context.materialVersion}`,
     valid: validEvent,
-    send: async (events) => (await api.call<{ accepted: string[] }>('saveLearningEvents', { ...context, events })).accepted,
+    send: async (events) => {
+      try {
+        return (await api.call<{ accepted: string[] }>('saveLearningEvents', { ...context, events })).accepted;
+      } catch (error) {
+        if (String((error as { message?: string })?.message || '').includes('教材版本已更新')) {
+          markCourseMaterialStale(context.courseId);
+        }
+        throw error;
+      }
+    },
     pending: () => changed(unsaved ? UNSAVED : '紀錄待同步'),
     saved: (events, remaining) => {
       if (events.some((e) => e.type === 'completed')) completed();

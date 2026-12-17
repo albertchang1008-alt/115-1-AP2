@@ -28,6 +28,15 @@
   white-space: normal;
   max-width: 100%;
 }
+.platform-update-done-text {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 5px 8px;
+  font-size: calc(18px * var(--font-scale, 1));
+  line-height: 1.6;
+  color: inherit;
+}
 .platform-update-action:disabled {
   opacity: 1;
   cursor: default;

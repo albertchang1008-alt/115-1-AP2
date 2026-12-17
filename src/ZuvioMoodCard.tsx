@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useUpdateProtection } from './updateActivity';
 import {
   MOOD_QUESTION,
   MOOD_STUDENT_STATES,
@@ -84,6 +85,7 @@ export function ZuvioMoodOverlay({
       ? { mood: prompt.myMood, feedback: prompt.feedback || '' }
       : null,
   );
+  useUpdateProtection(Boolean(prompt.active && prompt.sittingId && !done));
 
   if (!prompt.active || !prompt.sittingId) return null;
 

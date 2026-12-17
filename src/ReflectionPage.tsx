@@ -12,6 +12,7 @@ import {
   validateReflectionAnswers,
 } from '../shared/reflection';
 import type { API } from './service';
+import { useUpdateProtection } from './updateActivity';
 import { useVisibleInterval } from './useVisibleInterval';
 
 export function ReflectionPage({
@@ -97,6 +98,7 @@ export function ReflectionPage({
   }, [key, retry]);
   const canEdit = reflectionCanEdit(config, dueAt, !!saved, now),
     readOnly = !canEdit || (!!saved && !editing);
+  useUpdateProtection(!readOnly && (busy || changed.current || Object.values(answers).some((v) => v.length > 0)));
   const update = (id: string, value: string) => {
     changed.current = true;
     setError('');

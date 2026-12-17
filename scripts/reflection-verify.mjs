@@ -82,7 +82,7 @@ export async function verifyReflection(screenshots = false) {
         // Actual CourseEditor -> saveCourse -> publishCourse.
         await page.getByRole('button', { name: '新增活動', exact: true }).first().click();
         const dialog = page.getByRole('dialog', { name: '新增活動' });
-        await dialog.getByRole('radio', { name: '課後練習' }).click();
+        await dialog.getByRole('radio', { name: '課後（學生端顯示：資訊圖表）' }).click();
         await dialog.locator('select').first().selectOption('reflection');
         await dialog.locator('select').last().selectOption('true');
         await dialog.getByRole('button', { name: '建立', exact: true }).click();
