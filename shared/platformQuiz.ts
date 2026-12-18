@@ -35,6 +35,8 @@ export interface QuizMonitorStudent {
   startedRound?: number;
   submittedRound?: number;
   extendedSeconds?: number;
+  /** 補考輪的開始時間（個人計時）。 */
+  startedAt?: number;
 }
 
 export interface QuizMonitor {
@@ -44,6 +46,7 @@ export interface QuizMonitor {
   deadline: number;
   finalDeadline: number;
   makeupIds: string[];
+  baseSeconds?: number;
   prep: 'none' | 'pending' | 'complete' | 'incomplete';
   students: Record<string, QuizMonitorStudent>;
 }
@@ -88,7 +91,7 @@ export interface QuizStudentView {
 
 export interface QuizMoodResponse { mood: MoodCode; feedback: string }
 
-export type TeacherQuizSubTab = 'classes' | 'make' | 'exams' | 'report';
+export type TeacherQuizSubTab = 'classes' | 'make' | 'exams' | 'report' | 'summary' | 'export';
 export type TeacherQuizOrigin = 'classes' | 'exams' | 'link';
 export interface TeacherQuizRoute {
   courseId?: string;
@@ -122,7 +125,7 @@ export function parseTeacherQuizHash(hash: string): TeacherQuizRoute | null {
   const sittingId = q.get('sittingId') || '';
   return {
     ...(q.get('course') ? { courseId: q.get('course')! } : {}),
-    ...(sub === 'classes' || sub === 'make' || sub === 'exams' || sub === 'report' ? { subTab: sub } : {}),
+    ...(sub === 'classes' || sub === 'make' || sub === 'exams' || sub === 'report' || sub === 'summary' || sub === 'export' ? { subTab: sub } : {}),
     ...(q.get('classId') ? { classId: q.get('classId')! } : {}),
     ...(examId && !/[/?#]/.test(examId) ? { examId } : {}),
     ...(sittingId && quizSittingId.test(sittingId) ? { sittingId } : {}),

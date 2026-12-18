@@ -10,6 +10,7 @@ import { MoodLineIcon } from './ZuvioMoodCard';
 import FontSizePicker from './FontSizePicker';
 import { useUpdateProtection } from './updateActivity';
 import { useVisibleInterval } from './useVisibleInterval';
+import { useWindowContext } from './singleWindow';
 
 type Answers = Record<string, string>;
 export const quizDuration = (seconds: number) => [Math.floor(seconds / 60), seconds % 60]
@@ -217,6 +218,7 @@ function QuizRun({ api, courseId, sittingId, deep, signal, retry, recheck, close
   api: API; courseId: string; sittingId: string; deep: boolean; signal: QuizSignal | null; retry: number; recheck: () => void; closePending?: () => void; onSwitchAccount?: () => void;
 }) {
   const transport = useMemo(() => quizStudent(api, courseId, sittingId), [api, courseId, sittingId]);
+  useWindowContext({ kind: 'quiz', sittingId });
   const [view, setView] = useState<QuizStudentView>();
   const [busy, setBusy] = useState(false);
   const [saving, setSaving] = useState(false);

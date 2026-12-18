@@ -177,7 +177,7 @@ export function createPlatformQuizHandlers(db: Firestore, access: CallAccess, op
     tx.set(ref, quiz);
     tx.set(monitorFor(ref), {
       state: quiz.state, ctl: quiz.ctl, round: quiz.round, deadline: quiz.deadline,
-      finalDeadline: quiz.finalDeadline, makeupIds: quiz.makeupIds,
+      finalDeadline: quiz.finalDeadline, makeupIds: quiz.makeupIds, baseSeconds: quiz.baseSeconds,
     }, { merge: true });
     // 補考輪走個人收件匣，不佔用班級訊號；同班可同時有多個補考輪，也不影響全班正式場。
     if (quiz.round === 0) tx.set(signalFor(quiz), { sittingId: ref.id, state: quiz.state, deadline: quiz.deadline });
@@ -188,8 +188,12 @@ export function createPlatformQuizHandlers(db: Firestore, access: CallAccess, op
   }
   // Each student writes independent fields. A delayed start cannot overwrite the submitted field.
   async function mirrorSession(ref: DocumentReference, session: Session) {
-    const field = new FieldPath('students', session.studentId, session.state === 'active' ? 'startedRound' : 'submittedRound');
-    await monitorFor(ref).update(field, session.round).catch(monitorFailure);
+    const active = session.state === 'active';
+    const field = new FieldPath('students', session.studentId, active ? 'startedRound' : 'submittedRound');
+    // 補考監看用開始時間算每人剩餘時間。
+    await (active
+      ? monitorFor(ref).update(field, session.round, new FieldPath('students', session.studentId, 'startedAt'), session.startedAt)
+      : monitorFor(ref).update(field, session.round)).catch(monitorFailure);
   }
 
   function sessionView(

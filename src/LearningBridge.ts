@@ -2,6 +2,7 @@ import type { API } from './service';
 import { LearningEvent, validEvent } from '../shared/learning';
 import { eventBatcher } from './EventBatcher';
 import { markCourseMaterialStale } from './updateActivity';
+import { currentWindowClaim } from './singleWindow';
 // One authenticated student's pending events; no identity is passed into the iframe.
 export function learningBridge(api: API, context: { courseId: string; unitId: string; chapterName?: string; activityId: string; materialVersion: string; uid: string }, changed: (message: string) => void, completed: () => void, sessionId?: string) {
   if (api.preview) return {
@@ -20,7 +21,8 @@ export function learningBridge(api: API, context: { courseId: string; unitId: st
     valid: validEvent,
     send: async (events) => {
       try {
-        return (await api.call<{ accepted: string[] }>('saveLearningEvents', { ...context, events })).accepted;
+        const claim = currentWindowClaim();
+        return (await api.call<{ accepted: string[] }>('saveLearningEvents', { ...context, events, ...(claim ? { window: claim } : {}) })).accepted;
       } catch (error) {
         if (String((error as { message?: string })?.message || '').includes('教材版本已更新')) {
           markCourseMaterialStale(context.courseId);
