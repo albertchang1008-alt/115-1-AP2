@@ -5,7 +5,8 @@ import { newWindowId, type DisplacedContext, type WindowClaim } from '../shared/
 
 /**
  * 帳號單一視窗（1.18.0，features.singleWindow）。
- * 每個分頁有自己的視窗代碼（存在 sessionStorage，重新整理沿用）；開啟時向後端登記為「目前有效」。
+ * 每次載入頁面產生新的視窗代碼並向後端登記為「目前有效」。重新整理時舊頁面已關閉，不會被記成多視窗；
+ * 不存 sessionStorage，避免「複製分頁」讓兩個分頁共用同一代碼。
  * 其他分頁監聽 presence/{uid} 發現被取代，就蓋上全頁遮罩，並回報一次「多視窗」。
  */
 let claim: WindowClaim | undefined;
@@ -24,18 +25,6 @@ export function useWindowContext(next: DisplacedContext | null) {
     return () => { if (JSON.stringify(context) === key) context = { kind: 'other' }; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
-}
-
-function storedWindowId() {
-  try {
-    const old = sessionStorage.getItem('single-window-id');
-    if (old && /^[A-Za-z0-9_-]{8,64}$/.test(old)) return old;
-    const id = newWindowId();
-    sessionStorage.setItem('single-window-id', id);
-    return id;
-  } catch {
-    return newWindowId();
-  }
 }
 
 type Props = { api: API; courseId: string; uid: string; enabled: boolean };
@@ -69,7 +58,7 @@ export function SingleWindowGuard({ api, courseId, uid, enabled }: Props) {
 
   useEffect(() => {
     if (!enabled || !firestore) { claim = undefined; return; }
-    id.current = storedWindowId();
+    id.current = newWindowId();
     let stop = () => {};
     let channel: BroadcastChannel | undefined;
     const lose = () => {
