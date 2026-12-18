@@ -11,8 +11,9 @@ import { isTestClass } from '../shared/answerIntegrity';
 import type { API } from './service';
 import { warmCallables } from './warmCallables';
 import { SAMPLE_POOL } from '../shared/zuvioSamplePool';
+import { ExamCenterExport, ExamCenterSummary } from './ExamCenterTeacher';
 
-type Tab = 'classes' | 'make' | 'exams' | 'report';
+type Tab = 'classes' | 'make' | 'exams' | 'report' | 'summary' | 'export';
 const uuid = () => (crypto as any).randomUUID?.() || 'x' + Math.random().toString(16).slice(2);
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 const pct = (x: number) => Math.round(x * 100) + '%';
@@ -242,7 +243,7 @@ export default function ZuvioExams({ api, notify = () => {}, moodEnabled = true,
     reloadDirectory();
   };
   const tabs: [Tab, string][] = platform
-    ? [['classes', '班級小考'], ['make', '出題'], ['exams', '考卷與場次']]
+    ? [['classes', '班級小考'], ['make', '出題'], ['exams', '考卷與場次'], ['summary', '成績總表與補考'], ['export', '班級匯出']]
     : [['make', '出題'], ['exams', '考卷與場次'], ['report', '報表']];
   const resolvingActiveSitting = Boolean(platform && activeSitting && !activeSitting.row);
   const showingPlatformControl = Boolean(
@@ -312,6 +313,8 @@ export default function ZuvioExams({ api, notify = () => {}, moodEnabled = true,
         setOpen={(id) => { setOpenExam(id); syncHash('exams', '', id); }}
         onManageSitting={platform ? openSittingFromExam : undefined} />}
       {tab === 'report' && <Report api={api} initial={openExam} moodEnabled={moodEnabled} />}
+      {tab === 'summary' && platform && !activeSitting && <ExamCenterSummary api={platform.api} courseId={platform.courseId} notify={notify} />}
+      {tab === 'export' && platform && !activeSitting && <ExamCenterExport api={platform.api} courseId={platform.courseId} notify={notify} />}
     </div>
   );
 }

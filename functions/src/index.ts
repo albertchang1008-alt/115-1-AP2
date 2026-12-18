@@ -19,11 +19,13 @@ import { appendWrongCarry, wrongCarryDrop, CarryResult } from '../../shared/wron
 import { parseRosterSheet, parseBankSheet, looksLikeBankSheet } from '../../shared/sheets';
 import { validEvent, type LearningEvent } from '../../shared/learning';
 import { saveLearningBatch } from './learningBatches';
+import { readWindowClaim } from '../../shared/singleWindow';
+import { quizSittingId as quizSittingIdPattern } from '../../shared/platformQuiz';
 import { createActivityHistoryHandlers } from './activityHistory';
 import { bumpLiveSignal, liveSignalRef, writeSignalInTx } from './liveSignals';
 import { positiveCache } from './learningAccessCache';
 import { initializeApp } from 'firebase-admin/app';
-import { getFirestore, FieldValue, Timestamp } from 'firebase-admin/firestore';
+import { getFirestore, FieldValue, FieldPath, Timestamp } from 'firebase-admin/firestore';
 import { getStorage } from 'firebase-admin/storage';
 import { onRequest, HttpsError } from 'firebase-functions/v2/https';
 import { onCall, measure } from './callable';
@@ -1563,7 +1565,45 @@ export const saveLearningEvents = onCall('saveLearningEvents', options, async (r
       ...(info.completed ? { activityUpdatedAt: at, activities: { [key]: { position: 1, completed: true } } } : {}),
       activityHistory: { [key]: info.history },
     }, { merge: true });
-  });
+  }, c.features?.singleWindow === true ? readWindowClaim(req.data.window) : undefined);
+});
+
+// ---------- 帳號單一視窗（1.18.0，features.singleWindow） ----------
+/** 學生開新視窗時登記為有效視窗；舊視窗監聽 presence/{uid} 發現被取代就蓋上遮罩。 */
+export const claimWindow = onCall('claimWindow', options, async (req) => {
+  const { p, c } = await access(req, req.data?.courseId, false, learningAccessCache);
+  if (p.teacher || c.features?.singleWindow !== true) return { enabled: false };
+  const windowId = req.data.windowId;
+  if (!readWindowClaim({ id: windowId, since: 1 })) fail('視窗代碼格式錯誤');
+  const since = Date.now();
+  await db.doc(`presence/${p.uid}`).set({ windowId, since, courseId: req.data.courseId }, { merge: true });
+  return { enabled: true, since };
+});
+/** 舊視窗被取代時回報一次（只當線索，不扣分）。 */
+export const windowDisplaced = onCall('windowDisplaced', options, async (req) => {
+  const courseId = req.data?.courseId;
+  const { p, c } = await access(req, courseId, false, learningAccessCache);
+  if (p.teacher || c.features?.singleWindow !== true) return { ok: true };
+  const ctx = req.data.context || {};
+  const now = Date.now();
+  if (ctx.kind === 'quiz' && typeof ctx.sittingId === 'string' && quizSittingIdPattern.test(ctx.sittingId) && p.studentId) {
+    const quiz = db.doc(`courses/${code(courseId)}/platformQuizzes/${ctx.sittingId}`);
+    const sr = quiz.collection('sessions').doc(p.studentId);
+    await db.runTransaction(async (tx) => {
+      const [control, stored] = await tx.getAll(quiz, sr);
+      const q = control.data(), s = stored.data();
+      if (!q || !s || s.uid !== p.uid || s.state !== 'active' || s.round !== q.round) return;
+      const n = (s.multiWindow || 0) + 1;
+      tx.update(sr, { multiWindow: n });
+      tx.update(quiz.collection('monitor').doc('summary'), new FieldPath('students', p.studentId, 'multiWindow'), n);
+    });
+  } else if (ctx.kind === 'material' && typeof ctx.key === 'string' && /^[^/]{1,200}$/.test(ctx.key)) {
+    await db.doc(`courses/${code(courseId)}/progress/${p.uid}`).set({
+      windowSwitches: { [ctx.key]: FieldValue.increment(1) }, windowSwitchedAt: now,
+    }, { merge: true });
+  }
+  await db.doc(`presence/${p.uid}`).set({ displaced: FieldValue.increment(1), displacedAt: now }, { merge: true });
+  return { ok: true };
 });
 export const getLearningDiagnostics = onCall('getLearningDiagnostics', options, async (req) => {
   const { c } = await access(req, req.data.courseId, true);
@@ -1625,5 +1665,6 @@ export const {
   zuvioCareList,
   zuvioExportCsv,
   quizGet, quizRecentMood, quizStart, quizSave, quizMood, quizLeave, quizTeacherGet, quizControl, quizExpireDue,
+  examCenterMakeup, examCenterSummary, examCenterRebuild, examCenterExport,
 } = createZuvioHandlers(db, classroomAccess, options);
 export const { attendanceClassCards, attendanceDeleteSession, attendanceRestoreSession, attendancePurgeDeleted, attendanceStart, attendanceControl, attendanceReopen, attendanceLive, attendanceCheckIn, attendanceCurrent, attendanceMine, attendanceSessions, attendanceRoster, attendanceSetStatus, attendanceBackfill, attendanceSummary, attendanceAuditLog, attendanceExport, attendanceMailConfig, attendanceConfirm, attendanceNotifyDrafts, attendanceMarkNotified, attendanceUndoNotified } = createAttendanceHandlers(db, classroomAccess, options);

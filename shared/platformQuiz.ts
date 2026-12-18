@@ -23,6 +23,8 @@ export interface QuizControl {
   finalDeadline: number;
   extensions: Record<string, number>;
   makeupIds: string[];
+  /** 補考學生的信箱（學號→小寫 Email），結算時清收件匣用；只存在教師限定的控制文件。 */
+  makeupEmails?: Record<string, string>;
   releasedRound: number;
   releasedAt: number;
   releasedAtByRound: Record<string, number>;
@@ -35,6 +37,12 @@ export interface QuizMonitorStudent {
   startedRound?: number;
   submittedRound?: number;
   extendedSeconds?: number;
+  /** 補考輪的開始時間（個人計時）。 */
+  startedAt?: number;
+  /** 補考輪已作答題數（只在補考輪更新，供補考監看）。 */
+  answered?: number;
+  /** 作答中被其他視窗取代的次數。 */
+  multiWindow?: number;
 }
 
 export interface QuizMonitor {
@@ -44,6 +52,8 @@ export interface QuizMonitor {
   deadline: number;
   finalDeadline: number;
   makeupIds: string[];
+  baseSeconds?: number;
+  itemCount?: number;
   prep: 'none' | 'pending' | 'complete' | 'incomplete';
   students: Record<string, QuizMonitorStudent>;
 }
@@ -88,7 +98,7 @@ export interface QuizStudentView {
 
 export interface QuizMoodResponse { mood: MoodCode; feedback: string }
 
-export type TeacherQuizSubTab = 'classes' | 'make' | 'exams' | 'report';
+export type TeacherQuizSubTab = 'classes' | 'make' | 'exams' | 'report' | 'summary' | 'export';
 export type TeacherQuizOrigin = 'classes' | 'exams' | 'link';
 export interface TeacherQuizRoute {
   courseId?: string;
@@ -122,7 +132,7 @@ export function parseTeacherQuizHash(hash: string): TeacherQuizRoute | null {
   const sittingId = q.get('sittingId') || '';
   return {
     ...(q.get('course') ? { courseId: q.get('course')! } : {}),
-    ...(sub === 'classes' || sub === 'make' || sub === 'exams' || sub === 'report' ? { subTab: sub } : {}),
+    ...(sub === 'classes' || sub === 'make' || sub === 'exams' || sub === 'report' || sub === 'summary' || sub === 'export' ? { subTab: sub } : {}),
     ...(q.get('classId') ? { classId: q.get('classId')! } : {}),
     ...(examId && !/[/?#]/.test(examId) ? { examId } : {}),
     ...(sittingId && quizSittingId.test(sittingId) ? { sittingId } : {}),

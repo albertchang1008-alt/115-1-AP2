@@ -104,13 +104,13 @@ const seed = [
   })) }],
   [db.doc('banks/' + [course, unit, bank].join('_') + '/grading/answers'), { answers }],
   ...Array.from({ length: 54 }, (_, i) => [db.doc('enrollments/' + course + '__' + student(i).email),
-    { courseId: course, classId: part, studentId: studentId(i), uid: student(i).uid, name: '合成學生 ' + i, enabled: true }]),
+    { courseId: course, classId: part, studentId: studentId(i), uid: student(i).uid, email: student(i).email, name: '合成學生 ' + i, enabled: true }]),
   [db.doc('enrollments/' + course + '__' + student(0, foreign).email),
-    { courseId: course, classId: foreign, studentId: 'SIM-foreign', uid: student(0, foreign).uid, name: '合成其他班級', enabled: true }],
+    { courseId: course, classId: foreign, studentId: 'SIM-foreign', uid: student(0, foreign).uid, email: student(0, foreign).email, name: '合成其他班級', enabled: true }],
   [db.doc('enrollments/' + course + '__' + student(0, third).email),
-    { courseId: course, classId: third, studentId: 'SIM-third', uid: student(0, third).uid, name: '合成第三班級', enabled: true }],
+    { courseId: course, classId: third, studentId: 'SIM-third', uid: student(0, third).uid, email: student(0, third).email, name: '合成第三班級', enabled: true }],
   [db.doc('enrollments/' + course + '__' + student(0, 'test').email),
-    { courseId: course, classId: 'test', studentId: 'SIM-test', uid: student(0, 'test').uid, name: '合成測試班學生', enabled: true }],
+    { courseId: course, classId: 'test', studentId: 'SIM-test', uid: student(0, 'test').uid, email: student(0, 'test').email, name: '合成測試班學生', enabled: true }],
 ];
 const env = await initializeTestEnvironment({
   projectId, firestore: { rules: fs.readFileSync(new URL('../firestore.rules', import.meta.url), 'utf8') },
@@ -293,7 +293,9 @@ try {
   const makeup = await call('quizStart', student(2), { sittingId: repeat.id, round: 1 });
   assert.equal(makeup.round, 1);
   current = await getTeacher(repeat.id);
-  assert.equal(current.quiz.deadline - current.quiz.openedAt, 600000);
+  assert.equal(current.quiz.deadline - current.quiz.openedAt, 7200 * 1000);
+  const makeupSession = (await controlRef(repeat.id).collection('sessions').doc(studentId(2)).get()).data();
+  assert.equal(makeup.deadline - makeupSession.startedAt, 600 * 1000);
   await call('quizSave', student(2), { sittingId: repeat.id, round: 1, seq: 1, answers, submit: true });
   await action(repeat.id, current.quiz, 'end');
   const round1 = await examRef(examId).get();
@@ -564,6 +566,100 @@ try {
     }
   }
   console.log('PASS phase-2 emulator checks: 3-class batch, add classes, withdraw, delete race, test isolation, archive restore');
+
+  // 第三段 Emulator 驗證（1.18.0 試務中心＋單一視窗）：
+  // 1) 同班 3 場同時開補考＋補考期間開全班正式場；一人補多份（自選順序、作答鎖、個人計時、斷線重整續答、單一視窗拒絕舊視窗）；
+  // 2) 全部交卷自動結算並移出收件匣；教師中途結束釋放作答鎖；開放時段到期與 quizExpireDue 自動收卷；
+  // 3) firestore.rules：quizInbox/{email} 與 presence/{uid} 僅本人可讀，他人與寫入一律拒。
+  const ecExamId = randomUUID();
+  await call('zuvioCreateExam', teacher, { examId: ecExamId, title: '試務中心補考回歸卷', answerMode: 'platform', score: 5, classIds: [part], items: qItems });
+  const ecSittings = [];
+  for (let idx = 0; idx < 4; idx++) {
+    ecSittings.push(await call('zuvioCreateSitting', teacher, {
+      examId: ecExamId, label: `EC場${idx + 1}`, date: `2026-12-1${idx + 1}`, classIds: [part], durationSeconds: 600,
+    }));
+  }
+  const [ec1, ec2, ec3, ecFormal] = ecSittings;
+  // 前 3 場正式考結算：SIM010 缺考 ec1/ec2/ec3，SIM011 缺考 ec1/ec3，SIM012 缺考 ec3；其餘全班（以 SIM000–SIM005 代表已考）作答交卷
+  for (const s of [ec1, ec2, ec3]) {
+    await open(s);
+    for (let i = 0; i <= 5; i++) {
+      await call('quizStart', student(i), { sittingId: s.id, round: 0 });
+      await call('quizSave', student(i), { sittingId: s.id, round: 0, seq: 1, answers, submit: true });
+    }
+    await action(s.id, (await getTeacher(s.id)).quiz, 'end');
+  }
+  // 同時開啟 3 場補考
+  const mkRes = await call('examCenterMakeup', teacher, {
+    windowSeconds: 3600,
+    groups: [
+      { sittingId: ec1.id, studentIds: [studentId(10), studentId(11)] },
+      { sittingId: ec2.id, studentIds: [studentId(10)] },
+      { sittingId: ec3.id, studentIds: [studentId(10), studentId(11), studentId(12)] },
+    ],
+  });
+  assert.deepEqual(mkRes.results.map((r) => r.ok), [true, true, true]);
+  // 補考期間同時開全班第 4 場正式場（不互相阻擋）
+  await open(ecFormal);
+  assert.equal((await assertSucceeds(getDoc(doc(studentDb, signalPath)))).data().sittingId, ecFormal.id);
+
+  // firestore.rules 檢查：quizInbox/{email} 與 presence/{uid} 僅本人可讀，他人與寫入皆拒
+  const inboxPath0 = `courses/${course}/quizInbox/${student(0).email}`;
+  const inboxPath10 = `courses/${course}/quizInbox/${student(10).email}`;
+  const student10Db = env.authenticatedContext(student(10).uid, token(student(10))).firestore();
+  await assertSucceeds(getDoc(doc(student10Db, inboxPath10)));
+  await assertFails(getDoc(doc(studentDb, inboxPath10)));
+  await assertFails(getDoc(doc(teacherDb, inboxPath10)));
+  await assertFails(setDoc(doc(student10Db, inboxPath10), { items: {} }));
+  await assertFails(getDocs(query(collection(student10Db, `courses/${course}/quizInbox`), limit(10))));
+  await db.doc(`presence/${student(10).uid}`).set({ windowId: 'winInit1234', since: 1000, courseId: course });
+  await assertSucceeds(getDoc(doc(student10Db, `presence/${student(10).uid}`)));
+  await assertFails(getDoc(doc(studentDb, `presence/${student(10).uid}`)));
+  await assertFails(getDoc(doc(teacherDb, `presence/${student(10).uid}`)));
+  await assertFails(setDoc(doc(student10Db, `presence/${student(10).uid}`), { windowId: 'hack12345', since: 9999 }));
+  await assertFails(getDocs(query(collection(student10Db, 'presence'), limit(10))));
+
+  // 一人補多份（SIM010 自選先補 ec2），作答鎖阻擋同時開 ec1，斷線重整續答＋單一視窗比對
+  const winOld = { id: 'winOldAAAA', since: 1000 };
+  const winNew = { id: 'winNewBBBB', since: 2000 };
+  const startEc2 = await call('quizStart', student(10), { sittingId: ec2.id, round: 1, window: winOld });
+  await assert.rejects(call('quizStart', student(10), { sittingId: ec1.id, round: 1, window: winOld }), /正在作答/);
+  const partialAns = { [startEc2.questions[0].id]: startEc2.questions[0].options[0].id };
+  await call('quizSave', student(10), { sittingId: ec2.id, round: 1, seq: 1, answers: partialAns, window: winOld });
+  // 模擬斷線重整續答並切換新視窗 winNew
+  const resumeEc2 = await call('quizStart', student(10), { sittingId: ec2.id, round: 1, window: winNew });
+  assert.deepEqual(resumeEc2.questions.map((q) => q.id), startEc2.questions.map((q) => q.id));
+  assert.deepEqual(resumeEc2.session.answers, partialAns);
+  await assert.rejects(call('quizSave', student(10), { sittingId: ec2.id, round: 1, seq: 2, answers, window: winOld }), /其他視窗/);
+  await call('quizSave', student(10), { sittingId: ec2.id, round: 1, seq: 2, answers, submit: true, window: winNew });
+  // SIM010 是 ec2 唯一補考者，交卷後自動結算並移出個人收件匣、釋放作答鎖
+  assert.equal((await getTeacher(ec2.id)).quiz.state, 'released');
+  assert.equal((await db.doc(`courses/${course}/quizLocks/${studentId(10)}`).get()).exists, false);
+  const inboxAfterEc2 = (await db.doc(inboxPath10).get()).data();
+  assert.equal(Boolean(inboxAfterEc2?.items?.[ec2.id]), false);
+  assert.equal(Boolean(inboxAfterEc2?.items?.[ec1.id]), true);
+
+  // 鎖釋放後 SIM010 開 ec1；教師中途結束 ec1 應立即釋放 SIM010 的作答鎖，使其能立即開 ec3
+  const startEc1 = await call('quizStart', student(10), { sittingId: ec1.id, round: 1, window: winNew });
+  const ec1Session = (await controlRef(ec1.id).collection('sessions').doc(studentId(10)).get()).data();
+  assert.equal(startEc1.deadline - ec1Session.startedAt, 600 * 1000);
+  await action(ec1.id, (await getTeacher(ec1.id)).quiz, 'end');
+  assert.equal((await getTeacher(ec1.id)).quiz.state, 'released');
+  assert.equal((await db.doc(`courses/${course}/quizLocks/${studentId(10)}`).get()).exists, false, '教師中途結束應釋放作答鎖');
+
+  // SIM010 與 SIM011 測試開放時段到期＋quizExpireDue 自動收卷（SIM012 未開始者逾期被拒）
+  await call('quizStart', student(10), { sittingId: ec3.id, round: 1, window: winNew });
+  await call('quizStart', student(11), { sittingId: ec3.id, round: 1 });
+  await controlRef(ec3.id).update({ deadline: Date.now() - 1000 });
+  await assert.rejects(call('quizStart', student(12), { sittingId: ec3.id, round: 1 }), /停止接受作答/);
+  await controlRef(ec3.id).update({ finalDeadline: Date.now() - 500 });
+  await handlers.quizExpireDue.run({});
+  assert.equal((await getTeacher(ec3.id)).quiz.state, 'released');
+  assert.equal((await db.doc(`courses/${course}/quizLocks/${studentId(10)}`).get()).exists, false, '到期自動收卷應釋放作答鎖');
+  assert.equal((await db.doc(`courses/${course}/quizLocks/${studentId(11)}`).get()).exists, false);
+  // 結尾清理 ecFormal（避免影響後續狀態）
+  await action(ecFormal.id, (await getTeacher(ecFormal.id)).quiz, 'end');
+  console.log('PASS phase-3 emulator checks: 1.18.0 multi-makeup, formal-during-makeup, locks, personal timing, resume, singleWindow, expireDue, rules');
 } finally {
   stop?.();
   await env.cleanup();

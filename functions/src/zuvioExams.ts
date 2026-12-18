@@ -10,6 +10,7 @@ import { featureAccess } from './features';
 import { liveSignalRef, writeSignalInTx } from './liveSignals';
 import { isTestClass } from '../../shared/answerIntegrity';
 import { createPlatformQuizHandlers, preparedQuiz, assertQuizClassSeparation } from './platformQuiz';
+import { createExamCenterHandlers } from './examCenter';
 import { platformScoreDistribution, quizSignalKey } from '../../shared/platformQuiz';
 import { reservedQuestionIds } from './assessments';
 import { Question, Unit, chapterActivityKey, chapterName, forClass, isReviewUnit, unitVisibility, safeId, safeCode } from '../../shared/model';
@@ -1047,6 +1048,7 @@ export function createZuvioHandlers(
         console.warn('zuvioImportResults cleanup deferred:', cleanupErr);
       }
     }
+    await centerOf().syncSitting(courseId, examId, sittingId).catch((err) => console.warn('examCenter summary sync deferred:', err));
     return { ok: true, matched: built.results.size };
   });
   async function clearPendingCleanup(ref: FirebaseFirestore.DocumentReference, sittingId: string, expectedRev: number) {
@@ -1117,8 +1119,13 @@ export function createZuvioHandlers(
       // 刪除交易已提交，保留 pendingCleanup: true，教師可於考卷頁直接重試清理，不得誤報失敗。
       console.warn('zuvioDeleteResults cleanup deferred:', cleanupErr);
     }
+    await centerOf().syncSitting(courseId, examId, sittingId).catch((err) => console.warn('examCenter summary sync deferred:', err));
     return { ok: true };
   });
+
+  // 試務中心（1.18.0）：延後建立，避免引用尚未宣告的輔助函式。
+  let center: ReturnType<typeof createExamCenterHandlers> | undefined;
+  const centerOf = () => (center ??= createExamCenterHandlers(db, options, { teacher, examRef, buildView, classRoster: classRosterDocs }));
 
   // ---------- 考前情緒（zuvioMood） ----------
   const PREP_CACHE_VERSION = 2;
@@ -2088,6 +2095,7 @@ export function createZuvioHandlers(
   });
 
   return {
+    ...centerOf().callables,
     ...createPlatformQuizHandlers(db, access, options, {
       async paper(courseId, exam, course) {
         const { view, explanations, masked } = await buildView(courseId, exam, await protectedIds(courseId, course));
@@ -2095,8 +2103,8 @@ export function createZuvioHandlers(
         return { ...view, explanations };
       },
       async roster(courseId, c, classes) {
-        return (await classRosterDocs(courseId, c, classes)).map(({ studentId, name, classId }) =>
-          ({ studentId, name, classId }));
+        return (await classRosterDocs(courseId, c, classes)).map(({ studentId, name, classId, email }) =>
+          ({ studentId, name, classId, email }));
       },
       prep: ensureSittingPrep,
       analysis: (paper, results, revision, gen, now) => ({

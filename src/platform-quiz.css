@@ -252,3 +252,19 @@
   .pq-qr-overlay { flex-direction: column; gap: 16px; }
   .pq-qr-overlay img { width: min(86vw, 70vh); }
 }
+
+/* 試務中心 1.18.0：學生「我的補考」與帳號單一視窗遮罩（閱讀規範：內文 ≥18px、按鈕 ≥44px、跟隨字級） */
+.makeup-inbox { margin: 14px 12px; padding: 16px; border: 2px solid #2375c6; border-radius: 14px; background: var(--surface, #fff); color: var(--ink, #213846); }
+.makeup-inbox h2 { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; font-size: calc(22px * var(--font-scale, 1)); }
+.makeup-inbox ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.makeup-inbox li { display: flex; flex-wrap: wrap; gap: 10px; justify-content: space-between; align-items: center; padding: 10px 0; border-top: 1px solid #d8e2ee; }
+.makeup-inbox li > div { display: grid; gap: 4px; min-width: 0; flex: 1 1 220px; font-size: calc(18px * var(--font-scale, 1)); line-height: 1.6; overflow-wrap: anywhere; }
+.makeup-inbox li a.button { min-height: 44px; display: inline-flex; align-items: center; font-size: calc(18px * var(--font-scale, 1)); }
+.makeup-inbox li a.button.primary { background: #174d82; color: #fff; border-color: #174d82; }
+.makeup-inbox-note { margin: 8px 0 0; font-size: calc(18px * var(--font-scale, 1)); line-height: 1.6; color: var(--ink, #213846); }
+.single-window-mask { position: fixed; inset: 0; z-index: 2147483000; background: rgba(15, 23, 42, .72); display: flex; align-items: center; justify-content: center; padding: 16px; }
+.single-window-card { max-width: 520px; width: 100%; background: var(--surface, #fff); color: var(--ink, #213846); border-radius: 16px; padding: 22px 18px; display: grid; gap: 14px; }
+.single-window-card h2 { margin: 0; font-size: calc(22px * var(--font-scale, 1)); line-height: 1.35; }
+.single-window-card p { margin: 0; font-size: calc(18px * var(--font-scale, 1)); line-height: 1.6; color: var(--ink, #213846); }
+.single-window-card button { min-height: 48px; font-size: calc(18px * var(--font-scale, 1)); background: #174d82; color: #fff; border-color: #174d82; }
+.single-window-error { color: var(--review-bad, #b3261e); }

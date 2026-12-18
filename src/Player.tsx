@@ -3,7 +3,8 @@ import { matchingGuideScope } from './matchingGuideScope';
 import { learningBridge } from './LearningBridge';
 import { useEffect, useRef, useState } from 'react';
 import { displayPreferences, fontScales } from '../shared/displayPrefs';
-import { Activity, Course, youtubeId, materialUrl } from '../shared/model';
+import { Activity, Course, youtubeId, materialUrl, chapterActivityKey } from '../shared/model';
+import { useWindowContext } from './singleWindow';
 let ytReady: Promise<void> | null = null;
 function loadYoutube() {
   if ((window as any).YT?.Player) return Promise.resolve();
@@ -161,6 +162,9 @@ export function HtmlMaterial({
     );
     sendDisplay();
   };
+  useWindowContext(interactive
+    ? { kind: 'material', key: chapterName ? chapterActivityKey(chapterName, activity.id) : `${unitId}_${activity.id}` }
+    : null);
   useEffect(() => {
     if (!interactive) return;
     const bridge = learningBridge(

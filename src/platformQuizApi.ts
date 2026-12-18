@@ -5,6 +5,8 @@ import {
   type QuizStudentView, type QuizMoodResponse,
 } from '../shared/platformQuiz';
 import type { MoodCode } from '../shared/zuvioExt';
+import type { QuizInbox } from '../shared/examCenter';
+import { currentWindowClaim } from './singleWindow';
 
 /** 即時監看讀取的切出事件上限（#73，原 80 筆在人多時會漏掉較早的離開）。需與 firestore.rules 一致。 */
 export const LIVE_EVENT_LIMIT = 500;
@@ -16,6 +18,8 @@ export interface QuizLive {
   recheck(courseId: string, classId: string): Promise<QuizSignal | null>;
   monitor(courseId: string, sittingId: string): Listener<QuizMonitor>;
   events(courseId: string, sittingId: string): Listener<LiveLeaveEvent[]>;
+  /** 學生「我的補考」收件匣（試務中心 1.18.0）。 */
+  inbox?(courseId: string, email: string): Listener<QuizInbox | null>;
 }
 
 function signalRef(courseId: string, classId: string) {
@@ -41,14 +45,24 @@ export const quizLive: QuizLive = {
     return onSnapshot(query(events, orderBy('at', 'desc'), limit(LIVE_EVENT_LIMIT)),
       (snap) => next(snap.docs.map((row) => ({ ...row.data(), id: row.id } as LiveLeaveEvent))), fail);
   },
+  inbox: (courseId, email) => (next, fail) => {
+    if (!firestore) throw Error('尚未設定小考連線');
+    return onSnapshot(doc(firestore, 'courses', courseId, 'quizInbox', email.toLowerCase()),
+      (snap) => next(snap.exists() ? snap.data() as QuizInbox : null), fail);
+  },
 };
 
 export interface QuizTeacherView {
   quiz: QuizControl;
   monitor: QuizMonitor;
-  scores?: { studentId: string; score: number; makeup: number; extendedSeconds: number; blankStart: boolean }[];
+  scores?: { studentId: string; score: number; makeup: number; extendedSeconds: number; blankStart: boolean; multiWindow?: number }[];
   /** 結束後（closing／released）才有：本場全部切出事件。 */
   events?: LiveLeaveEvent[];
+}
+/** 帳號單一視窗開啟時，寫入要帶上這個視窗的登記，後端才能拒絕被取代的舊視窗。 */
+function windowField() {
+  const claim = currentWindowClaim();
+  return claim ? { window: claim } : {};
 }
 export const quizStudent = (api: API, courseId: string, sittingId: string) => {
   function call<T>(name: string, data = {}) {
@@ -56,9 +70,9 @@ export const quizStudent = (api: API, courseId: string, sittingId: string) => {
   }
   return {
     get: () => call<QuizStudentView>('quizGet'),
-    start: (round: number) => call<QuizStudentView>('quizStart', { round }),
+    start: (round: number) => call<QuizStudentView>('quizStart', { round, ...windowField() }),
     save: (round: number, seq: number, answers: Record<string, string>, submit = false, automatic = false) =>
-      call<QuizStudentView & { savedSeq: number }>('quizSave', { round, seq, answers, submit, automatic }),
+      call<QuizStudentView & { savedSeq: number }>('quizSave', { round, seq, answers, submit, automatic, ...windowField() }),
     leave: (round: number, visit: string, episode: number, kind: 'leave' | 'return', seconds?: number) =>
       call<{ ok: boolean }>('quizLeave', { round, visit, episode, kind, ...(seconds === undefined ? {} : { seconds }) }),
     mood: (mood: MoodCode) => call<QuizMoodResponse>('quizMood', { mood }),

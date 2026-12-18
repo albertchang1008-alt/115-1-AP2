@@ -5,10 +5,12 @@ export type CourseFeatures = {
   zuvioExams: boolean;
   zuvioMood: boolean;
   attendance?: boolean;
+  /** 帳號單一視窗（1.18.0，預設關）：同一帳號同時只有一個有效視窗。 */
+  singleWindow?: boolean;
   readabilityOverlay?: boolean;
   readabilityOverlayExclusions?: string[];
 };
-export const featureNames = ['assessments', 'teachingConsole', 'classroomInteraction', 'zuvioExams', 'zuvioMood', 'attendance'] as const;
+export const featureNames = ['assessments', 'teachingConsole', 'classroomInteraction', 'zuvioExams', 'zuvioMood', 'attendance', 'singleWindow'] as const;
 export type Feature = (typeof featureNames)[number];
 export function featureEnabled(
   course: { features?: Partial<CourseFeatures> } | undefined,

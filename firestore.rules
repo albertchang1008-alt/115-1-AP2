@@ -37,6 +37,19 @@ service cloud.firestore {
         && (resource == null || attendsQuizScope(get(/databases/$(database)/documents/quizSignalScopes/$(key)).data));
       allow list, write: if false;
     }
+    // 試務中心（1.18.0）：學生「我的補考」收件匣，以小寫 Email 為鍵，只能讀自己的。內容只有場次名稱與時間。
+    match /courses/{courseId}/quizInbox/{email} {
+      allow get: if request.auth != null && request.auth.token.email_verified == true
+        && request.auth.token.firebase.sign_in_provider == 'google.com'
+        && (!('teacher' in request.auth.token) || request.auth.token.teacher != true)
+        && email == request.auth.token.email.lower();
+      allow list, write: if false;
+    }
+    // 帳號單一視窗（1.18.0）：只能讀自己的有效視窗；寫入一律經 claimWindow／windowDisplaced。
+    match /presence/{uid} {
+      allow get: if request.auth != null && request.auth.uid == uid;
+      allow list, write: if false;
+    }
     match /courses/{courseId}/platformQuizzes/{sittingId}/monitor/summary {
       allow get: if quizTeacher(courseId);
       allow list, write: if false;

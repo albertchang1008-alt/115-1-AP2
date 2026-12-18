@@ -71,3 +71,24 @@
   .zuvio .z-sittings-table td:last-child { flex-basis: 100%; margin-top: 4px; }
   .zuvio button { min-height: 44px; }
 }
+
+/* 試務中心 1.18.0：成績總表、補考監看、班級匯出（教師端 1280） */
+.ec .ec-toolbar, .ec .ec-actions { align-items: flex-end; gap: 12px; flex-wrap: wrap; }
+.ec .ec-field { display: grid; gap: 4px; }
+.ec .ec-scroll { overflow-x: auto; max-width: 100%; border: 1px solid #d8e2ee; border-radius: 8px; }
+.ec .ec-table th span { display: block; white-space: nowrap; }
+.ec .ec-table td { text-align: center; white-space: nowrap; }
+.ec .ec-table td small { display: block; color: #3d4b5c; }
+.ec .ec-table th[scope="row"] { position: sticky; left: 0; background: #fff; }
+.ec .ec-absent { background: #fff6f5; }
+.ec .ec-pending { background: #fff8e1; }
+.ec .ec-makeup { background: #eef6ff; }
+.ec .ec-tag { font-size: 12px; color: #6b4e00; }
+.ec .ec-note { color: #3d4b5c; }
+.ec .ec-report { margin: 8px 0; }
+.ec .ec-monitor { margin-top: 18px; display: grid; gap: 14px; }
+.ec .ec-monitor-sitting { border-top: 1px solid #d8e2ee; padding-top: 10px; }
+.ec .ec-fieldset { display: grid; gap: 6px; margin: 10px 0; }
+.ec .ec-class-sittings { display: grid; gap: 4px; padding: 6px 0; }
+.ec .ec-flag { color: #8a1c1c; font-weight: 700; }
+.ec .ec-dayoff { color: #8a1c1c; }
