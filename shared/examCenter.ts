@@ -46,6 +46,8 @@ export interface ClassSummary {
   pending: Record<string, Record<string, number>>;
   /** 學號 → 姓名（重建時從名冊寫入；教師畫面才讀得到）。 */
   students?: Record<string, string>;
+  /** 點名（重建時計算）：日期 → 當天所有點名節次都缺席的學號。有這個日期的鍵代表已查過。 */
+  dayAbsent?: Record<string, string[]>;
 }
 
 export interface ResultRow {
@@ -68,6 +70,7 @@ function readSummary(raw: unknown, classId: string): ClassSummary {
     cells: Object.fromEntries(Object.entries(x.cells || {}).map(([k, v]) => [k, { ...v }])),
     pending: Object.fromEntries(Object.entries(x.pending || {}).map(([k, v]) => [k, { ...v }])),
     ...(x.students ? { students: { ...x.students } } : {}),
+    ...(x.dayAbsent ? { dayAbsent: { ...x.dayAbsent } } : {}),
   };
 }
 
@@ -135,6 +138,14 @@ export function orderedSittings(summary: ClassSummary) {
   return Object.entries(summary.sittings)
     .sort(([a, x], [b, y]) => x.startsAt - y.startsAt || x.date.localeCompare(y.date) || a.localeCompare(b))
     .map(([id, meta]) => ({ id, ...meta }));
+}
+
+/** 當天每一節點名都缺席（只有點名節次全部缺席才算）。 */
+export function absentAllDay(records: { studentId: string; status: string }[][]): string[] {
+  if (!records.length) return [];
+  const seen = new Map<string, number>();
+  for (const rows of records) for (const r of rows) if (r.status === 'absent') seen.set(r.studentId, (seen.get(r.studentId) || 0) + 1);
+  return [...seen].filter(([, n]) => n === records.length).map(([id]) => id).sort();
 }
 
 /** 一位學生缺考（沒有成績、也不在補考中）的場次數。 */

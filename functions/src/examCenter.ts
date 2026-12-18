@@ -5,7 +5,7 @@ import { safeCode } from '../../shared/model';
 import type { ZExamView } from '../../shared/zuvio';
 import { itemAnalysisMatrix } from '../../shared/zuvioExt';
 import {
-  applySittingResults, emptySummary, removeSitting, type ClassSummary, type ExportPayload, type ExportResult, type ExportSitting,
+  absentAllDay, applySittingResults, emptySummary, removeSitting, type ClassSummary, type ExportPayload, type ExportResult, type ExportSitting,
   type ResultRow, type SummarySitting,
 } from '../../shared/examCenter';
 
@@ -91,11 +91,29 @@ export function createExamCenterHandlers(db: Firestore, options: any, deps: Deps
       }
     }
     summary.pending = keepPending;
+    if (c.features?.attendance === true) summary.dayAbsent = await dayAbsence(courseId, classId, summary);
     summary.students = Object.fromEntries(roster.map((r) => [r.studentId, r.name || '']));
     summary.updatedAt = now;
     await summaryRef(courseId, classId).set(summary);
     return { summary, className: className(c, classId) };
   });
+
+  /** 每個考試日期：該班當天已結束的點名節次中，每一節都缺席的學生（重建時才算，平常打開總表不讀點名）。 */
+  async function dayAbsence(courseId: string, classId: string, summary: ClassSummary) {
+    const out: Record<string, string[]> = {};
+    const dates = [...new Set(Object.values(summary.sittings).map((s) => s.date).filter(Boolean))];
+    for (const date of dates) {
+      const sessions = (await db.collection(`courses/${courseId}/attendance`).where('date', '==', date).get()).docs
+        .filter((d) => {
+          const s = d.data();
+          return s.kind === 'roll' && s.status === 'closed' && !s.deletedAt && (s.classIds || []).includes(classId);
+        });
+      const records = await Promise.all(sessions.map(async (d) =>
+        (await d.ref.collection('records').where('classId', '==', classId).get()).docs.map((r) => r.data() as { studentId: string; status: string })));
+      out[date] = absentAllDay(records);
+    }
+    return out;
+  }
 
   /** 班級多場一次匯出：每班一次呼叫，前端組成 Excel（一班一檔）。 */
   const examCenterExport = onCall('examCenterExport', { ...options, timeoutSeconds: 120 }, async (req) => {

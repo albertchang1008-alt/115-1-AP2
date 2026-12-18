@@ -123,6 +123,8 @@ export function ExamCenterSummary({ api, courseId, notify, live = quizLive }: { 
     {error && <p className="z-warn" role="alert">{error}</p>}
     {loading && <p role="status">讀取成績…</p>}
     {summary && !sittings.length && !loading && <p>這個班還沒有已結算的考試。</p>}
+    {summary && sittings.length > 0 && summary.dayAbsent && sittings.some((s) => s.date && !(s.date in summary.dayAbsent!)) &&
+      <p className="ec-note">有新的考試日期還沒對照點名，按〔重新整理〕即可顯示「當天缺席」。</p>}
     {summary && sittings.length > 0 && <>
       <div className="ec-scroll" tabIndex={0} aria-label="成績總表，可左右捲動">
         <table className="z-table ec-table">
@@ -135,10 +137,12 @@ export function ExamCenterSummary({ api, courseId, notify, live = quizLive }: { 
               {sittings.map((s) => {
                 const v = cellView(summary, st.id, s.id);
                 const key = st.id + '\u0000' + s.id;
+                const dayOff = summary.dayAbsent?.[s.date]?.includes(st.id);
                 if (v.kind === 'absent') return <td key={s.id} className="ec-absent">
                   {s.mode === 'platform'
                     ? <label className="check"><input type="checkbox" checked={picked.has(key)} onChange={() => toggle(key)} aria-label={`${st.id} ${s.title} 缺考，勾選補考`} />缺考</label>
                     : '缺考'}
+                  {dayOff && <small className="ec-dayoff">當天缺席</small>}
                 </td>;
                 if (v.kind === 'pending') return <td key={s.id} className="ec-pending">補考中</td>;
                 if (v.kind === 'makeup') return <td key={s.id} className="ec-makeup">{v.score}<small>補 {hhmm(v.submittedAt)}</small>{v.blank && <small>全卷空白</small>}</td>;

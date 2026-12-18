@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  applySittingResults, removeSitting, buildExportSheets, cellView, exportFileName, markPending, mergeInbox, openInboxItems, textCell,
+  applySittingResults, removeSitting, absentAllDay, buildExportSheets, cellView, exportFileName, markPending, mergeInbox, openInboxItems, textCell,
   INBOX_KEEP_MS, type ExportPayload,
 } from '../shared/examCenter';
 import { readWindowClaim, windowIsStale, newWindowId } from '../shared/singleWindow';
@@ -89,4 +89,11 @@ test('摘要：刪除成績時整場移除（含補考中）', () => {
   assert.deepEqual(s.sittings, {});
   assert.equal(cellView(s, 'A', 'S1').kind, 'absent');
   assert.deepEqual(s.pending, {});
+});
+
+test('當天缺席：每一節點名都缺席才算', () => {
+  const p1 = [{ studentId: 'A', status: 'absent' }, { studentId: 'B', status: 'absent' }, { studentId: 'C', status: 'present' }];
+  const p2 = [{ studentId: 'A', status: 'absent' }, { studentId: 'B', status: 'present' }, { studentId: 'C', status: 'present' }];
+  assert.deepEqual(absentAllDay([p1, p2]), ['A']);
+  assert.deepEqual(absentAllDay([]), []);
 });

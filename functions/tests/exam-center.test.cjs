@@ -151,3 +151,20 @@ test('補考輪教師提早結束：清掉收件匣與作答鎖；總表仍顯�
   assert.equal(cellView(summary, 'T002', s1.id).kind, 'makeup', '已開始的人以最後存檔收卷');
   assert.equal(cellView(summary, 'T003', s1.id).kind, 'absent', '沒開始的人回到缺考，可再補');
 });
+
+test('重建總表：對照點名標出「當天缺席」（每一節都缺席才算）', async () => {
+  const f = setupPlatform();
+  f.db.data.get('courses/C').features.attendance = true;
+  const { sittings: [s1] } = await platformExam(f, 54, 1);
+  await runSitting(f, s1.id, [2, 3]);
+  const day = f.db.data.get(`courses/C/zuvioExams/${uuid(54)}`).sittings[0].date;
+  for (const [sid, statuses] of [['R1', { T002: 'absent', T003: 'absent' }], ['R2', { T002: 'absent', T003: 'present' }]]) {
+    f.db.data.set(`courses/C/attendance/${sid}`, { kind: 'roll', status: 'closed', date: day, classIds: ['甲'] });
+    for (const [studentId, status] of Object.entries(statuses))
+      f.db.data.set(`courses/C/attendance/${sid}/records/${studentId}@x`, { studentId, status, classId: '甲' });
+  }
+  f.db.data.set('courses/C/attendance/R3', { kind: 'roll', status: 'closed', date: day, classIds: ['甲'], deletedAt: 1 });
+  f.db.data.set('courses/C/attendance/R3/records/T003@x', { studentId: 'T003', status: 'absent', classId: '甲' });
+  const { summary } = await f.call('examCenterRebuild', f.T, { classId: '甲' });
+  assert.deepEqual(summary.dayAbsent[day], ['T002']);
+});
