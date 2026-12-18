@@ -145,7 +145,7 @@ export function createExamCenterHandlers(db: Firestore, options: any, deps: Deps
       }
     }
     sittings.sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
-    await db.collection(`courses/${courseId}/auditLog`).add({
+    await db.collection(`courses/${courseId}/auditLog`).doc().set({
       type: 'examCenterExport', at: Date.now(), uid: p.uid, classId, sittings: sittings.length, named: true, analysis: withAnalysis,
     });
     const payload: ExportPayload = {
