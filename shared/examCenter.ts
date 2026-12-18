@@ -71,13 +71,17 @@ function readSummary(raw: unknown, classId: string): ClassSummary {
   };
 }
 
-/** 以一場的最新成績取代該場所有格子，並清掉已有成績學生的「補考中」。 */
+/** 以一場的最新成績取代該場所有格子，並清掉該場所有「補考中」（結算後該場已沒有進行中的補考輪）。 */
 export function applySittingResults(
   raw: unknown, classId: string, sittingId: string, meta: SummarySitting, rows: ResultRow[], now: number,
 ): ClassSummary {
   const out = readSummary(raw, classId);
   out.sittings[sittingId] = meta;
   for (const cells of Object.values(out.cells)) delete cells[sittingId];
+  for (const [id, map] of Object.entries(out.pending)) {
+    delete map[sittingId];
+    if (!Object.keys(map).length) delete out.pending[id];
+  }
   for (const row of rows) {
     const cell: SummaryCell = { s: row.score };
     if (row.makeup) {
@@ -87,10 +91,19 @@ export function applySittingResults(
     if (row.submittedAt) cell.t = row.submittedAt;
     if (row.blankStart) cell.b = 1;
     (out.cells[row.studentId] ??= {})[sittingId] = cell;
-    if (out.pending[row.studentId]) {
-      delete out.pending[row.studentId][sittingId];
-      if (!Object.keys(out.pending[row.studentId]).length) delete out.pending[row.studentId];
-    }
+  }
+  out.updatedAt = now;
+  return out;
+}
+
+/** 場次被刪除或成績被清除時，從摘要拿掉整場（含補考中）。 */
+export function removeSitting(raw: unknown, classId: string, sittingId: string, now: number): ClassSummary {
+  const out = readSummary(raw, classId);
+  delete out.sittings[sittingId];
+  for (const cells of Object.values(out.cells)) delete cells[sittingId];
+  for (const [id, map] of Object.entries(out.pending)) {
+    delete map[sittingId];
+    if (!Object.keys(map).length) delete out.pending[id];
   }
   out.updatedAt = now;
   return out;
@@ -275,13 +288,13 @@ export function buildExportSheets(data: ExportPayload, keys: ExportSheetKey[], e
     sheets.push({ name: '作答明細', rows });
   }
   if (keys.includes('analysis')) {
-    const rows: Matrix = [['場次ID', '日期', '考卷名稱']];
+    const rows: Matrix = [['格式版本', '場次ID', '日期', '考卷名稱']];
     let header = false;
     for (const s of sittings) {
       const a = data.analysis?.[s.id];
       if (!a?.rows.length) continue;
       if (!header) { rows[0] = [...rows[0], ...a.rows[0]]; header = true; }
-      for (const r of a.rows.slice(1)) rows.push([s.id, s.date, textCell(s.title), ...r.map((x) => (typeof x === 'number' ? x : textCell(x)))]);
+      for (const r of a.rows.slice(1)) rows.push([EXAM_CENTER_FORMAT, s.id, s.date, textCell(s.title), ...r.map((x) => (typeof x === 'number' ? x : textCell(x)))]);
     }
     sheets.push({ name: '試題分析', rows });
   }

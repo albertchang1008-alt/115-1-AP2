@@ -23,6 +23,8 @@ export interface QuizControl {
   finalDeadline: number;
   extensions: Record<string, number>;
   makeupIds: string[];
+  /** 補考學生的信箱（學號→小寫 Email），結算時清收件匣用；只存在教師限定的控制文件。 */
+  makeupEmails?: Record<string, string>;
   releasedRound: number;
   releasedAt: number;
   releasedAtByRound: Record<string, number>;

@@ -54,6 +54,7 @@ function memoryDb() {
         commit: async () => { ops.writes += w.length; w.forEach((f) => f()); },
       };
     },
+    getAll: (...refs) => Promise.all(refs.map((x) => x.get())),
     runTransaction(fn) {
       const run = queue.then(async () => {
         const w = [];

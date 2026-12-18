@@ -5,7 +5,7 @@ import { safeCode } from '../../shared/model';
 import type { ZExamView } from '../../shared/zuvio';
 import { itemAnalysisMatrix } from '../../shared/zuvioExt';
 import {
-  applySittingResults, emptySummary, type ClassSummary, type ExportPayload, type ExportResult, type ExportSitting,
+  applySittingResults, emptySummary, removeSitting, type ClassSummary, type ExportPayload, type ExportResult, type ExportSitting,
   type ResultRow, type SummarySitting,
 } from '../../shared/examCenter';
 
@@ -156,5 +156,32 @@ export function createExamCenterHandlers(db: Firestore, options: any, deps: Deps
     return payload;
   });
 
-  return { examCenterSummary, examCenterRebuild, examCenterExport };
+  /**
+   * Zuvio 匯入成績、刪除成績、刪除場次或考卷後，同步該場所屬各班的摘要（平台小考由結算時同步）。
+   * 失敗不影響原操作；教師仍可按〔重新整理〕重建。
+   */
+  async function syncSitting(courseId: string, examId: string, sittingId: string, classIds?: string[]) {
+    const ref = deps.examRef(courseId, examId);
+    const e = (await ref.get()).data();
+    const s = (e?.sittings || []).find((x: any) => x.id === sittingId);
+    const classes: string[] = s?.classIds || classIds || [];
+    const rows = s?.results?.gen ? await currentRows(ref, s) : [];
+    const now = Date.now();
+    for (const classId of classes) {
+      const target = summaryRef(courseId, classId);
+      await db.runTransaction(async (tx) => {
+        const prior = (await tx.get(target)).data();
+        if (!prior) return; // 還沒建立的班級摘要等教師第一次打開時重建
+        if (!s || !s.results?.gen) { tx.set(target, removeSitting(prior, classId, sittingId, now)); return; }
+        const meta: SummarySitting = {
+          examId, title: e!.title || '', label: s.label || '', date: s.date || '', startsAt: s.startsAt || 0,
+          max: (e!.score || 0) * (e!.items || []).length, mode: e!.answerMode === 'platform' ? 'platform' : 'zuvio',
+        };
+        tx.set(target, applySittingResults(prior, classId, sittingId, meta,
+          rows.filter((r) => !r.classId || r.classId === classId) as ResultRow[], now));
+      });
+    }
+  }
+
+  return { callables: { examCenterSummary, examCenterRebuild, examCenterExport }, syncSitting };
 }

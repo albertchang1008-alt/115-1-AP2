@@ -512,6 +512,7 @@ export function createPlatformQuizHandlers(db: Firestore, access: CallAccess, op
       });
       return revision;
     });
+    if (priorRevision !== null && personalTiming(quiz)) await clearInbox(quiz, ref.id).catch(() => logger.warn('Makeup inbox cleanup deferred'));
     if (priorRevision !== null) {
       if (priorRevision > 1) await hooks.cleanup(exam, ref.id, priorRevision).catch(() => logger.warn('Platform quiz result cleanup deferred'));
     }
@@ -542,6 +543,23 @@ export function createPlatformQuizHandlers(db: Firestore, access: CallAccess, op
       return closing;
     });
     if (quiz) await finish(ref, quiz);
+  }
+
+  /** 補考輪結算後（含教師提早結束），把這一場從所有被指派學生的「我的補考」移除。 */
+  async function clearInbox(quiz: QuizControl, sittingId: string) {
+    const refs = Object.values(quiz.makeupEmails || {}).filter(Boolean).map((email) => inboxFor(quiz.courseId, email));
+    if (!refs.length) return;
+    const snaps = await db.getAll(...refs);
+    const batch = db.batch();
+    let dirty = false;
+    snaps.forEach((snap, i) => {
+      const items = { ...((snap.data() as { items?: Record<string, unknown> } | undefined)?.items || {}) };
+      if (!(sittingId in items)) return;
+      delete items[sittingId];
+      batch.set(refs[i], { items });
+      dirty = true;
+    });
+    if (dirty) await batch.commit();
   }
 
   /** 補考輪：指派的學生都交卷（或時間到）後立即結算，不必等開放時段結束。 */
@@ -672,6 +690,7 @@ export function createPlatformQuizHandlers(db: Firestore, access: CallAccess, op
           const [summaryDoc, ...inboxDocs] = await tx.getAll(summaryRef, ...inboxRefs);
           quiz.round++;
           quiz.makeupIds = [...ids];
+          quiz.makeupEmails = Object.fromEntries(ids.map((id) => [id, emails!.get(id)!]));
           quiz.extensions = {};
           quiz.extendSeconds = 0;
           const windowEnd = now + windowSeconds * 1000;

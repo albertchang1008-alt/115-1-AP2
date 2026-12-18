@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  applySittingResults, buildExportSheets, cellView, exportFileName, markPending, mergeInbox, openInboxItems, textCell,
+  applySittingResults, removeSitting, buildExportSheets, cellView, exportFileName, markPending, mergeInbox, openInboxItems, textCell,
   INBOX_KEEP_MS, type ExportPayload,
 } from '../shared/examCenter';
 import { readWindowClaim, windowIsStale, newWindowId } from '../shared/singleWindow';
@@ -80,4 +80,13 @@ test('帳號單一視窗：格式驗證與新舊判斷', () => {
 test('試務中心分頁路由', () => {
   assert.equal(parseTeacherQuizHash(teacherQuizHash({ subTab: 'summary' }))?.subTab, 'summary');
   assert.equal(parseTeacherQuizHash(teacherQuizHash({ subTab: 'export' }))?.subTab, 'export');
+});
+
+test('摘要：刪除成績時整場移除（含補考中）', () => {
+  let s = applySittingResults(undefined, '甲', 'S1', meta, [{ studentId: 'A', score: 10 }], 1);
+  s = markPending(s, '甲', 'S1', ['B'], 1, 2);
+  s = removeSitting(s, '甲', 'S1', 3);
+  assert.deepEqual(s.sittings, {});
+  assert.equal(cellView(s, 'A', 'S1').kind, 'absent');
+  assert.deepEqual(s.pending, {});
 });

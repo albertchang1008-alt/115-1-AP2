@@ -135,3 +135,19 @@ test('班級匯出：一班多場、補考時間、缺考、四張表；重建�
   assert.ok(f.db.data.has([...f.db.data.keys()].find((k) => k.startsWith('courses/C/auditLog/'))), '匯出留紀錄');
   await assert.rejects(f.call('examCenterExport', f.S, { classId: '甲', sittings: [{ examId, sittingId: s1.id }] }));
 });
+
+test('補考輪教師提早結束：清掉收件匣與作答鎖；總表仍顯示缺考可再補', async () => {
+  const f = setupPlatform();
+  const { sittings: [s1] } = await platformExam(f, 53, 1);
+  await runSitting(f, s1.id, [2, 3]);
+  await f.call('examCenterMakeup', f.T, { groups: [{ sittingId: s1.id, studentIds: ['T002', 'T003'] }] });
+  await f.call('quizStart', S(2), { sittingId: s1.id, round: 1 });
+  assert.ok(f.db.data.has('courses/C/quizLocks/T002'));
+  await control(f, s1.id, 'end');
+  assert.equal(f.db.data.get(`courses/C/platformQuizzes/${s1.id}`).state, 'released');
+  for (const i of [2, 3]) assert.deepEqual(Object.keys(f.db.data.get(`courses/C/quizInbox/s${i}@ctcn.edu.tw`).items), []);
+  assert.equal(f.db.data.has('courses/C/quizLocks/T002'), false);
+  const { summary } = await f.call('examCenterSummary', f.T, { classId: '甲' });
+  assert.equal(cellView(summary, 'T002', s1.id).kind, 'makeup', '已開始的人以最後存檔收卷');
+  assert.equal(cellView(summary, 'T003', s1.id).kind, 'absent', '沒開始的人回到缺考，可再補');
+});
