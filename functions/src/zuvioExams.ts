@@ -10,6 +10,7 @@ import { featureAccess } from './features';
 import { liveSignalRef, writeSignalInTx } from './liveSignals';
 import { isTestClass } from '../../shared/answerIntegrity';
 import { createPlatformQuizHandlers, preparedQuiz, assertQuizClassSeparation } from './platformQuiz';
+import { createExamCenterHandlers } from './examCenter';
 import { platformScoreDistribution, quizSignalKey } from '../../shared/platformQuiz';
 import { reservedQuestionIds } from './assessments';
 import { Question, Unit, chapterActivityKey, chapterName, forClass, isReviewUnit, unitVisibility, safeId, safeCode } from '../../shared/model';
@@ -2088,6 +2089,7 @@ export function createZuvioHandlers(
   });
 
   return {
+    ...createExamCenterHandlers(db, options, { teacher, examRef, buildView, classRoster: classRosterDocs }),
     ...createPlatformQuizHandlers(db, access, options, {
       async paper(courseId, exam, course) {
         const { view, explanations, masked } = await buildView(courseId, exam, await protectedIds(courseId, course));
@@ -2095,8 +2097,8 @@ export function createZuvioHandlers(
         return { ...view, explanations };
       },
       async roster(courseId, c, classes) {
-        return (await classRosterDocs(courseId, c, classes)).map(({ studentId, name, classId }) =>
-          ({ studentId, name, classId }));
+        return (await classRosterDocs(courseId, c, classes)).map(({ studentId, name, classId, email }) =>
+          ({ studentId, name, classId, email }));
       },
       prep: ensureSittingPrep,
       analysis: (paper, results, revision, gen, now) => ({

@@ -872,6 +872,15 @@ export function itemAnalysisCsv(
   title: string,
   analysis: ExamItemAnalysis,
 ): string {
+  const [headers, ...rows] = itemAnalysisMatrix(title, analysis);
+  return formatCsvLines(headers as string[], rows);
+}
+
+/** 試題分析表（第一列為欄名）；CSV 與試務中心 Excel 匯出共用。 */
+export function itemAnalysisMatrix(
+  title: string,
+  analysis: ExamItemAnalysis,
+): (string | number)[][] {
   const maxOpts = Math.max(4, ...analysis.items.map((x) => x.distractors.length));
   const headers = [
     '試卷',
@@ -903,7 +912,7 @@ export function itemAnalysisCsv(
       return `${d.option}${d.isKey ? '*' : ''}: 總${d.total}(高${d.high}/低${d.low})`;
     }),
   ]);
-  return formatCsvLines(headers, rows);
+  return [headers, ...rows];
 }
 
 export interface ResearchCsvRow {

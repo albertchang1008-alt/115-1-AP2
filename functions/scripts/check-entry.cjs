@@ -49,6 +49,7 @@ const expected = [
   'zuvioClassDirectory', 'zuvioIssueBatchToken', 'zuvioCreateSittingBatch', 'zuvioAddExamClasses', 'zuvioDeleteSitting', 'zuvioDeleteExam',
   'quizGet', 'quizRecentMood', 'quizStart', 'quizSave',
   'quizMood', 'quizLeave', 'quizTeacherGet', 'quizControl', 'quizExpireDue',
+  'examCenterMakeup', 'examCenterSummary', 'examCenterRebuild', 'examCenterExport', 'claimWindow', 'windowDisplaced',
 ];
 for (const name of expected) {
   if (typeof handlers[name] !== 'function') throw new Error(`缺少後端入口：${name}`);
