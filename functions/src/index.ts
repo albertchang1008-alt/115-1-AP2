@@ -25,7 +25,7 @@ import { createActivityHistoryHandlers } from './activityHistory';
 import { bumpLiveSignal, liveSignalRef, writeSignalInTx } from './liveSignals';
 import { positiveCache } from './learningAccessCache';
 import { initializeApp } from 'firebase-admin/app';
-import { getFirestore, FieldValue, Timestamp } from 'firebase-admin/firestore';
+import { getFirestore, FieldValue, FieldPath, Timestamp } from 'firebase-admin/firestore';
 import { getStorage } from 'firebase-admin/storage';
 import { onRequest, HttpsError } from 'firebase-functions/v2/https';
 import { onCall, measure } from './callable';
@@ -1593,7 +1593,9 @@ export const windowDisplaced = onCall('windowDisplaced', options, async (req) =>
       const [control, stored] = await tx.getAll(quiz, sr);
       const q = control.data(), s = stored.data();
       if (!q || !s || s.uid !== p.uid || s.state !== 'active' || s.round !== q.round) return;
-      tx.update(sr, { multiWindow: (s.multiWindow || 0) + 1 });
+      const n = (s.multiWindow || 0) + 1;
+      tx.update(sr, { multiWindow: n });
+      tx.update(quiz.collection('monitor').doc('summary'), new FieldPath('students', p.studentId, 'multiWindow'), n);
     });
   } else if (ctx.kind === 'material' && typeof ctx.key === 'string' && /^[^/]{1,200}$/.test(ctx.key)) {
     await db.doc(`courses/${code(courseId)}/progress/${p.uid}`).set({

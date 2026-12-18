@@ -90,3 +90,4 @@
 .ec .ec-monitor-sitting { border-top: 1px solid #d8e2ee; padding-top: 10px; }
 .ec .ec-fieldset { display: grid; gap: 6px; margin: 10px 0; }
 .ec .ec-class-sittings { display: grid; gap: 4px; padding: 6px 0; }
+.ec .ec-flag { color: #8a1c1c; font-weight: 700; }

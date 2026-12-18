@@ -39,6 +39,10 @@ export interface QuizMonitorStudent {
   extendedSeconds?: number;
   /** 補考輪的開始時間（個人計時）。 */
   startedAt?: number;
+  /** 補考輪已作答題數（只在補考輪更新，供補考監看）。 */
+  answered?: number;
+  /** 作答中被其他視窗取代的次數。 */
+  multiWindow?: number;
 }
 
 export interface QuizMonitor {
@@ -49,6 +53,7 @@ export interface QuizMonitor {
   finalDeadline: number;
   makeupIds: string[];
   baseSeconds?: number;
+  itemCount?: number;
   prep: 'none' | 'pending' | 'complete' | 'incomplete';
   students: Record<string, QuizMonitorStudent>;
 }

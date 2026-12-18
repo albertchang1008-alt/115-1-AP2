@@ -177,7 +177,7 @@ export function createPlatformQuizHandlers(db: Firestore, access: CallAccess, op
     tx.set(ref, quiz);
     tx.set(monitorFor(ref), {
       state: quiz.state, ctl: quiz.ctl, round: quiz.round, deadline: quiz.deadline,
-      finalDeadline: quiz.finalDeadline, makeupIds: quiz.makeupIds, baseSeconds: quiz.baseSeconds,
+      finalDeadline: quiz.finalDeadline, makeupIds: quiz.makeupIds, baseSeconds: quiz.baseSeconds, itemCount: quiz.itemCount,
     }, { merge: true });
     // 補考輪走個人收件匣，不佔用班級訊號；同班可同時有多個補考輪，也不影響全班正式場。
     if (quiz.round === 0) tx.set(signalFor(quiz), { sittingId: ref.id, state: quiz.state, deadline: quiz.deadline });
@@ -367,6 +367,11 @@ export function createPlatformQuizHandlers(db: Firestore, access: CallAccess, op
     });
     const finished = session.state !== 'active';
     if (finished) await mirrorSession(ref, session);
+    // 補考監看：只在補考輪更新已答題數（正式場不多寫，控制費用）。
+    if (personalTiming(quiz) && session.round === quiz.round) {
+      const answered = Object.values(session.answers || {}).filter(Boolean).length;
+      await monitorFor(ref).update(new FieldPath('students', p.studentId, 'answered'), answered).catch(monitorFailure);
+    }
     if (ended && personalTiming(quiz)) {
       if (p.email) {
         const inboxRef = inboxFor(courseId, String(p.email).toLowerCase());

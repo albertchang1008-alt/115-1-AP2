@@ -6,7 +6,8 @@ import {
   EXPORT_SHEETS, MAKEUP_WINDOW_DEFAULT, absentCount, buildExportSheets, cellView, exportFileName, formatTime, orderedSittings,
   type ClassSummary, type ExportPayload, type ExportSheetKey,
 } from '../shared/examCenter';
-import type { QuizMonitor } from '../shared/platformQuiz';
+import { summarizeQuizLeaves, type QuizMonitor } from '../shared/platformQuiz';
+import type { LiveLeaveEvent } from './platformQuizApi';
 import { exportSheetsWorkbook, zipFiles } from './xlsxWorkbook';
 
 type SummaryResponse = { summary: ClassSummary; className: string };
@@ -170,12 +171,16 @@ function MakeupMonitor({ api, courseId, sittingId, summary, live, onDone, notify
   api: API; courseId: string; sittingId: string; summary: ClassSummary; live: QuizLive; onDone: () => void; notify: (m: string) => void;
 }) {
   const [monitor, setMonitor] = useState<QuizMonitor>();
+  const [events, setEvents] = useState<LiveLeaveEvent[]>([]);
   const [now, setNow] = useState(Date.now);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     let stop = () => {};
+    let stopEvents = () => {};
     try { stop = live.monitor(courseId, sittingId)(setMonitor, () => {}); } catch {}
-    return () => stop();
+    // 切出畫面次數沿用既有的切出事件（教師限定讀取）。
+    try { stopEvents = live.events(courseId, sittingId)(setEvents, () => {}); } catch {}
+    return () => { stop(); stopEvents(); };
   }, [live, courseId, sittingId]);
   useEffect(() => { const id = window.setInterval(() => setNow(Date.now()), 1000); return () => window.clearInterval(id); }, []);
   useEffect(() => { if (monitor?.state === 'released') onDone(); }, [monitor?.state, onDone]);
@@ -192,6 +197,7 @@ function MakeupMonitor({ api, courseId, sittingId, summary, live, onDone, notify
     }
   };
   const base = (monitor.baseSeconds || 0) * 1000;
+  const leaves = summarizeQuizLeaves(events, monitor.round);
   return <div className="ec-monitor-sitting">
     <div className="z-row">
       <strong>{meta ? `${meta.date} ${meta.title}（${meta.label}）` : sittingId}・補考第 {monitor.round} 輪</strong>
@@ -200,7 +206,8 @@ function MakeupMonitor({ api, courseId, sittingId, summary, live, onDone, notify
       {monitor.state !== 'open' && <span>{monitor.state === 'closing' ? '結算中…' : '已結算'}</span>}
     </div>
     <table className="z-table">
-      <thead><tr><th scope="col">學號</th><th scope="col">姓名</th><th scope="col">狀態</th><th scope="col">剩餘時間</th><th scope="col">操作</th></tr></thead>
+      <thead><tr><th scope="col">學號</th><th scope="col">姓名</th><th scope="col">狀態</th><th scope="col">已答／總題</th><th scope="col">剩餘時間</th>
+        <th scope="col">切出畫面</th><th scope="col">多視窗</th><th scope="col">操作</th></tr></thead>
       <tbody>{monitor.makeupIds.map((id) => {
         const s = monitor.students[id] || { name: '' };
         const submitted = s.submittedRound === monitor.round;
@@ -210,7 +217,10 @@ function MakeupMonitor({ api, courseId, sittingId, summary, live, onDone, notify
         return <tr key={id}>
           <th scope="row">{id}</th><td>{s.name}</td>
           <td>{submitted ? '已交卷' : started ? '作答中' : '未開始'}</td>
+          <td>{started ? `${s.answered ?? 0}／${monitor.itemCount ?? '—'}` : '—'}</td>
           <td>{left === null ? '—' : `${Math.floor(left / 60)} 分 ${String(left % 60).padStart(2, '0')} 秒`}</td>
+          <td>{leaves[id]?.count ? `${leaves[id].count} 次` : '0'}</td>
+          <td className={s.multiWindow ? 'ec-flag' : undefined}>{s.multiWindow ? `${s.multiWindow} 次` : '0'}</td>
           <td>{started && !submitted && monitor.state === 'open' &&
             <button type="button" disabled={busy} onClick={() => void control('extendStudent', { studentId: id, seconds: 300 })}>延長 5 分</button>}</td>
         </tr>;
