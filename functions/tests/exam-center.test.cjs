@@ -90,15 +90,21 @@ test('補考：作答鎖一次一份、個人計時、全部交卷自動結算�
   // 只有 T002 補 s1，交卷後自動結算
   assert.equal(f.db.data.get(`courses/C/platformQuizzes/${s1.id}`).state, 'released');
   assert.equal(f.db.data.has('courses/C/quizLocks/T002'), false, '交卷釋放作答鎖');
+  const inboxAfterS1 = f.db.data.get('courses/C/quizInbox/s2@ctcn.edu.tw');
+  assert.equal(Boolean(inboxAfterS1?.items?.[s1.id]), false, '補考交卷後從個人收件匣移除');
+  assert.equal(Boolean(inboxAfterS1?.items?.[s2.id]), true);
   const { summary } = await f.call('examCenterSummary', f.T, { classId: '甲' });
   const cell = cellView(summary, 'T002', s1.id);
   assert.equal(cell.kind, 'makeup');
   assert.ok(cell.startedAt && cell.submittedAt >= cell.startedAt);
   assert.equal(cellView(summary, 'T002', s2.id).kind, 'pending');
 
-  // 鎖釋放後可以開始第二份
+  // 鎖釋放後可以開始第二份；教師中途結束應立即釋放作答鎖
   const second = await f.call('quizStart', S(2), { sittingId: s2.id, round: 1 });
   assert.equal(second.round, 1);
+  assert.equal(f.db.data.has('courses/C/quizLocks/T002'), true);
+  await control(f, s2.id, 'end');
+  assert.equal(f.db.data.has('courses/C/quizLocks/T002'), false, '教師中途結束應釋放作答鎖');
 });
 
 test('班級匯出：一班多場、補考時間、缺考、四張表；重建摘要與結算結果一致', async () => {

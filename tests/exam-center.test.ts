@@ -59,8 +59,10 @@ test('多工作表 Excel 與 zip 為有效的 ZIP 結構', () => {
   const text = new TextDecoder().decode(book);
   assert.ok(text.includes('xl/worksheets/sheet2.xml'));
   assert.ok(text.includes('name="成績明細"'));
-  const z = zipFiles({ 'a.xlsx': book });
-  assert.equal(new DataView(z.buffer).getUint32(0, true), 0x04034b50);
+  const z = zipFiles({ '甲班.xlsx': book });
+  const dv = new DataView(z.buffer);
+  assert.equal(dv.getUint32(0, true), 0x04034b50);
+  assert.equal(dv.getUint16(6, true) & 0x0800, 0x0800, 'UTF-8 檔名必須設 Bit 11 旗標');
 });
 
 test('帳號單一視窗：格式驗證與新舊判斷', () => {

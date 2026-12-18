@@ -37,28 +37,40 @@ export function SingleWindowGuard({ api, courseId, uid, enabled }: Props) {
   const reported = useRef(false);
   const mine = useRef(0);
 
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+
   const take = useCallback(async () => {
     setBusy(true);
     setError('');
     try {
       const res = await api.call<{ enabled: boolean; since?: number }>('claimWindow', { courseId, windowId: id.current });
+      if (!mounted.current) return false;
       if (res.enabled && res.since) {
         claim = { id: id.current, since: res.since };
         mine.current = res.since;
         reported.current = false;
         setDisplaced(false);
         try { new BroadcastChannel('single-window:' + uid).postMessage({ id: id.current }); } catch {}
-      } else claim = undefined;
+        return true;
+      }
+      claim = undefined;
+      return false;
     } catch {
-      setError('網路不穩，請稍後再按一次');
+      if (mounted.current) setError('網路不穩，請稍後再按一次');
+      return false;
     } finally {
-      setBusy(false);
+      if (mounted.current) setBusy(false);
     }
   }, [api, courseId, uid]);
 
   useEffect(() => {
     if (!enabled || !firestore) { claim = undefined; return; }
     id.current = newWindowId();
+    let active = true;
     let stop = () => {};
     let channel: BroadcastChannel | undefined;
     const lose = () => {
@@ -70,8 +82,9 @@ export function SingleWindowGuard({ api, courseId, uid, enabled }: Props) {
         return true;
       });
     };
-    void take().then(() => {
-      stop = onSnapshot(doc(firestore!, 'presence', uid), (snap) => {
+    void take().then((claimed) => {
+      if (!active || !claimed || !firestore) return;
+      stop = onSnapshot(doc(firestore, 'presence', uid), (snap) => {
         const data = snap.data() as { windowId?: string; since?: number } | undefined;
         if (data?.windowId && data.windowId !== id.current && (data.since || 0) >= mine.current) lose();
       }, () => {});
@@ -80,7 +93,7 @@ export function SingleWindowGuard({ api, courseId, uid, enabled }: Props) {
       channel = new BroadcastChannel('single-window:' + uid);
       channel.onmessage = (event) => { if (event.data?.id && event.data.id !== id.current) lose(); };
     } catch {}
-    return () => { stop(); channel?.close(); claim = undefined; };
+    return () => { active = false; stop(); channel?.close(); claim = undefined; };
   }, [enabled, api, courseId, uid, take]);
 
   if (!enabled || !displaced) return null;

@@ -367,7 +367,19 @@ export function createPlatformQuizHandlers(db: Firestore, access: CallAccess, op
     });
     const finished = session.state !== 'active';
     if (finished) await mirrorSession(ref, session);
-    if (ended && personalTiming(quiz)) await closeIfAllDone(ref, quiz.round).catch(() => logger.warn('Makeup auto-close deferred'));
+    if (ended && personalTiming(quiz)) {
+      if (p.email) {
+        const inboxRef = inboxFor(courseId, String(p.email).toLowerCase());
+        await inboxRef.get().then((snap) => {
+          const items = { ...((snap.data() as { items?: Record<string, unknown> } | undefined)?.items || {}) };
+          if (ref.id in items) {
+            delete items[ref.id];
+            return inboxRef.set({ items });
+          }
+        }).catch(() => {});
+      }
+      await closeIfAllDone(ref, quiz.round).catch(() => logger.warn('Makeup auto-close deferred'));
+    }
     const mood = finished && (await moodFor(quiz, sittingId, p.uid).get()).exists;
     const view = sessionView(ref, quiz, session, undefined, mood, c.features?.zuvioMood === true, p.studentId);
     return { ...view, savedSeq: session.seq };
@@ -458,6 +470,17 @@ export function createPlatformQuizHandlers(db: Firestore, access: CallAccess, op
       const batch = db.batch();
       for (const { doc, session } of changed) batch.set(doc.ref, session);
       await batch.commit();
+      // 教師手動結束或系統自動收卷時，一併釋放尚未交卷學生的作答鎖。
+      const lockSnaps = await Promise.all(changed.map(({ session }) => lockFor(quiz.courseId, session.studentId).get()));
+      const staleLocks = lockSnaps.filter((snap) => {
+        const lockData = snap.data() as { sittingId?: string; round?: number } | undefined;
+        return lockData?.sittingId === ref.id && lockData?.round === quiz.round;
+      });
+      if (staleLocks.length) {
+        const lockBatch = db.batch();
+        staleLocks.forEach((snap) => lockBatch.delete(snap.ref));
+        await lockBatch.commit();
+      }
     }
     const rows = finished.map(({ session }) => ({ ...grade(paper, session), leaves: leavesOf(session) }));
     const gen = randomUUID();
@@ -690,11 +713,16 @@ export function createPlatformQuizHandlers(db: Firestore, access: CallAccess, op
           if (action === 'extendStudent') {
             const studentId = data.studentId;
             if (!studentKey(studentId)) reject('請選擇學生', 'invalid-argument');
-            const session = (await tx.get(sessionFor(ref, studentId))).data() as Session | undefined;
+            const [storedSession, storedLock] = await tx.getAll(sessionFor(ref, studentId), lockFor(courseId, studentId));
+            const session = storedSession.data() as Session | undefined;
             if (session?.state !== 'active' || session.round !== quiz.round || now >= studentDeadline(current, studentId, session))
               reject('這位學生已停止作答');
             quiz.extensions = { ...quiz.extensions, [studentId]: boundedInt((quiz.extensions[studentId] || 0) + seconds, 1, MAX_SECONDS) };
             tx.update(monitorFor(ref), new FieldPath('students', studentId, 'extendedSeconds'), quiz.extensions[studentId]);
+            const lockData = storedLock.data() as { sittingId?: string; round?: number } | undefined;
+            if (lockData?.sittingId === ref.id && lockData?.round === quiz.round) {
+              tx.set(lockFor(courseId, studentId), { ...lockData, until: studentDeadline(quiz, studentId, session) });
+            }
           } else {
             if (now >= current.deadline) reject(personalTiming(current) ? '補考開放時段已結束' : '全班作答時間已到');
             quiz.extendSeconds = boundedInt(quiz.extendSeconds + seconds, 1, MAX_SECONDS);
