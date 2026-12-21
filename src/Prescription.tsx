@@ -115,12 +115,16 @@ export function RxHomeCard({ api, courseId }: { api: API; courseId: string }) {
   if (!data) return null;
   const opened = data.opened || [], candidates = data.candidates || [];
   const open = opened.find((o) => o.status !== 'submitted');
-  const candidate = candidates[0];
+  // 場次可能在補考後重新結算，首頁要比較本人輪次的公布時間。
+  const candidate = candidates.reduce<ListRow | undefined>((best, row) =>
+    !best || (row.releasedAt ?? 0) > (best.releasedAt ?? 0) ? row : best, undefined);
   const next = !open || (candidate?.releasedAt ?? 0) > (open.openedAt ?? 0) ? candidate : open;
-  if (!next && !opened.length) return null;
+  // 候選按原始場次分頁，整頁都被篩掉時仍可能有下一頁。
+  const hasMore = Boolean(data.next?.opened || data.next?.candidates);
+  if (!next && !opened.length && !hasMore) return null;
   return <section className="pq-student rx-home" data-ui>
     <h2>錯題處方籤</h2>
-    {next ? <p><a className="button primary" href={rxHash(courseId, next.sittingId)}>{next.title}（未完成）</a></p> : <p>目前的處方籤都已完成。</p>}
+    {next ? <p><a className="button primary" href={rxHash(courseId, next.sittingId)}>{next.title}（未完成）</a></p> : <p>{hasMore ? '請到清單查看較早的場次。' : '目前的處方籤都已完成。'}</p>}
     <p><a href={rxListHash(courseId)}>我的處方籤</a></p>
   </section>;
 }
@@ -139,6 +143,7 @@ export function RxListPage({ api, courseId }: { api: API; courseId: string }) {
   const more = (kind: 'opened' | 'candidates') => {
     const cursor = next[kind];
     if (!cursor || busy) return;
+    setError('');
     setBusy(true);
     api.call<ListResponse>('prescriptionList', { courseId, kind, cursor, limit: 20 }).then((r) => {
       setRows((old) => {
@@ -155,7 +160,7 @@ export function RxListPage({ api, courseId }: { api: API; courseId: string }) {
     {list.length ? <ul className="rx-rows">{list.map((r) => <li key={r.sittingId}>
       <a href={rxHash(courseId, r.sittingId)}>{r.title}{r.label ? `（${r.label}）` : ''}</a>
       <span>{status(r)}{r.wrongCount ? `・錯 ${r.wrongCount} 題` : ''}</span>
-    </li>)}</ul> : <p>沒有。</p>}
+    </li>)}</ul> : <p>{next[kind] ? '這一頁沒有符合的場次，可載入更多。' : '沒有。'}</p>}
     {next[kind] && <p><button type="button" disabled={busy} onClick={() => more(kind)}>{busy ? '讀取中…' : '載入更多'}</button></p>}
   </>;
   return <main className="rx-page"><section className="pq-student" data-ui>
@@ -368,7 +373,7 @@ export function RxTeacherPage({ api, courseId, sittingId, onBack }: { api: API; 
       const r = await fetchInBatches<RxView>(ids, (batch) => api.call('prescriptionTeacherBatchGet', { courseId, sittingId, studentIds: batch }));
       if (r.missing.length) { setError(`有 ${r.missing.length} 份讀不到（${r.missing.join('、')}），請重新整理後再試。`); return; }
       const got = new Set(r.prescriptions.map((d) => d.studentId));
-      if (got.size !== ids.length || ids.some((id) => !got.has(id))) { setError('讀到的份數與已繳交人數不符，請重新整理後再試。'); return; }
+      if (r.prescriptions.length !== ids.length || got.size !== ids.length || ids.some((id) => !got.has(id))) { setError('讀到的份數與已繳交人數不符，請重新整理後再試。'); return; }
       const docs = [...r.prescriptions].sort((a, b) => (a.studentId || '').localeCompare(b.studentId || ''));
       setPrintDocs({ batch: true, docs });
       printNow();
