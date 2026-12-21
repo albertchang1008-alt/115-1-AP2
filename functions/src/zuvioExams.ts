@@ -13,6 +13,7 @@ import { createPlatformQuizHandlers, preparedQuiz, assertQuizClassSeparation } f
 import { createExamCenterHandlers } from './examCenter';
 import { platformScoreDistribution, quizSignalKey } from '../../shared/platformQuiz';
 import { reservedQuestionIds } from './assessments';
+import { readBankQuestions } from './bankReader';
 import { Question, Unit, chapterActivityKey, chapterName, forClass, isReviewUnit, unitVisibility, safeId, safeCode } from '../../shared/model';
 import {
   ZExamView, ZItem, ZParsed, ZBlock, ZResult, ZCounts, ZRosterInfo, LIMITS, CSV_FORMAT,
@@ -82,13 +83,11 @@ export function createZuvioHandlers(
 
   async function loadBank(courseId: string, unitId: string, version: string): Promise<Bank> {
     const ref = db.doc(`banks/${courseId}_${unitId}_${version}`);
-    const man = await ref.get();
-    if (!man.exists) fail(`題庫版本不存在：${unitId}`);
-    const m = man.data()!;
-    if (m.unitId !== unitId || m.version !== version) fail(`題庫版本身分不符：${unitId}`);
-    const chunks = await Promise.all((m.chunks || []).map((c: string) => ref.collection('chunks').doc(c).get()));
-    if (chunks.some((c: any) => !c.exists)) fail(`題庫版本缺件：${unitId}`);
-    const qs: Question[] = chunks.flatMap((c: any) => c.data()?.questions || []);
+    const read = await readBankQuestions(db, courseId, unitId, version);
+    if (read.status === 'missing') fail(`題庫版本不存在：${unitId}`);
+    if (read.status === 'mismatch') fail(`題庫版本身分不符：${unitId}`);
+    if (read.status === 'incomplete') fail(`題庫版本缺件：${unitId}`);
+    const qs: Question[] = read.status === 'ok' ? read.questions : [];
     const questions = new Map(qs.map((q) => [q.id, q]));
     if (questions.size !== qs.length) fail(`題庫題目ID重複：${unitId}`);
     const grading = await ref.collection('grading').doc('answers').get();
