@@ -144,7 +144,8 @@ export function planPrescription(wrong: RxItem[], correct: RxReference[], unitOr
   for (let i = 0; i < groups.length; i++) {
     const g = groups[i];
     if (i === 0 && g.items.length > RX_FOCUS_MAX) {
-      focus.push({ ...g, items: g.items.slice(0, RX_FOCUS_MAX) });
+      const kept = g.items.slice(0, RX_FOCUS_MAX);
+      focus.push({ ...g, name: groupName(kept, kept[0].unitTitle, 1), items: kept });
       extra.push(...g.items.slice(RX_FOCUS_MAX));
       break;
     }
@@ -375,4 +376,42 @@ export function parseHandout(text: string): HandoutBlock[] {
   flush();
   // 保留每列原始欄數，避免一個超寬列讓所有短列補出數百萬個空格。
   return blocks;
+}
+
+// ---------------- 教師批次讀取（超過大小自動拆批） ----------------
+
+export const RX_BATCH_TOO_LARGE = 'RX_BATCH_TOO_LARGE';
+export class RxBatchTooLarge extends Error {
+  constructor(public studentId: string) { super(`學號 ${studentId} 的處方資料太大，無法一次載入`); }
+}
+const isTooLarge = (e: unknown) => String((e as { message?: string })?.message || '').includes(RX_BATCH_TOO_LARGE);
+
+/** 依序每批最多 size 人；某批過大就對半拆到單人，單人仍過大拋 RxBatchTooLarge。不重複、不漏人。 */
+export async function fetchInBatches<T>(
+  ids: string[], fetch: (batch: string[]) => Promise<{ prescriptions: T[]; missing: string[] }>, size = 20,
+): Promise<{ prescriptions: T[]; missing: string[]; calls: number }> {
+  const out: T[] = [], missing: string[] = [];
+  let calls = 0;
+  const run = async (batch: string[]): Promise<void> => {
+    calls++;
+    try {
+      const r = await fetch(batch);
+      out.push(...r.prescriptions); missing.push(...r.missing);
+    } catch (e) {
+      if (!isTooLarge(e)) throw e;
+      if (batch.length === 1) throw new RxBatchTooLarge(batch[0]);
+      const half = Math.ceil(batch.length / 2);
+      await run(batch.slice(0, half));
+      await run(batch.slice(half));
+    }
+  };
+  for (let i = 0; i < ids.length; i += size) await run(ids.slice(i, i + size));
+  return { prescriptions: out, missing, calls };
+}
+
+/** 繳交內容簽章：草稿保存待確認的請求代碼，內容沒變才沿用。 */
+export function contentSig(handout: string, cause: string) {
+  let h = 0x811c9dc5;
+  for (const ch of handout + '\u0000' + cause) { h ^= ch.codePointAt(0)!; h = Math.imul(h, 0x01000193) >>> 0; }
+  return h.toString(36) + ':' + cpLength(handout) + ':' + cpLength(cause);
 }

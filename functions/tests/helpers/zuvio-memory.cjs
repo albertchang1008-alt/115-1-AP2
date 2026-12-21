@@ -24,18 +24,47 @@ function memoryDb() {
       collection: (n) => collection(p + '/' + n),
     };
   }
-  function collection(p, filters = [], order = null, lim = Infinity) {
+  // 欄位名稱為字串；FieldPath.documentId() 等非字串物件視為文件 ID。
+  const fieldOf = (d, f) => (typeof f === 'string' ? d.data()[f] : d.id);
+  const cmp = (a, b) => (a === b ? 0 : a > b ? 1 : -1);
+  const match = (d, [f, op, v]) => {
+    const x = fieldOf(d, f);
+    switch (op) {
+      case '==': return x === v;
+      case 'in': return Array.isArray(v) && v.includes(x);
+      case '>': return x !== undefined && x > v;
+      case '>=': return x !== undefined && x >= v;
+      case '<': return x !== undefined && x < v;
+      case '<=': return x !== undefined && x <= v;
+      default: return false;
+    }
+  };
+  function collection(p, filters = [], orders = [], lim = Infinity, after = null) {
     const q = {
       path: p,
       doc: (id = randomUUID()) => ref(p + '/' + id),
-      where: (f, op, v) => collection(p, [...filters, [f, op, v]], order, lim),
-      orderBy: (f, dir = 'asc') => collection(p, filters, [f, dir], lim),
-      limit: (n) => collection(p, filters, order, n),
+      where: (f, op, v) => collection(p, [...filters, [f, op, v]], orders, lim, after),
+      orderBy: (f, dir = 'asc') => collection(p, filters, [...orders, [f, dir]], lim, after),
+      limit: (n) => collection(p, filters, orders, n, after),
+      startAfter: (...values) => collection(p, filters, orders, lim, values),
       async get() {
         let docs = [...data.keys()].filter((k) => k.startsWith(p + '/') && k.split('/').length === p.split('/').length + 1).map(snap);
-        docs = docs.filter((d) => filters.every(([f, op, v]) =>
-          op === '==' ? d.data()[f] === v : op === 'in' ? Array.isArray(v) && v.includes(d.data()[f]) : false));
-        if (order) docs.sort((a, b) => (a.data()[order[0]] > b.data()[order[0]] ? 1 : -1) * (order[1] === 'desc' ? -1 : 1));
+        docs = docs.filter((d) => filters.every((w) => match(d, w)));
+        const sortCmp = (a, b) => {
+          for (const [f, dir] of orders) {
+            const c = cmp(fieldOf(a, f), fieldOf(b, f));
+            if (c) return dir === 'desc' ? -c : c;
+          }
+          return 0;
+        };
+        if (orders.length) docs.sort(sortCmp);
+        if (after) docs = docs.filter((d) => {
+          for (let i = 0; i < orders.length && i < after.length; i++) {
+            const c = cmp(fieldOf(d, orders[i][0]), after[i]);
+            if (c) return orders[i][1] === 'desc' ? c < 0 : c > 0;
+          }
+          return false;
+        });
         docs = docs.slice(0, lim);
         ops.reads += Math.max(1, docs.length);
         return { docs, empty: !docs.length, size: docs.length };

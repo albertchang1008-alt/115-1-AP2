@@ -166,3 +166,150 @@ test('教師表狀態與分母（純函式）', () => {
   assert.deepEqual(rxStats(rows), { roster: 5, due: 1, opened: 0, submitted: 0, rate: 0 });
   assert.equal(rxStats(rows.filter((r) => r.studentId === 'A')).rate, null);
 });
+
+// ---------------- 12/21 Codex 必改回歸（只用假資料） ----------------
+const { fetchInBatches, RxBatchTooLarge } = require('../lib/shared/prescription.js');
+
+function fakeRx(f, sittingId, studentId, extra = {}) {
+  const doc = {
+    sittingId, examId: 'E', round: 0, studentId, uid: 'u-' + studentId, classId: '甲', title: '假小考', label: '', openedAt: 1000,
+    itemCount: 2, wrongCount: 1, codeFlag: false, status: 'submitted', handout: '假講義', cause: '假的關鍵因果十個字以上', submissions: [1],
+    plan: { type: 'single', tooLong: false, units: [], focus: [], list: [], reference: [] }, ...extra,
+  };
+  f.db.data.set(`courses/C/prescriptions/${sittingId}_${studentId}`, doc);
+  return doc;
+}
+function bare() {
+  const f = setupPlatform();
+  const { rx } = withRx(f);
+  return { f, rx };
+}
+
+test('必改 1：A→B→A 延遲重送不覆蓋、同 ID 改內容不生效、累計次數超過 50 仍正確', async () => {
+  const { f, rx } = bare();
+  const sid = uuid(900);
+  fakeRx(f, sid, 'T001', { uid: 'u1', status: 'opened', submissions: [], handout: '', cause: '' });
+  const send = (id, handout) => rx('prescriptionSubmit', S(1), { sittingId: sid, handout, cause: '分壓差決定氣體擴散的方向', requestId: id });
+  const a1 = await send('req-AAAAAAAA', 'A2');
+  assert.equal(a1.duplicate, false);
+  assert.equal((await send('req-AAAAAAAA', 'A2')).duplicate, true, 'A/A');
+  await send('req-BBBBBBBB', 'B'.repeat(20000));
+  const replay = await send('req-AAAAAAAA', 'A2');
+  assert.equal(replay.duplicate, true);
+  assert.equal(replay.submitCount, 2);
+  assert.equal(replay.handout.length, 20000, '回目前保存的 B');
+  const doc = f.db.data.get(`courses/C/prescriptions/${sid}_T001`);
+  assert.equal(doc.handout.length, 20000);
+  assert.equal(doc.submitCount, 2);
+  const sameIdNew = await send('req-BBBBBBBB', '改過的內容');
+  assert.equal(sameIdNew.duplicate, true, '同 ID 改內容視為重送，不覆蓋');
+  assert.equal(f.db.data.get(`courses/C/prescriptions/${sid}_T001`).handout.length, 20000);
+  for (let i = 0; i < 51; i++) await send('req-N' + String(i).padStart(7, '0'), '第' + i + '版');
+  const end = f.db.data.get(`courses/C/prescriptions/${sid}_T001`);
+  assert.equal(end.submitCount, 53);
+  assert.equal(end.submissions.length, 50);
+  assert.equal(end.submitIds.length, 50);
+  const v = (await rx('prescriptionGet', S(1), { sittingId: sid })).prescription;
+  assert.equal(v.submitCount, 53);
+});
+
+test('必改 2：已開立清單依游標分頁不漏不重，同時間戳跨頁也在', async () => {
+  const { f, rx } = bare();
+  for (let i = 0; i < 201; i++) fakeRx(f, uuid(1000 + i), 'T001', { uid: 'u1', openedAt: 201 + i });
+  for (let i = 0; i < 3; i++) fakeRx(f, uuid(1300 + i), 'T001', { uid: 'u1', openedAt: 150 });
+  const seen = [];
+  let cursor;
+  for (let page = 0; page < 30; page++) {
+    const r = await rx('prescriptionList', S(1), { kind: 'opened', limit: 20, ...(cursor ? { cursor } : {}) });
+    assert.ok(r.opened.length <= 20);
+    seen.push(...r.opened.map((o) => o.openedAt + '|' + o.sittingId));
+    cursor = r.next.opened;
+    if (!cursor) break;
+  }
+  assert.equal(seen.length, 204);
+  assert.equal(new Set(seen).size, 204);
+  assert.ok(seen[0].startsWith('401|'), '最新在最前');
+  assert.equal(seen.filter((x) => x.startsWith('150|')).length, 3);
+  await assert.rejects(rx('prescriptionList', S(1), { kind: 'opened', limit: 21 }), /每頁筆數/);
+  await assert.rejects(rx('prescriptionList', S(1), { cursor: { at: 1, id: 'x' } }), /指定清單種類/);
+});
+
+test('必改 2：候選清單 101 場分頁找得到最新一場；無摘要時以凍結卷判全對不列', async () => {
+  const { f, rx } = bare();
+  const paper = {
+    title: '假', score: 50, explanations: { x1: '解析一', x2: '解析二' },
+    items: [{ questionId: 'x1', unitId: 'resp', version: 'v1', optionOrder: ['a', 'b'], text: '題一', options: [{ id: 'a', text: '甲' }, { id: 'b', text: '乙' }], answer: 'a' },
+      { questionId: 'x2', unitId: 'resp', version: 'v1', optionOrder: ['a', 'b'], text: '題二', options: [{ id: 'a', text: '甲' }, { id: 'b', text: '乙' }], answer: 'b' }],
+  };
+  const quiz = (i, answers) => {
+    const id = uuid(2000 + i), base = `courses/C/platformQuizzes/${id}`;
+    f.db.data.set(base, { courseId: 'C', examId: 'E', classId: '甲', title: '第' + i + '場', label: '', itemCount: 2, state: 'released', round: 0,
+      releasedRound: 0, releasedAt: 10_000 + i, releasedAtByRound: { 0: 10_000 + i }, makeupIds: [], extensions: {} });
+    f.db.data.set(base + '/private/paper', paper);
+    if (answers) f.db.data.set(base + '/sessions/T001', { studentId: 'T001', uid: 'u1', classId: '甲', round: 0, state: 'submitted', moodRequired: false,
+      order: [{ id: 'x1', options: ['a', 'b'] }, { id: 'x2', options: ['a', 'b'] }], answers, seq: 1 });
+    return id;
+  };
+  for (let i = 0; i < 99; i++) quiz(i);               // 沒作答的 99 場
+  const allRight = quiz(99, { x1: 'a', x2: 'b' });    // 全對、無摘要
+  const latest = quiz(100, { x1: 'a', x2: 'a' });     // 最新、錯 1 題
+  const got = [];
+  let cursor;
+  for (let page = 0; page < 20; page++) {
+    const r = await rx('prescriptionList', S(1), { kind: 'candidates', limit: 20, ...(cursor ? { cursor } : {}) });
+    got.push(...r.candidates.map((c) => c.sittingId));
+    cursor = r.next.candidates;
+    if (!cursor) break;
+  }
+  assert.deepEqual(got, [latest]);
+  assert.ok(!got.includes(allRight));
+  // 首頁（不分種類、第一頁）也找得到最新一場
+  const home = await rx('prescriptionList', S(1), { limit: 10 });
+  assert.deepEqual(home.candidates.map((c) => c.sittingId), [latest]);
+  // 已開立的場次不再列為候選
+  await rx('prescriptionOpen', S(1), { sittingId: latest });
+  const after = await rx('prescriptionList', S(1), { kind: 'candidates', limit: 20 });
+  assert.ok(!after.candidates.some((c) => c.sittingId === latest));
+});
+
+test('必改 3：批次超過大小回可判別錯誤，前端對半拆到單人；144 人、剛好上限與單人超界', async () => {
+  const f = setupPlatform();
+  withRx(f);
+  const sid = uuid(3000);
+  const mk = (limit) => {
+    const { createPrescriptionHandlers: make } = require('../lib/functions/src/prescription.js');
+    const course = () => f.db.data.get('courses/C');
+    const access = async (req) => ({ p: { ...req.auth }, c: { ...structuredClone(course()), classIds: course().published.classIds } });
+    const h = make(f.db, access, {}, { batchBytes: limit });
+    return (ids) => h.prescriptionTeacherBatchGet.run({ auth: f.T, data: { courseId: 'C', sittingId: sid, studentIds: ids } });
+  };
+  f.db.data.set(`courses/C/platformQuizzes/${sid}`, { classId: '甲', title: '假', itemCount: 2, releasedRound: 0, releasedAt: 1 });
+  const ids = Array.from({ length: 144 }, (_, i) => 'T' + pad(i + 1));
+  ids.forEach((id) => fakeRx(f, sid, id, { uid: 'u' + id }));
+  const ok = await fetchInBatches(ids, mk(8 * 1024 * 1024));
+  assert.equal(ok.prescriptions.length, 144);
+  assert.equal(new Set(ok.prescriptions.map((p) => p.studentId)).size, 144);
+  assert.equal(ok.calls, 8);
+
+  const one = await mk(8 * 1024 * 1024)(['T001']);
+  const exact = Buffer.byteLength(JSON.stringify(one), 'utf8');
+  assert.equal((await mk(exact)(['T001'])).prescriptions.length, 1, '剛好上限可回');
+  await assert.rejects(mk(exact - 1)(['T001']), /RX_BATCH_TOO_LARGE/, '超界回可判別錯誤');
+
+  const small = ids.slice(0, 20);
+  const split = await fetchInBatches(small, mk(exact * 6));
+  assert.equal(split.prescriptions.length, 20);
+  assert.equal(new Set(split.prescriptions.map((p) => p.studentId)).size, 20);
+  assert.ok(split.calls > 1, '有拆批');
+
+  fakeRx(f, sid, 'T005', { uid: 'uT005', handout: '大'.repeat(20000) });
+  await assert.rejects(fetchInBatches(small, mk(exact * 6)), (e) => e instanceof RxBatchTooLarge && e.studentId === 'T005');
+});
+
+test('教師表分母只算開場名冊，名冊外作答另列', () => {
+  const answer = new Map([['q1', 'a']]);
+  const sessions = new Map([['A', { state: 'submitted', round: 0, answers: { q1: 'b' } }], ['Z', { state: 'submitted', round: 0, answers: { q1: 'b' } }]]);
+  const rows = rosterRows({ A: {} }, sessions, new Map(), { releasedRound: 0, round: 0, makeupIds: [] }, answer);
+  assert.deepEqual(rows.map((r) => r.studentId), ['A']);
+  assert.deepEqual(rxStats(rows), { roster: 1, due: 1, opened: 0, submitted: 0, rate: 0 });
+});

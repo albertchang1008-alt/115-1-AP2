@@ -6,6 +6,7 @@ import {
   type RxItem, type RxReference,
 } from '../shared/prescription';
 import { resultVisible, MOOD_WINDOW } from '../shared/platformQuiz';
+import { contentSig, fetchInBatches, RxBatchTooLarge } from '../shared/prescription';
 
 // ---------- traceKey ----------
 test('traceKey 五條規則與附錄代表例', () => {
@@ -247,4 +248,31 @@ test('清單解析也標記代碼，預覽不將每列補到最寬欄數', () =>
   const [block] = parseHandout('|a|b|c|d|\n|甲|乙|');
   assert.ok(block.type === 'table');
   assert.deepEqual(block.rows.map(row => row.length), [4, 2]);
+});
+
+test('繳交簽章：內容相同才相同', () => {
+  assert.equal(contentSig('講義', '因果'), contentSig('講義', '因果'));
+  assert.notEqual(contentSig('講義', '因果'), contentSig('講義 ', '因果'));
+  assert.notEqual(contentSig('ab', 'c'), contentSig('a', 'bc'));
+});
+
+test('拆批：過大對半拆、非過大錯誤直接拋、單人過大停下', async () => {
+  const big = new Set(['s7']);
+  const fetch = async (b: string[]) => {
+    if (b.length > 3 || b.some((x) => big.has(x) && b.length > 1)) throw Error('RX_BATCH_TOO_LARGE：x');
+    if (b.some((x) => big.has(x))) throw Error('RX_BATCH_TOO_LARGE：x');
+    return { prescriptions: b, missing: [] };
+  };
+  const ids = Array.from({ length: 6 }, (_, i) => 's' + i);
+  const r = await fetchInBatches(ids, fetch, 20);
+  assert.deepEqual(r.prescriptions, ids);
+  await assert.rejects(fetchInBatches(['s1', 's7'], fetch), (e) => e instanceof RxBatchTooLarge && e.studentId === 's7');
+  await assert.rejects(fetchInBatches(['s1'], async () => { throw Error('網路中斷'); }), /網路中斷/);
+});
+
+test('單組超過 8 題：組名只取保留的 8 題', () => {
+  const g = Array.from({ length: 12 }, (_, i) => ({ ...item('A', 'k', 500 + i), memory: i === 10 ? '清單才有的記憶句' : '' }));
+  const p = planPrescription(g, [], order)!;
+  assert.notEqual(p.focus[0].name, '清單才有的記憶句');
+  assert.equal(p.focus[0].items.length, 8);
 });

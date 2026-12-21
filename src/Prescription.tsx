@@ -5,7 +5,7 @@ import FontSizePicker from './FontSizePicker';
 import type { API } from './service';
 import {
   RX_CAUSE_MAX, RX_CAUSE_MIN, RX_DEPTHS, RX_FORMS, RX_HANDOUT_MAX, RX_NOTE_MAX, RX_SINGLE_DISABLED_EXTRAS, RX_SINGLE_DISABLED_FORMS,
-  buildDrawPrompt, buildPrompt, cpLength, cpSlice, parseHandout, rxHash, rxListHash, rxTeacherHash, validOptions,
+  RxBatchTooLarge, buildDrawPrompt, buildPrompt, contentSig, cpLength, cpSlice, fetchInBatches, parseHandout, rxHash, rxListHash, rxTeacherHash, validOptions,
   type RxDepth, type RxExtra, type RxForm, type RxOptions, type RxPlan, type RxType,
 } from '../shared/prescription';
 
@@ -16,14 +16,16 @@ const when = (ms: number) => (ms ? new Date(ms).toLocaleString('zh-TW', { hour12
 type ViewItem = { questionId: string; unitId: string; pos: number; unitTitle: string; text: string; selected: string; answer: string; explanation: string; chain: string; memory: string };
 export interface RxView {
   sittingId: string; title: string; label: string; openedAt: number; itemCount: number; wrongCount: number;
-  status: 'opened' | 'copied' | 'submitted'; copiedAt: number; options: RxOptions | null; handout: string; cause: string; submissions: number[];
+  status: 'opened' | 'copied' | 'submitted'; copiedAt: number; options: RxOptions | null; handout: string; cause: string; submissions: number[]; submitCount?: number;
   plan: { type: RxType; tooLong: boolean; units: { unitId: string; title: string; wrong: number }[];
     focus: { name: string; unitId: string; items: ViewItem[] }[]; list: { sameConcept: boolean; item: ViewItem }[];
     reference: { unitId: string; pos: number; text: string; answer: string; explanation: string }[] };
   studentId?: string; codeFlag?: boolean;
 }
 type ListRow = { sittingId: string; title: string; label: string; openedAt?: number; releasedAt?: number; wrongCount?: number; status?: RxView['status']; submittedAt?: number };
-type ListResponse = { opened: ListRow[]; candidates: ListRow[] };
+type Cursor = { at: number; id: string };
+type ListResponse = { opened?: ListRow[]; candidates?: ListRow[]; next: { opened?: Cursor | null; candidates?: Cursor | null } };
+type SubmitResponse = { duplicate: boolean; submissions: number[]; submitCount: number; handout: string; cause: string };
 
 const EXTRA_LABEL: Record<RxExtra, string> = { selfCheck: '每題附自我檢核問答', verify: '最後附 1 題驗證題' };
 const asPlan = (v: RxView) => v.plan as unknown as RxPlan;
@@ -83,7 +85,7 @@ function ListItems({ view }: { view: RxView }) {
 export function RxSheet({ view, studentId }: { view: RxView; studentId?: string }) {
   return <article className="rx-sheet">
     <h2>錯題處方籤：{view.title}{view.label ? `（${view.label}）` : ''}</h2>
-    <p>{studentId ? `學號 ${studentId}・` : ''}錯 {view.wrongCount}／{view.itemCount} 題{view.submissions.length ? `・繳交 ${when(view.submissions.at(-1)!)}` : ''}</p>
+    <p>{studentId ? `學號 ${studentId}・` : ''}錯 {view.wrongCount}／{view.itemCount} 題{view.submissions.length ? `・繳交 ${view.submitCount ?? view.submissions.length} 次，最後 ${when(view.submissions.at(-1)!)}` : ''}</p>
     <p>聚焦：{view.plan.focus.map((g) => g.name + '（' + g.items.length + ' 題）').join('、')}</p>
     <h3>我搞懂的關鍵因果</h3>
     <p>{view.cause || '（未填）'}</p>
@@ -102,19 +104,20 @@ export function RxQuizSlot({ courseId, sittingId, correct, count }: { courseId: 
 }
 export const RX_WAITING_TEXT = '老師結算後會公布對錯，這裡也會出現你的錯題處方籤。';
 
-/** 首頁：最新一張未完成的處方。 */
+/** 首頁：最新一張未完成的處方（兩種來源各取第一頁比較時間）。 */
 export function RxHomeCard({ api, courseId }: { api: API; courseId: string }) {
   const [data, setData] = useState<ListResponse>();
   useEffect(() => {
     let alive = true;
-    api.call<ListResponse>('prescriptionList', { courseId }).then((r) => { if (alive) setData(r); }).catch(() => { /* 首頁入口失敗不擋其他功能 */ });
+    api.call<ListResponse>('prescriptionList', { courseId, limit: 10 }).then((r) => { if (alive) setData(r); }).catch(() => { /* 首頁入口失敗不擋其他功能 */ });
     return () => { alive = false; };
   }, [api, courseId]);
   if (!data) return null;
-  const open = data.opened.find((o) => o.status !== 'submitted');
-  const candidate = data.candidates[0];
+  const opened = data.opened || [], candidates = data.candidates || [];
+  const open = opened.find((o) => o.status !== 'submitted');
+  const candidate = candidates[0];
   const next = !open || (candidate?.releasedAt ?? 0) > (open.openedAt ?? 0) ? candidate : open;
-  if (!next && !data.opened.length) return null;
+  if (!next && !opened.length) return null;
   return <section className="pq-student rx-home" data-ui>
     <h2>錯題處方籤</h2>
     {next ? <p><a className="button primary" href={rxHash(courseId, next.sittingId)}>{next.title}（未完成）</a></p> : <p>目前的處方籤都已完成。</p>}
@@ -122,29 +125,56 @@ export function RxHomeCard({ api, courseId }: { api: API; courseId: string }) {
   </section>;
 }
 
+/** 我的處方籤：尚未開啟與已開立分兩段，各自依游標載入下一頁。 */
 export function RxListPage({ api, courseId }: { api: API; courseId: string }) {
-  const [data, setData] = useState<ListResponse>();
+  const [rows, setRows] = useState<{ candidates: ListRow[]; opened: ListRow[] }>();
+  const [next, setNext] = useState<ListResponse['next']>({});
   const [error, setError] = useState('');
-  useEffect(() => { api.call<ListResponse>('prescriptionList', { courseId }).then(setData).catch((e) => setError(errorText(e))); }, [api, courseId]);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    api.call<ListResponse>('prescriptionList', { courseId, limit: 20 }).then((r) => {
+      setRows({ candidates: r.candidates || [], opened: r.opened || [] }); setNext(r.next);
+    }).catch((e) => setError(errorText(e)));
+  }, [api, courseId]);
+  const more = (kind: 'opened' | 'candidates') => {
+    const cursor = next[kind];
+    if (!cursor || busy) return;
+    setBusy(true);
+    api.call<ListResponse>('prescriptionList', { courseId, kind, cursor, limit: 20 }).then((r) => {
+      setRows((old) => {
+        const seen = new Set((old?.[kind] || []).map((x) => x.sittingId));
+        return { ...(old || { candidates: [], opened: [] }), [kind]: [...(old?.[kind] || []), ...(r[kind] || []).filter((x) => !seen.has(x.sittingId))] };
+      });
+      setNext((n) => ({ ...n, [kind]: r.next[kind] ?? null }));
+    }).catch((e) => setError(errorText(e))).finally(() => setBusy(false));
+  };
   const status = (r: ListRow) => r.status === 'submitted' ? `已完成 ${when(r.submittedAt || 0)}` : r.status ? '未完成' : '尚未開啟';
-  const rows = data ? [...data.candidates, ...data.opened] : [];
+  const openedIds = new Set((rows?.opened || []).map((r) => r.sittingId));
+  const section = (kind: 'candidates' | 'opened', title: string, list: ListRow[]) => <>
+    <h2>{title}</h2>
+    {list.length ? <ul className="rx-rows">{list.map((r) => <li key={r.sittingId}>
+      <a href={rxHash(courseId, r.sittingId)}>{r.title}{r.label ? `（${r.label}）` : ''}</a>
+      <span>{status(r)}{r.wrongCount ? `・錯 ${r.wrongCount} 題` : ''}</span>
+    </li>)}</ul> : <p>沒有。</p>}
+    {next[kind] && <p><button type="button" disabled={busy} onClick={() => more(kind)}>{busy ? '讀取中…' : '載入更多'}</button></p>}
+  </>;
   return <main className="rx-page"><section className="pq-student" data-ui>
     <FontSizePicker />
     <h1>我的錯題處方籤</h1>
     {error && <p className="pq-error" role="alert">{error}</p>}
-    {!data && !error && <p role="status">讀取中…</p>}
-    {data && !rows.length && <p>目前沒有錯題處方籤。小考結算後，有答錯的題就會出現在這裡。</p>}
-    {rows.length > 0 && <ul className="rx-rows">{rows.map((r) => <li key={r.sittingId}>
-      <a href={rxHash(courseId, r.sittingId)}>{r.title}{r.label ? `（${r.label}）` : ''}</a>
-      <span>{status(r)}{r.wrongCount ? `・錯 ${r.wrongCount} 題` : ''}</span>
-    </li>)}</ul>}
+    {!rows && !error && <p role="status">讀取中…</p>}
+    {rows && !rows.candidates.length && !rows.opened.length && !next.candidates && !next.opened && <p>目前沒有錯題處方籤。小考結算後，有答錯的題就會出現在這裡。</p>}
+    {rows && (rows.candidates.length > 0 || rows.opened.length > 0 || next.candidates || next.opened) && <>
+      {section('candidates', '尚未開啟', rows.candidates.filter((r) => !openedIds.has(r.sittingId)))}
+      {section('opened', '已開立', rows.opened)}
+    </>}
     <p><a className="button" href={courseHash(courseId)}>回到課程</a></p>
   </section></main>;
 }
 
 // ---------------- 學生處方頁 ----------------
 
-type Draft = { opts?: RxOptions; note?: string; handout?: string; cause?: string };
+type Draft = { opts?: RxOptions; note?: string; handout?: string; cause?: string; pending?: { id: string; sig: string } };
 
 export function RxStudentPage({ api, courseId, sittingId, uid }: { api: API; courseId: string; sittingId: string; uid: string }) {
   const draftKey = `rx-draft:${courseId}:${sittingId}:${uid}`;
@@ -176,6 +206,7 @@ export function RxStudentPage({ api, courseId, sittingId, uid }: { api: API; cou
       setHandout(d?.handout ?? v.handout);
       setCause(d?.cause ?? v.cause);
       setEditing(v.status !== 'submitted' || !!d);
+      if (d?.pending && d.pending.sig === contentSig((d.handout ?? '').trim(), (d.cause ?? '').trim())) pendingId.current = d.pending.id;
       setView(v);
       loaded.current = true;
     }).catch((e) => { if (alive) setError(errorText(e)); });
@@ -184,7 +215,8 @@ export function RxStudentPage({ api, courseId, sittingId, uid }: { api: API; cou
 
   useEffect(() => {
     if (!loaded.current || !view || !editing) return;
-    if (!writeDraft(draftKey, { opts, note, handout, cause })) setNotice('這個瀏覽器無法暫存草稿，請在繳交前不要離開本頁。');
+    const pending = pendingId.current ? { id: pendingId.current, sig: contentSig(handout.trim(), cause.trim()) } : undefined;
+    if (!writeDraft(draftKey, { opts, note, handout, cause, pending })) setNotice('這個瀏覽器無法暫存草稿，請在繳交前不要離開本頁。');
   }, [draftKey, opts, note, handout, cause, view, editing]);
 
   if (allCorrect) return <RxFrame courseId={courseId}><h1>錯題處方籤</h1><p>全對，這場不用錯題處方籤。</p></RxFrame>;
@@ -210,14 +242,18 @@ export function RxStudentPage({ api, courseId, sittingId, uid }: { api: API; cou
   };
   const submit = () => {
     if (!canSubmit || busy) return;
+    const sig = contentSig(handout.trim(), cause.trim());
     if (!pendingId.current) pendingId.current = requestId();
+    // 先把待確認的請求代碼寫進草稿：斷線重整後同內容重試仍用同一代碼。
+    writeDraft(draftKey, { opts, note, handout, cause, pending: { id: pendingId.current, sig } });
     setBusy(true); setNotice('');
-    api.call<{ submissions: number[] }>('prescriptionSubmit', { courseId, sittingId, handout, cause, requestId: pendingId.current }).then((r) => {
+    api.call<SubmitResponse>('prescriptionSubmit', { courseId, sittingId, handout, cause, requestId: pendingId.current }).then((r) => {
       pendingId.current = '';
       dropDraft(draftKey);
-      setView((v) => v && ({ ...v, status: 'submitted', handout: handout.trim(), cause: cause.trim(), submissions: r.submissions }));
+      setHandout(r.handout); setCause(r.cause);
+      setView((v) => v && ({ ...v, status: 'submitted', handout: r.handout, cause: r.cause, submissions: r.submissions, submitCount: r.submitCount }));
       setEditing(false);
-      setNotice('繳交成功。');
+      setNotice(r.duplicate ? '這份內容先前已送達，畫面已更新為目前保存的版本。' : '繳交成功。');
     }).catch((e) => setNotice(errorText(e))).finally(() => setBusy(false));
   };
   const toggleExtra = (e: RxExtra) => setOpts((o) => ({ ...o, extras: o.extras.includes(e) ? o.extras.filter((x) => x !== e) : [...o.extras, e] }));
@@ -225,7 +261,7 @@ export function RxStudentPage({ api, courseId, sittingId, uid }: { api: API; cou
   return <RxFrame courseId={courseId}>
     <h1>錯題處方籤{single ? '・觀念單點卡' : ''}</h1>
     <p className="rx-sub">{view.title}{view.label ? `（${view.label}）` : ''}・錯 {view.wrongCount}／{view.itemCount} 題</p>
-    {view.status === 'submitted' && !editing && <p className="rx-done">已完成，繳交 {view.submissions.length} 次・最後 {when(view.submissions.at(-1) || 0)}</p>}
+    {view.status === 'submitted' && !editing && <p className="rx-done">已完成，繳交 {view.submitCount ?? view.submissions.length} 次・最後 {when(view.submissions.at(-1) || 0)}</p>}
 
     <section className="rx-block">
       <h2>這份處方要複習的觀念</h2>
@@ -297,7 +333,7 @@ function RxFrame({ courseId, children }: { courseId: string; children: ReactNode
 // ---------------- 教師 ----------------
 
 type TeacherRow = { studentId: string; name: string; status: string; wrongCount: number | null; focusUnits: string[]; submittedAt: number; submitCount: number; tooLong: boolean; codeFlag: boolean };
-type TeacherList = { title: string; label: string; classId: string; itemCount: number; rows: TeacherRow[]; stats: { roster: number; due: number; opened: number; submitted: number; rate: number | null } };
+type TeacherList = { title: string; label: string; classId: string; itemCount: number; rows: TeacherRow[]; stats: { roster: number; due: number; opened: number; submitted: number; rate: number | null }; orphanSessions?: string[] };
 const STATUS_TEXT: Record<string, string> = {
   absent: '缺考', makeup: '補考中', unreleased: '成績未公布', allCorrect: '全對（免開）', notOpened: '尚未開啟', opened: '已開啟', copied: '已複製提示詞', submitted: '已繳交',
 };
@@ -329,16 +365,16 @@ export function RxTeacherPage({ api, courseId, sittingId, onBack }: { api: API; 
     if (!ids.length) { setError('還沒有人繳交。'); return; }
     setBusy('all'); setError('');
     try {
-      const docs: RxView[] = [], missing: string[] = [];
-      for (let i = 0; i < ids.length; i += 20) {
-        const r = await api.call<{ prescriptions: RxView[]; missing: string[] }>('prescriptionTeacherBatchGet', { courseId, sittingId, studentIds: ids.slice(i, i + 20) });
-        docs.push(...r.prescriptions); missing.push(...r.missing);
-      }
-      if (missing.length) { setError(`有 ${missing.length} 份讀不到（${missing.join('、')}），請重新整理後再試。`); return; }
-      docs.sort((a, b) => (a.studentId || '').localeCompare(b.studentId || ''));
+      const r = await fetchInBatches<RxView>(ids, (batch) => api.call('prescriptionTeacherBatchGet', { courseId, sittingId, studentIds: batch }));
+      if (r.missing.length) { setError(`有 ${r.missing.length} 份讀不到（${r.missing.join('、')}），請重新整理後再試。`); return; }
+      const got = new Set(r.prescriptions.map((d) => d.studentId));
+      if (got.size !== ids.length || ids.some((id) => !got.has(id))) { setError('讀到的份數與已繳交人數不符，請重新整理後再試。'); return; }
+      const docs = [...r.prescriptions].sort((a, b) => (a.studentId || '').localeCompare(b.studentId || ''));
       setPrintDocs({ batch: true, docs });
       printNow();
-    } catch (e) { setError(errorText(e)); } finally { setBusy(''); }
+    } catch (e) {
+      setError(e instanceof RxBatchTooLarge ? `${e.message}，請改用「檢視」逐份列印。` : errorText(e));
+    } finally { setBusy(''); }
   };
   const s = data?.stats;
   return <main className="rx-page rx-teacher"><section className="panel">
@@ -348,6 +384,7 @@ export function RxTeacherPage({ api, courseId, sittingId, onBack }: { api: API; 
     {error && <p className="z-warn" role="alert">{error}</p>}
     {!data && !error && <p role="status">讀取中…</p>}
     {s && <p className="rx-stats">開場名冊 {s.roster} 人・應交 {s.due} 人・已開啟 {s.opened}・已繳交 {s.submitted}・繳交率 {s.rate === null ? '—' : Math.round(s.rate * 100) + '%'}</p>}
+    {data?.orphanSessions?.length ? <p className="z-warn">開場名冊外有 {data.orphanSessions.length} 筆作答（{data.orphanSessions.join('、')}），未計入分母，請確認名冊。</p> : null}
     {data && <>
       <div className="pq-actions">
         <button type="button" onClick={load}>重新整理</button>
