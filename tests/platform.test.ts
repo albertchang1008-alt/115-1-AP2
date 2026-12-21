@@ -48,6 +48,18 @@ test('課程代碼分頁可讀正式題庫欄位，不要求每列重複課程�
   assert.equal(q.order, 7);
   assert.equal(q.socratic?.decide, '答案是房室瓣關閉。');
 });
+test('⑤追溯原子卡同步時清反引號與獨立一行的尾端分隔線，不影響解析與提問鏈', () => {
+  const rows = [
+    ['題庫', '題目ID', '單元', '題目', '正確答案代碼', '選項A', '選項B', '解析', '②提問鏈', '⑤追溯原子卡'],
+    ['Q1', 't1', '心臟', '題一', 'A', '甲', '乙', '解析--保留', '鏈 --保留', '`heart-sound`（AB-05_11 p.13，primary）\r\n \n\t---  '],
+    ['Q1', 't2', '心臟', '題二', 'A', '甲', '乙', '解析', '鏈', 'a--b'],
+  ];
+  const qs = parseBankSheet(rows, '115-1-AP2', '115-1-AP2').get('115-1-AP2')!.get('心臟')!.questions;
+  assert.equal(qs[0].socratic?.trace, 'heart-sound（AB-05_11 p.13，primary）');
+  assert.equal(qs[0].explanation, '解析--保留');
+  assert.equal(qs[0].socratic?.chain, '鏈 --保留');
+  assert.equal(qs[1].socratic?.trace, 'a--b');
+});
 test('Zuvio解答不會影響平台使用正確答案代碼', () => {
   const rows = [
     ['題庫', '題目ID', '單元', '題目', '正確答案代碼', 'Zuvio解答', '選項A', '選項B'],
