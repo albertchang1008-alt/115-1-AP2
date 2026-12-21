@@ -29,18 +29,18 @@ function download(name: string, text: string) {
 const fileName = (t: string) => t.replace(/[\\/:*?"<>|]/g, '_') + '.csv';
 
 /** 後台分頁入口：預覽模式用示範資料，正式模式走教師限定 callable；api 物件只建一次 */
-export function ZuvioTab({ api, courseId, notify, moodEnabled = true, classDirectory }: {
-  api: API; courseId: string; notify: (m: string) => void; moodEnabled?: boolean;
+export function ZuvioTab({ api, courseId, notify, moodEnabled = true, classDirectory, prescriptionEnabled = false }: {
+  api: API; courseId: string; notify: (m: string) => void; moodEnabled?: boolean; prescriptionEnabled?: boolean;
   classDirectory?: ReturnType<typeof quizClassDirectory>;
 }) {
   const z = useMemo(() => (api.preview ? sampleZuvioApi(SAMPLE_POOL) : cloudZuvioApi(api, courseId)), [api, courseId]);
   const directory = useMemo(() => classDirectory ?? quizClassDirectory(api, courseId), [api, courseId, classDirectory]);
-  return <ZuvioExams api={z} notify={notify} moodEnabled={moodEnabled} platform={!api.preview ? { api, courseId, directory } : undefined} />;
+  return <ZuvioExams api={z} notify={notify} moodEnabled={moodEnabled} platform={!api.preview ? { api, courseId, directory, prescriptionEnabled } : undefined} />;
 }
 
 export default function ZuvioExams({ api, notify = () => {}, moodEnabled = true, platform }: {
   api: ZuvioApi; notify?: (m: string) => void; moodEnabled?: boolean;
-  platform?: { api: API; courseId: string; directory: ReturnType<typeof quizClassDirectory> };
+  platform?: { api: API; courseId: string; directory: ReturnType<typeof quizClassDirectory>; prescriptionEnabled?: boolean };
 }) {
   const directory = platform?.directory;
   type ActiveSitting = { sittingId: string; examId?: string; classId?: string; from: TeacherQuizOrigin; row?: ListedQuiz };
@@ -313,7 +313,7 @@ export default function ZuvioExams({ api, notify = () => {}, moodEnabled = true,
         setOpen={(id) => { setOpenExam(id); syncHash('exams', '', id); }}
         onManageSitting={platform ? openSittingFromExam : undefined} />}
       {tab === 'report' && <Report api={api} initial={openExam} moodEnabled={moodEnabled} />}
-      {tab === 'summary' && platform && !activeSitting && <ExamCenterSummary api={platform.api} courseId={platform.courseId} notify={notify} />}
+      {tab === 'summary' && platform && !activeSitting && <ExamCenterSummary api={platform.api} courseId={platform.courseId} notify={notify} prescriptionEnabled={platform.prescriptionEnabled} />}
       {tab === 'export' && platform && !activeSitting && <ExamCenterExport api={platform.api} courseId={platform.courseId} notify={notify} />}
     </div>
   );

@@ -9,6 +9,7 @@ import {
 import { summarizeQuizLeaves, type QuizMonitor } from '../shared/platformQuiz';
 import type { LiveLeaveEvent } from './platformQuizApi';
 import { exportSheetsWorkbook, zipFiles } from './xlsxWorkbook';
+import { RxTeacherLink } from './Prescription';
 
 type SummaryResponse = { summary: ClassSummary; className: string };
 const hhmm = (ms?: number) => (ms ? formatTime(ms).slice(5, 16).replace('-', '/') : '');
@@ -38,7 +39,7 @@ function ClassPicker({ classes, value, onChange }: { classes?: ClassDirectoryEnt
 }
 
 /** 試務中心「成績總表與補考」：學生 × 場次；勾缺考格後一起開補考，下方即時監看。 */
-export function ExamCenterSummary({ api, courseId, notify, live = quizLive }: { api: API; courseId: string; notify: (m: string) => void; live?: QuizLive }) {
+export function ExamCenterSummary({ api, courseId, notify, live = quizLive, prescriptionEnabled = false }: { api: API; courseId: string; notify: (m: string) => void; live?: QuizLive; prescriptionEnabled?: boolean }) {
   const { classes, error: classError } = useClasses(api, courseId);
   const [classId, setClassId] = useState('');
   const [data, setData] = useState<SummaryResponse>();
@@ -129,7 +130,7 @@ export function ExamCenterSummary({ api, courseId, notify, live = quizLive }: { 
       <div className="ec-scroll" tabIndex={0} aria-label="成績總表，可左右捲動">
         <table className="z-table ec-table">
           <thead><tr><th scope="col">學號</th><th scope="col">姓名</th>
-            {sittings.map((s) => <th key={s.id} scope="col"><span>{s.date}</span><span>{s.title}</span><span>{s.label}</span>{s.mode === 'zuvio' && <span className="ec-tag">Zuvio</span>}</th>)}
+            {sittings.map((s) => <th key={s.id} scope="col"><span>{s.date}</span><span>{s.title}</span><span>{s.label}</span>{s.mode === 'zuvio' && <span className="ec-tag">Zuvio</span>}{prescriptionEnabled && s.mode === 'platform' && <RxTeacherLink courseId={courseId} sittingId={s.id} />}</th>)}
           </tr></thead>
           <tbody>
             {students.map((st) => <tr key={st.id}>

@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   RX_PROMPT_MAX, buildDrawPrompt, buildPrompt, cleanTraceText, cpLength, fitPlan, focusCount, hasOptionCode,
-  planPrescription, quoteStudentText, traceKey, validOptions, type RxItem, type RxReference,
+  parseHandout, parseRxHash, planPrescription, quoteStudentText, rxHash, rxListHash, rxTeacherHash, traceKey, validOptions,
+  type RxItem, type RxReference,
 } from '../shared/prescription';
 import { resultVisible, MOOD_WINDOW } from '../shared/platformQuiz';
 
@@ -206,4 +207,22 @@ test('resultVisible：結算、輪次與情緒快篩', () => {
   const exp = { round: 0, state: 'expired' as const, moodRequired: true };
   assert.equal(resultVisible(quiz, exp, ctx({ moodEnabled: true, now: 1000 + MOOD_WINDOW - 1 })).visible, false);
   assert.equal(resultVisible(quiz, exp, ctx({ moodEnabled: true, now: 1000 + MOOD_WINDOW })).visible, true);
+});
+
+test('處方籤路由', () => {
+  const sid = '16d0d163-f284-4608-905d-19106c696047';
+  assert.deepEqual(parseRxHash(rxHash('115-1-AP2', sid)), { kind: 'student', courseId: '115-1-AP2', sittingId: sid });
+  assert.deepEqual(parseRxHash(rxTeacherHash('C', sid)), { kind: 'teacher', courseId: 'C', sittingId: sid });
+  assert.deepEqual(parseRxHash(rxListHash('C')), { kind: 'list', courseId: 'C' });
+  assert.equal(parseRxHash('#/course/C/rx/not-a-uuid'), null);
+  assert.equal(parseRxHash('#/course/C/rx-teacher'), null);
+  assert.equal(parseRxHash('#/course/C/quiz/' + sid), null);
+});
+
+test('講義預覽只切成文字區塊', () => {
+  const blocks = parseHandout('# 標題\n一、觀念導入\n**重點**說明\n| 欄 | 值 |\n|---|---|\n| a | <script>x</script> |\n- 項目');
+  assert.deepEqual(blocks.map((b) => b.type), ['h', 'h', 'p', 'table', 'p']);
+  assert.equal((blocks[2] as { text: string }).text, '重點說明');
+  assert.deepEqual((blocks[3] as { rows: string[][] }).rows, [['欄', '值'], ['a', '<script>x</script>']]);
+  assert.equal((blocks[4] as { text: string }).text, '• 項目');
 });

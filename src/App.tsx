@@ -15,6 +15,8 @@ import { SingleWindowGuard } from './singleWindow';
 import AttendanceAdmin from './AttendanceAdmin';
 import { parseAttendHash } from '../shared/attendance';
 import { parseQuizHash, parseTeacherQuizHash, teacherQuizHash } from '../shared/platformQuiz';
+import { parseRxHash } from '../shared/prescription';
+import { RxRoutePage } from './Prescription';
 import { QuizLinkPage } from './PlatformQuizStudent';
 import { QuizTeacherLinkPage } from './PlatformQuizTeacher';
 import TeachingControl from './TeachingControl';
@@ -415,6 +417,13 @@ export default function App({
   // 課堂點名：掃 QR 打開 #/attend?c=…&t=… 時，登入前後都顯示簽到頁（登入後自動送出）。
   if (attendRoute)
     return <AttendPage api={api} profile={profile} courses={courses} loading={loading} error={error} onLogin={() => { setError(''); login().catch((e) => setError(e.message)); }} />;
+  const rxRoute = !api.preview && profile ? parseRxHash(location.hash) : null;
+  if (rxRoute && profile) {
+    const target = courses.find((c) => c.id === rxRoute.courseId);
+    return <RxRoutePage api={api} route={rxRoute} teacher={!!profile.teacher} uid={profile.uid}
+      enabled={Boolean(target && featureEnabled(target, 'prescription') && featureEnabled(target, 'zuvioExams'))}
+      onTeacherBack={() => { if (target) setCourseId(target.id); nav('zuvio'); }} />;
+  }
   const quizRoute = !api.preview ? parseQuizHash(location.hash) : null;
   if (quizRoute && profile?.teacher) {
     const target = courses.find((c) => c.id === quizRoute.courseId);
@@ -432,6 +441,7 @@ export default function App({
     return <>
       {profile && target && <SingleWindowGuard api={api} courseId={target.id} uid={profile.uid} enabled={featureEnabled(target, 'singleWindow')} />}
       <QuizLinkPage api={api} {...quizRoute} classId={featureEnabled(target, 'zuvioExams') ? target?.enrollmentClassId : undefined}
+        prescriptionEnabled={featureEnabled(target, 'prescription')}
         signedIn={!!profile} loading={loading} error={error} accountEmail={profile?.email}
         login={() => { setError(''); login().catch((e) => setError(e.message)); }}
         onSwitchAccount={doSwitchAccount} />
@@ -825,7 +835,8 @@ export default function App({
             <Analysis key={course.id} course={course} api={api} notify={notify} />
           ) : tab === 'zuvio' && (api.preview || featureEnabled(course, 'zuvioExams')) ? (
             <ZuvioTab key={JSON.stringify([teacherUid, course.id])} api={api} courseId={course.id} notify={notify}
-              classDirectory={classDirectories?.quiz} moodEnabled={api.preview || featureEnabled(course, 'zuvioMood')} />
+              classDirectory={classDirectories?.quiz} moodEnabled={api.preview || featureEnabled(course, 'zuvioMood')}
+              prescriptionEnabled={featureEnabled(course, 'prescription')} />
           ) : tab === 'reports' ? (
             <ReportsPage key={course.id} course={course} api={api} notify={notify} />
           ) : (

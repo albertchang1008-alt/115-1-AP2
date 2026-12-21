@@ -1,0 +1,44 @@
+/* 錯題處方籤（#85）。字級跟隨平台設定，點擊高度 ≥44px，390 寬不水平溢出。 */
+.rx-page { padding: 12px; max-width: 880px; margin: 0 auto; }
+.rx-page .pq-student { max-width: none; }
+.rx-sub, .rx-done, .rx-stats, .rx-count { color: var(--muted, #4a5a64); }
+.rx-done { font-weight: 600; }
+.rx-block { margin: 20px 0; padding-top: 12px; border-top: 1px solid var(--line, #d8dee3); }
+.rx-block h2 { font-size: 1.2em; margin: 0 0 8px; }
+.rx-block fieldset { border: 0; padding: 0; margin: 0 0 12px; }
+.rx-block legend { font-weight: 600; margin-bottom: 6px; }
+.rx-choices { display: flex; flex-wrap: wrap; gap: 8px; }
+.rx-choices button { min-height: 44px; }
+.rx-choices button[aria-pressed='true'] { outline: 3px solid var(--accent, #2f6f8f); font-weight: 700; }
+.rx-field { display: block; margin: 8px 0; }
+.rx-field textarea { display: block; width: 100%; box-sizing: border-box; font: inherit; min-height: 44px; margin-top: 6px; }
+.rx-page button, .rx-page a.button { min-height: 44px; }
+.rx-handout { overflow-wrap: anywhere; white-space: pre-wrap; }
+.rx-handout h3, .rx-handout h4 { margin: 14px 0 6px; }
+.rx-table-wrap { overflow-x: auto; max-width: 100%; }
+.rx-table-wrap table { border-collapse: collapse; }
+.rx-table-wrap th, .rx-table-wrap td { border: 1px solid var(--line, #d8dee3); padding: 4px 8px; vertical-align: top; }
+.rx-list ol { padding-left: 1.4em; }
+.rx-list li { margin-bottom: 12px; overflow-wrap: anywhere; }
+.rx-q { font-weight: 600; }
+.rx-tag { display: inline-block; font-size: .85em; padding: 0 6px; border: 1px solid currentColor; border-radius: 4px; margin-bottom: 4px; }
+.rx-rows { list-style: none; padding: 0; }
+.rx-rows li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; padding: 10px 0; border-bottom: 1px solid var(--line, #d8dee3); }
+.rx-rows a { min-height: 44px; display: inline-flex; align-items: center; }
+.rx-slot { margin: 12px 0; }
+.rx-notice { font-weight: 600; }
+.rx-th-link { display: inline-block; margin-top: 4px; }
+.rx-back { margin-top: 24px; display: flex; flex-wrap: wrap; gap: 8px; }
+
+/* 列印：只印處方內容 */
+.rx-print-root { display: none; }
+@media print {
+  body.rx-printing > *:not(.rx-print-root) { display: none !important; }
+  body.rx-printing .rx-print-root { display: block !important; position: static; overflow: visible; height: auto; width: auto; color: #000; }
+  body.rx-printing { height: auto !important; overflow: visible !important; }
+  .rx-print-root .rx-sheet { break-before: page; page-break-before: always; }
+  .rx-print-root .rx-sheet:first-child { break-before: auto; page-break-before: auto; }
+  .rx-print-root .rx-cover + .rx-sheet { break-before: page; page-break-before: always; }
+  .rx-print-root .rx-handout { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .rx-print-root .rx-table-wrap { overflow: visible; }
+}

@@ -325,3 +325,55 @@ export const hasOptionCode = (s: string) => OPTION_CODE_RULE.test(String(s || ''
 export const planHasOptionCode = (plan: RxPlan) =>
   plan.focus.some((g) => g.items.some((it) => hasOptionCode(it.explanation) || hasOptionCode(it.chain))) ||
   plan.reference.some((r) => hasOptionCode(r.explanation));
+
+// ---------------- 路由 ----------------
+
+const SITTING = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+export const rxHash = (courseId: string, sittingId: string) => '#/course/' + encodeURIComponent(courseId) + '/rx/' + sittingId;
+export const rxListHash = (courseId: string) => '#/course/' + encodeURIComponent(courseId) + '/rx';
+export const rxTeacherHash = (courseId: string, sittingId: string) => '#/course/' + encodeURIComponent(courseId) + '/rx-teacher/' + sittingId;
+export type RxRoute = { kind: 'list'; courseId: string } | { kind: 'student' | 'teacher'; courseId: string; sittingId: string };
+export function parseRxHash(hash: string): RxRoute | null {
+  const m = /^#\/course\/([^/]+)\/(rx|rx-teacher)(?:\/([^/?]+))?$/.exec(hash);
+  if (!m) return null;
+  let courseId: string;
+  try { courseId = decodeURIComponent(m[1]); } catch { return null; }
+  if (!m[3]) return m[2] === 'rx' ? { kind: 'list', courseId } : null;
+  if (!SITTING.test(m[3])) return null;
+  return { kind: m[2] === 'rx' ? 'student' : 'teacher', courseId, sittingId: m[3] };
+}
+
+// ---------------- 講義預覽（只產生文字區塊，不產生 HTML） ----------------
+
+export type HandoutBlock = { type: 'h'; level: number; text: string } | { type: 'p'; text: string } | { type: 'table'; rows: string[][] };
+
+/** 由原型 parseHandout 改寫：標題、段落、Markdown／Tab 表格。 */
+export function parseHandout(text: string): HandoutBlock[] {
+  const blocks: HandoutBlock[] = [];
+  let table: string[][] | null = null;
+  const flush = () => { if (table?.length) blocks.push({ type: 'table', rows: table }); table = null; };
+  const clean = (s: string) => s.replace(/\*\*(.+?)\*\*/g, '$1').replace(/^\s*[⚬•\-*]\s+/, '• ').trim();
+  for (const raw of String(text || '').replace(/\r\n?/g, '\n').split('\n')) {
+    const line = raw.replace(/\s+$/, '');
+    const md = /^\s*\|(.+)\|\s*$/.exec(line);
+    if (md) {
+      const cells = md[1].split('|').map(clean);
+      if (cells.every((c) => /^:?-{2,}:?$/.test(c))) continue;
+      (table ??= []).push(cells);
+      continue;
+    }
+    if (line.includes('\t') && line.split('\t').length >= 2) { (table ??= []).push(line.split('\t').map(clean)); continue; }
+    flush();
+    if (!line.trim()) continue;
+    const h = /^\s*(#{1,4})\s+(.*)$/.exec(line.replace(/\*\*/g, ''));
+    if (h) { blocks.push({ type: 'h', level: h[1].length, text: clean(h[2]) }); continue; }
+    if (/^\s*[一二三四五六七]、/.test(line) && line.trim().length <= 30) { blocks.push({ type: 'h', level: 2, text: clean(line) }); continue; }
+    blocks.push({ type: 'p', text: clean(line) });
+  }
+  flush();
+  for (const b of blocks) if (b.type === 'table') {
+    const n = Math.max(...b.rows.map((r) => r.length));
+    b.rows = b.rows.map((r) => [...r, ...Array(n - r.length).fill('')]);
+  }
+  return blocks;
+}
