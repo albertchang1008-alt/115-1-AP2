@@ -284,7 +284,8 @@ export function buildDrawPrompt(form: RxForm, handout: string) {
 // ---------------- 長度預算（開立時固定） ----------------
 
 const WORST_OPTIONS: RxOptions = { form: '漫畫分鏡', depth: '國考程度', extras: ['selfCheck', 'verify'] };
-const WORST_NOTE = '字'.repeat(RX_NOTE_MAX);
+// trim 後首尾各一個字，中間全換行時每一行都要計入引用前綴。
+const WORST_NOTE = '首' + '\n'.repeat(RX_NOTE_MAX - 2) + '尾';
 
 function worstLength(title: string, plan: RxPlan) {
   const opts = plan.type === 'single' ? { form: '流程圖' as RxForm, depth: '國考程度' as RxDepth, extras: ['selfCheck'] as RxExtra[] } : WORST_OPTIONS;
@@ -324,6 +325,7 @@ export const hasOptionCode = (s: string) => OPTION_CODE_RULE.test(String(s || ''
 /** 開立時標記：教師解析或提問鏈含選項代號（只提醒教師，不改寫）。 */
 export const planHasOptionCode = (plan: RxPlan) =>
   plan.focus.some((g) => g.items.some((it) => hasOptionCode(it.explanation) || hasOptionCode(it.chain))) ||
+  plan.list.some(({ item }) => hasOptionCode(item.explanation) || hasOptionCode(item.chain)) ||
   plan.reference.some((r) => hasOptionCode(r.explanation));
 
 // ---------------- 路由 ----------------
@@ -371,9 +373,6 @@ export function parseHandout(text: string): HandoutBlock[] {
     blocks.push({ type: 'p', text: clean(line) });
   }
   flush();
-  for (const b of blocks) if (b.type === 'table') {
-    const n = Math.max(...b.rows.map((r) => r.length));
-    b.rows = b.rows.map((r) => [...r, ...Array(n - r.length).fill('')]);
-  }
+  // 保留每列原始欄數，避免一個超寬列讓所有短列補出數百萬個空格。
   return blocks;
 }

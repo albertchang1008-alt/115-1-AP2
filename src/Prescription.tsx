@@ -1,6 +1,7 @@
 // 錯題處方籤（#85 第一段）學生端與教師端畫面。規格 docs/prescription/PRESCRIPTION_P1_SPEC_2026-12-20.md v3。
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
+import FontSizePicker from './FontSizePicker';
 import type { API } from './service';
 import {
   RX_CAUSE_MAX, RX_CAUSE_MIN, RX_DEPTHS, RX_FORMS, RX_HANDOUT_MAX, RX_NOTE_MAX, RX_SINGLE_DISABLED_EXTRAS, RX_SINGLE_DISABLED_FORMS,
@@ -41,7 +42,7 @@ async function copyText(text: string) {
 
 function storage() { try { return window.localStorage; } catch { return null; } }
 function readDraft<T>(key: string): T | null { try { const s = storage()?.getItem(key); return s ? JSON.parse(s) as T : null; } catch { return null; } }
-function writeDraft(key: string, value: unknown) { try { storage()?.setItem(key, JSON.stringify(value)); return true; } catch { return false; } }
+function writeDraft(key: string, value: unknown) { try { const store = storage(); if (!store) return false; store.setItem(key, JSON.stringify(value)); return true; } catch { return false; } }
 function dropDraft(key: string) { try { storage()?.removeItem(key); } catch { /* ignore */ } }
 const requestId = () => (globalThis.crypto?.randomUUID?.() || Math.random().toString(36).slice(2) + Date.now().toString(36)).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64).padEnd(8, '0');
 
@@ -83,6 +84,7 @@ export function RxSheet({ view, studentId }: { view: RxView; studentId?: string 
   return <article className="rx-sheet">
     <h2>錯題處方籤：{view.title}{view.label ? `（${view.label}）` : ''}</h2>
     <p>{studentId ? `學號 ${studentId}・` : ''}錯 {view.wrongCount}／{view.itemCount} 題{view.submissions.length ? `・繳交 ${when(view.submissions.at(-1)!)}` : ''}</p>
+    <p>聚焦：{view.plan.focus.map((g) => g.name + '（' + g.items.length + ' 題）').join('、')}</p>
     <h3>我搞懂的關鍵因果</h3>
     <p>{view.cause || '（未填）'}</p>
     <h3>講義</h3>
@@ -109,7 +111,9 @@ export function RxHomeCard({ api, courseId }: { api: API; courseId: string }) {
     return () => { alive = false; };
   }, [api, courseId]);
   if (!data) return null;
-  const next = data.opened.find((o) => o.status !== 'submitted') || data.candidates[0];
+  const open = data.opened.find((o) => o.status !== 'submitted');
+  const candidate = data.candidates[0];
+  const next = !open || (candidate?.releasedAt ?? 0) > (open.openedAt ?? 0) ? candidate : open;
   if (!next && !data.opened.length) return null;
   return <section className="pq-student rx-home" data-ui>
     <h2>錯題處方籤</h2>
@@ -125,6 +129,7 @@ export function RxListPage({ api, courseId }: { api: API; courseId: string }) {
   const status = (r: ListRow) => r.status === 'submitted' ? `已完成 ${when(r.submittedAt || 0)}` : r.status ? '未完成' : '尚未開啟';
   const rows = data ? [...data.candidates, ...data.opened] : [];
   return <main className="rx-page"><section className="pq-student" data-ui>
+    <FontSizePicker />
     <h1>我的錯題處方籤</h1>
     {error && <p className="pq-error" role="alert">{error}</p>}
     {!data && !error && <p role="status">讀取中…</p>}
@@ -226,10 +231,11 @@ export function RxStudentPage({ api, courseId, sittingId, uid }: { api: API; cou
       <h2>這份處方要複習的觀念</h2>
       <p>聚焦：{[...new Set(view.plan.focus.map((g) => g.items[0]?.unitTitle))].join('、')}（{focusCount} 題）</p>
       <ul>{view.plan.focus.map((g, i) => <li key={i}>{g.name}（{g.items.length} 題）</li>)}</ul>
-      {single && view.wrongCount > 1 && <p>其他 {view.plan.list.length} 題錯題在下方清單。</p>}
+      {view.plan.list.length > 0 && <p>其他 {view.plan.list.length} 題錯題在下方清單。</p>}
     </section>
 
-    {view.plan.tooLong ? <p className="pq-error" role="alert">這份處方內容太長，請先用下方清單複習，並告訴老師。</p> : editing && <>
+    {editing && <>
+      {view.plan.tooLong ? <p className="pq-error" role="alert">這份處方內容太長，請先用{view.plan.list.length ? '下方清單' : '小考結果頁'}複習，並告訴老師。</p> : <>
       <section className="rx-block">
         <h2>1. 選擇講義樣式</h2>
         <fieldset><legend>呈現方式</legend><div className="rx-choices">{formsAllowed.map((f: RxForm) =>
@@ -246,10 +252,11 @@ export function RxStudentPage({ api, courseId, sittingId, uid }: { api: API; cou
         <button className="primary" type="button" onClick={() => void copyPrompt()}>複製提示詞</button>
         <p>貼到 ChatGPT 或 Gemini，把它產生的講義整段貼回下面。</p>
       </section>
+      </>}
       <section className="rx-block">
         <h2>3. 貼回講義</h2>
         <label className="rx-field">AI 產生的講義（最多 {RX_HANDOUT_MAX} 字）
-          <textarea rows={10} value={handout} onChange={(e) => setHandout(cpSlice(e.target.value, RX_HANDOUT_MAX))} /></label>
+          <textarea rows={10} disabled={busy} value={handout} onChange={(e) => { pendingId.current = ''; setHandout(cpSlice(e.target.value, RX_HANDOUT_MAX)); }} /></label>
         {handout.trim() && <>
           <details><summary>預覽講義</summary><HandoutText text={handout} /></details>
           <p><button type="button" onClick={() => void copyDraw()}>複製畫圖提示詞</button> 畫好的圖之後可在作業上傳繳交。</p>
@@ -258,7 +265,7 @@ export function RxStudentPage({ api, courseId, sittingId, uid }: { api: API; cou
       <section className="rx-block">
         <h2>4. 我搞懂的關鍵因果</h2>
         <label className="rx-field">用一句話寫下你這次搞懂的因果關係（{RX_CAUSE_MIN}～{RX_CAUSE_MAX} 字）
-          <textarea rows={3} value={cause} onChange={(e) => setCause(cpSlice(e.target.value, RX_CAUSE_MAX))} /></label>
+          <textarea rows={3} disabled={busy} value={cause} onChange={(e) => { pendingId.current = ''; setCause(cpSlice(e.target.value, RX_CAUSE_MAX)); }} /></label>
         <p className="rx-count">{causeLen} 字</p>
         <button className="primary" type="button" disabled={!canSubmit || busy} onClick={submit}>{busy ? '繳交中…' : view.status === 'submitted' ? '重新繳交' : '繳交'}</button>
       </section>
@@ -281,6 +288,7 @@ export function RxStudentPage({ api, courseId, sittingId, uid }: { api: API; cou
 
 function RxFrame({ courseId, children }: { courseId: string; children: ReactNode }) {
   return <main className="rx-page"><section className="pq-student" data-ui>
+    <FontSizePicker />
     {children}
     <p className="rx-back"><a className="button" href={rxListHash(courseId)}>我的處方籤</a> <a className="button" href={courseHash(courseId)}>回到課程</a></p>
   </section></main>;
@@ -303,7 +311,7 @@ export function RxTeacherPage({ api, courseId, sittingId, onBack }: { api: API; 
   const [data, setData] = useState<TeacherList>();
   const [error, setError] = useState('');
   const [one, setOne] = useState<RxView>();
-  const [printDocs, setPrintDocs] = useState<RxView[]>();
+  const [printDocs, setPrintDocs] = useState<{ batch: boolean; docs: RxView[] }>();
   const [busy, setBusy] = useState('');
   const load = useCallback(() => {
     setError('');
@@ -328,12 +336,13 @@ export function RxTeacherPage({ api, courseId, sittingId, onBack }: { api: API; 
       }
       if (missing.length) { setError(`有 ${missing.length} 份讀不到（${missing.join('、')}），請重新整理後再試。`); return; }
       docs.sort((a, b) => (a.studentId || '').localeCompare(b.studentId || ''));
-      setPrintDocs(docs);
+      setPrintDocs({ batch: true, docs });
       printNow();
     } catch (e) { setError(errorText(e)); } finally { setBusy(''); }
   };
   const s = data?.stats;
   return <main className="rx-page rx-teacher"><section className="panel">
+    <FontSizePicker />
     <p><button type="button" onClick={onBack}>返回</button></p>
     <h1>錯題處方籤{data ? `：${data.title}${data.label ? `（${data.label}）` : ''}` : ''}</h1>
     {error && <p className="z-warn" role="alert">{error}</p>}
@@ -360,13 +369,13 @@ export function RxTeacherPage({ api, courseId, sittingId, onBack }: { api: API; 
     {one && <section className="rx-block" aria-label="單一學生處方">
       <RxSheet view={one} studentId={one.studentId} />
       <div className="pq-actions">
-        <button type="button" onClick={() => { setPrintDocs([one]); printNow(); }}>列印／存成 PDF</button>
+        <button type="button" onClick={() => { setPrintDocs({ batch: false, docs: [one] }); printNow(); }}>列印／存成 PDF</button>
         <button type="button" onClick={() => setOne(undefined)}>關閉</button>
       </div>
     </section>}
     {printDocs && <PrintRoot>
-      {printDocs.length > 1 && <section className="rx-cover"><h1>錯題處方籤：{data?.title}</h1><p>應交 {s?.due} 人・已繳交 {s?.submitted} 人</p></section>}
-      {printDocs.map((d) => <RxSheet key={d.studentId} view={d} studentId={d.studentId} />)}
+      {printDocs.batch && <section className="rx-cover"><h1>錯題處方籤：{data?.title}</h1><p>開場名冊 {s?.roster} 人・應交 {s?.due} 人・已繳交 {s?.submitted} 人</p></section>}
+      {printDocs.docs.map((d) => <RxSheet key={d.studentId} view={d} studentId={d.studentId} />)}
     </PrintRoot>}
   </section></main>;
 }
@@ -376,10 +385,11 @@ export function RxRoutePage({ api, route, teacher, uid, enabled, onTeacherBack }
   api: API; route: { kind: 'list' | 'student' | 'teacher'; courseId: string; sittingId?: string };
   teacher: boolean; uid: string; enabled: boolean; onTeacherBack: () => void;
 }) {
+  const pageKey = JSON.stringify([uid, route.courseId, route.sittingId]);
   if (!enabled) return <main className="rx-page"><section className="pq-student" data-ui><h1>錯題處方籤</h1><p>此課程尚未開放錯題處方籤。</p>
     <p><a className="button" href={teacher ? '#' : courseHash(route.courseId)}>回到課程</a></p></section></main>;
-  if (teacher) return route.sittingId ? <RxTeacherPage api={api} courseId={route.courseId} sittingId={route.sittingId} onBack={onTeacherBack} />
+  if (teacher) return route.sittingId ? <RxTeacherPage key={pageKey} api={api} courseId={route.courseId} sittingId={route.sittingId} onBack={onTeacherBack} />
     : <main className="rx-page"><section className="panel"><p>請從試務中心的成績總表點「處方」。</p><button type="button" onClick={onTeacherBack}>返回</button></section></main>;
-  if (route.kind === 'list' || !route.sittingId) return <RxListPage api={api} courseId={route.courseId} />;
-  return <RxStudentPage api={api} courseId={route.courseId} sittingId={route.sittingId} uid={uid} />;
+  if (route.kind === 'list' || !route.sittingId) return <RxListPage key={pageKey} api={api} courseId={route.courseId} />;
+  return <RxStudentPage key={pageKey} api={api} courseId={route.courseId} sittingId={route.sittingId} uid={uid} />;
 }

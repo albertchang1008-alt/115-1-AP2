@@ -462,7 +462,7 @@ export default function Student({
       {!preview && !unit && !activityId && course.enrollmentClassId && featureEnabled(course, 'zuvioExams') &&
         <><MakeupInbox courseId={course.id} />
         <QuizEntry api={api} courseId={course.id} classId={course.enrollmentClassId} moodEnabled={featureEnabled(course, 'zuvioMood')} prescriptionEnabled={featureEnabled(course, 'prescription')} />
-        {featureEnabled(course, 'prescription') && <RxHomeCard api={api} courseId={course.id} />}</>}
+        {featureEnabled(course, 'prescription') && <RxHomeCard key={JSON.stringify([uid, course.id])} api={api} courseId={course.id} />}</>}
       {!unit && <><div className="prefs-bar student-guide-prefs"><ThemePicker /><FontSizePicker /><a className="button" href="./guide/index.html" target="_blank" rel="noopener">？使用說明</a></div>{!preview && <FirstUseTips courseId={course.id} uid={uid} />}</>}
       <div className="student-top">
         <span className="eyebrow">LEARNING SPACE</span>

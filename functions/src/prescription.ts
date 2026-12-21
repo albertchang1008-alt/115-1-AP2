@@ -168,7 +168,7 @@ export function createPrescriptionHandlers(db: Firestore, access: CallAccess, op
     if (!quiz) reject('找不到小考', 'not-found');
     if (p.classId !== quiz.classId) reject('此小考不屬於你目前的班級', 'permission-denied');
     const session = (await ref.collection('sessions').doc(p.studentId).get()).data() as Session | undefined;
-    if (!session || session.uid !== p.uid) reject('你沒有這場小考的作答紀錄', 'permission-denied');
+    if (!session || session.uid !== p.uid || session.studentId !== p.studentId || session.classId !== quiz.classId) reject('你沒有這場小考的作答紀錄', 'permission-denied');
     if (!(await visibility(courseId, c, quiz, sittingId, session, p.uid)).visible) reject('老師結算後才會開立錯題處方籤');
     const paper = (await ref.collection('private').doc('paper').get()).data() as Paper | undefined;
     if (!paper) reject('考卷資料不完整，請告訴老師');
@@ -201,7 +201,7 @@ export function createPrescriptionHandlers(db: Firestore, access: CallAccess, op
     const candidates: { sittingId: string; title: string; label: string; releasedAt: number }[] = [];
     for (let i = 0; i < released.length; i++) {
       const quiz = released[i].data() as QuizControl, session = sessions[i].data() as Session | undefined;
-      if (!session || session.uid !== p.uid) continue;
+      if (!session || session.uid !== p.uid || session.studentId !== p.studentId || session.classId !== quiz.classId) continue;
       const cell = summary?.cells?.[p.studentId]?.[released[i].id], meta = summary?.sittings?.[released[i].id];
       if (cell && meta && meta.max > 0 && cell.s >= meta.max) continue; // 全對
       if (!(await visibility(courseId, c, quiz, released[i].id, session, p.uid)).visible) continue;
@@ -222,6 +222,7 @@ export function createPrescriptionHandlers(db: Firestore, access: CallAccess, op
       if (!(c.classIds || []).includes(quiz.classId)) reject('未獲授權檢視此班', 'permission-denied');
       const d = (await rxRef(courseId, sittingId, studentId).get()).data() as RxDoc | undefined;
       if (!d) reject('這位學生還沒有開啟處方籤', 'not-found');
+      if (d.classId !== quiz.classId || d.sittingId !== sittingId || d.studentId !== studentId) reject('處方與場次不符', 'permission-denied');
       return { prescription: teacherView(d) };
     }
     const { p } = await authenticate(req, courseId);
@@ -233,14 +234,19 @@ export function createPrescriptionHandlers(db: Firestore, access: CallAccess, op
   const prescriptionCopied = onCall('prescriptionCopied', { ...options, ...studentBurstOptions }, async (req) => {
     const { courseId, sittingId } = ids(req.data);
     const { p } = await authenticate(req, courseId);
-    const { ref, d } = await ownDoc(p, courseId, sittingId);
-    if (!d) reject('尚未開立處方籤', 'not-found');
-    const opts = validOptions(req.data?.options, d.plan.type);
-    if (!opts) reject('選項格式錯誤', 'invalid-argument');
-    if (d.plan.tooLong) reject('這份處方內容太長，請告訴老師');
-    const now = Date.now();
-    await ref.update({ copiedAt: now, options: opts, ...(d.status === 'opened' ? { status: 'copied' } : {}) });
-    return { copiedAt: now };
+    if (!studentKey(p.studentId)) reject('帳號資料不完整', 'permission-denied');
+    const ref = rxRef(courseId, sittingId, p.studentId);
+    return db.runTransaction(async (tx) => {
+      const d = (await tx.get(ref)).data() as RxDoc | undefined;
+      if (!d) reject('尚未開立處方籤', 'not-found');
+      if (d.uid !== p.uid) reject('這不是你的處方籤', 'permission-denied');
+      const opts = validOptions(req.data?.options, d.plan.type);
+      if (!opts) reject('選項格式錯誤', 'invalid-argument');
+      if (d.plan.tooLong) reject('這份處方內容太長，請告訴老師');
+      const now = Date.now();
+      tx.update(ref, { copiedAt: now, options: opts, ...(d.status === 'opened' ? { status: 'copied' } : {}) });
+      return { copiedAt: now };
+    });
   });
 
   const prescriptionSubmit = onCall('prescriptionSubmit', { ...options, ...studentBurstOptions }, async (req) => {
@@ -287,8 +293,13 @@ export function createPrescriptionHandlers(db: Firestore, access: CallAccess, op
     const roster = (monitorSnap.data()?.students || {}) as Record<string, { name?: string }>;
     const paper = paperSnap.data() as Paper | undefined;
     const sessions = new Map(sessionSnap.docs.map((d) => [d.id, d.data() as Session]));
-    const rx = new Map(rxSnap.docs.map((d) => [(d.data() as RxDoc).studentId, d.data() as RxDoc]));
-    const answer = new Map((paper?.items || []).map((it) => [it.questionId, it.answer]));
+    const rx = new Map<string, RxDoc>();
+    for (const snap of rxSnap.docs) {
+      const d = snap.data() as RxDoc;
+      if (d.classId === quiz.classId && snap.id === sittingId + '_' + d.studentId) rx.set(d.studentId, d);
+    }
+    if (!paper || paper.items.length !== quiz.itemCount) reject('考卷資料不完整，無法統計錯題');
+    const answer = new Map(paper.items.map((it) => [it.questionId, it.answer]));
     const rows = rosterRows(roster, sessions, rx, quiz, answer);
     return { title: quiz.title, label: quiz.label || '', classId: quiz.classId, itemCount: quiz.itemCount, rows, stats: rxStats(rows) };
   });
@@ -306,7 +317,7 @@ export function createPrescriptionHandlers(db: Firestore, access: CallAccess, op
     const found: ReturnType<typeof teacherView>[] = [], missing: string[] = [];
     snaps.forEach((s, i) => {
       const d = s.data() as RxDoc | undefined;
-      if (d && d.status === 'submitted' && d.sittingId === sittingId && d.classId === quiz.classId) found.push(teacherView(d));
+      if (d && d.studentId === list[i] && d.status === 'submitted' && d.sittingId === sittingId && d.classId === quiz.classId) found.push(teacherView(d));
       else missing.push(list[i]);
     });
     const bytes = Buffer.byteLength(JSON.stringify(found), 'utf8');

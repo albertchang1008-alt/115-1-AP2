@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   RX_PROMPT_MAX, buildDrawPrompt, buildPrompt, cleanTraceText, cpLength, fitPlan, focusCount, hasOptionCode,
-  parseHandout, parseRxHash, planPrescription, quoteStudentText, rxHash, rxListHash, rxTeacherHash, traceKey, validOptions,
+  planHasOptionCode, parseHandout, parseRxHash, planPrescription, quoteStudentText, rxHash, rxListHash, rxTeacherHash, traceKey, validOptions,
   type RxItem, type RxReference,
 } from '../shared/prescription';
 import { resultVisible, MOOD_WINDOW } from '../shared/platformQuiz';
@@ -225,4 +225,26 @@ test('講義預覽只切成文字區塊', () => {
   assert.equal((blocks[2] as { text: string }).text, '重點說明');
   assert.deepEqual((blocks[3] as { rows: string[][] }).rows, [['欄', '值'], ['a', '<script>x</script>']]);
   assert.equal((blocks[4] as { text: string }).text, '• 項目');
+});
+
+test('多行補充的引用前綴也計入 12000 碼點，超過一字保留聚焦並標超長', () => {
+  const note = '首' + '\n'.repeat(198) + '尾';
+  const q = { ...item('A', 'a', 1), text: '', chain: '', explanation: '' };
+  const size = () => cpLength(buildPrompt('t', planPrescription([q], [], order)!, { form: '流程圖', depth: '國考程度', extras: ['selfCheck'] }, note));
+  q.text = '字'.repeat(RX_PROMPT_MAX - size());
+  assert.equal(size(), RX_PROMPT_MAX);
+  assert.equal(fitPlan('t', planPrescription([q], [], order)!, [q], order).tooLong, false);
+  q.text += '字';
+  const result = fitPlan('t', planPrescription([q], [], order)!, [q], order);
+  assert.ok(result.tooLong);
+  assert.equal(focusCount(result), 1);
+});
+
+test('清單解析也標記代碼，預覽不將每列補到最寬欄數', () => {
+  const plan = planPrescription([item('A', 'a', 1)], [], order)!;
+  plan.list.push({ sameConcept: false, item: { ...item('B', 'b', 2), explanation: '答案為 C。' } });
+  assert.ok(planHasOptionCode(plan));
+  const [block] = parseHandout('|a|b|c|d|\n|甲|乙|');
+  assert.ok(block.type === 'table');
+  assert.deepEqual(block.rows.map(row => row.length), [4, 2]);
 });

@@ -20,8 +20,8 @@
 .rx-table-wrap th, .rx-table-wrap td { border: 1px solid var(--line, #d8dee3); padding: 4px 8px; vertical-align: top; }
 .rx-list ol { padding-left: 1.4em; }
 .rx-list li { margin-bottom: 12px; overflow-wrap: anywhere; }
-.rx-q { font-weight: 600; }
-.rx-tag { display: inline-block; font-size: .85em; padding: 0 6px; border: 1px solid currentColor; border-radius: 4px; margin-bottom: 4px; }
+.pq-student p.rx-q { font-weight: 600; font-size: calc(19px * max(1, var(--font-scale, 1))); }
+.rx-tag { display: inline-block; font-size: inherit; padding: 0 6px; border: 1px solid currentColor; border-radius: 4px; margin-bottom: 4px; }
 .rx-rows { list-style: none; padding: 0; }
 .rx-rows li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; padding: 10px 0; border-bottom: 1px solid var(--line, #d8dee3); }
 .rx-rows a { min-height: 44px; display: inline-flex; align-items: center; }
@@ -29,6 +29,20 @@
 .rx-notice { font-weight: 600; }
 .rx-th-link { display: inline-block; margin-top: 4px; }
 .rx-back { margin-top: 24px; display: flex; flex-wrap: wrap; gap: 8px; }
+
+/* 共用按鈕、表格與摘要的預設字級偏小，學生頁跟隨小考正文。 */
+.pq-student .rx-slot a, .pq-student.rx-home a, .rx-page .pq-student a {
+  display: inline-flex; align-items: center; min-height: 44px; max-width: 100%;
+  white-space: normal; font-size: inherit;
+}
+.rx-page .pq-student :is(summary, table, th, td, .fontsize-picker, .fontsize-picker select) { font-size: inherit; }
+.rx-page .pq-student summary, .rx-page .fontsize-picker select { min-height: 44px; }
+.rx-page .pq-student summary { line-height: max(44px, 1.5em); }
+.rx-page .pq-student h4 { font-size: calc(21px * max(1, var(--font-scale, 1))); }
+.rx-teacher .ec-scroll { overflow-x: auto; max-width: 100%; margin-top: 12px; }
+.rx-teacher .z-table { width: 100%; border-collapse: collapse; }
+.rx-teacher .z-table :is(th, td) { white-space: nowrap; padding: 8px; text-align: left; }
+.rx-teacher .z-table th[scope="row"] { position: sticky; left: 0; background: var(--surface, white); }
 
 /* 列印：只印處方內容 */
 .rx-print-root { display: none; }
