@@ -103,7 +103,7 @@ export function courseOrderOf(unitOrder: Map<string, number>) {
 }
 
 function groupName(g: RxItem[], unitTitle: string, n: number) {
-  const memo = g[0]?.memory?.trim();
+  const memo = g.map((it) => it.memory?.trim()).find(Boolean);
   return memo ? cpSlice(memo, 30) : `${unitTitle}・觀念 ${n}`;
 }
 

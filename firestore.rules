@@ -106,6 +106,8 @@ service cloud.firestore {
         && (isCourseTeacher(courseId) || isCourseStudent(courseId));
       allow list, write: if false;
     }
+    // 錯題處方籤只走 callable（#85）
+    match /courses/{courseId}/prescriptions/{document=**} { allow read, write: if false; }
     match /{document=**} { allow read, write: if false; }
   }
 }

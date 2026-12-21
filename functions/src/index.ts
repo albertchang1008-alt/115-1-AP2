@@ -15,6 +15,7 @@ import { createAttendanceHandlers } from './attendance';
 import { createTeachingHandlers } from './teaching';
 import { createAssessmentHandlers, assertPracticeBank, storeAssessmentSources } from './assessments';
 import { createZuvioHandlers } from './zuvioExams';
+import { createPrescriptionHandlers } from './prescription';
 import { appendWrongCarry, wrongCarryDrop, CarryResult } from '../../shared/wrongCarry';
 import { parseRosterSheet, parseBankSheet, looksLikeBankSheet } from '../../shared/sheets';
 import { validEvent, type LearningEvent } from '../../shared/learning';
@@ -1667,4 +1668,9 @@ export const {
   quizGet, quizRecentMood, quizStart, quizSave, quizMood, quizLeave, quizTeacherGet, quizControl, quizExpireDue,
   examCenterMakeup, examCenterSummary, examCenterRebuild, examCenterExport,
 } = createZuvioHandlers(db, classroomAccess, options);
+// 錯題處方籤（#85 第一段，features.prescription）
+export const {
+  prescriptionOpen, prescriptionList, prescriptionGet, prescriptionCopied, prescriptionSubmit,
+  prescriptionTeacherList, prescriptionTeacherBatchGet,
+} = createPrescriptionHandlers(db, classroomAccess, options);
 export const { attendanceClassCards, attendanceDeleteSession, attendanceRestoreSession, attendancePurgeDeleted, attendanceStart, attendanceControl, attendanceReopen, attendanceLive, attendanceCheckIn, attendanceCurrent, attendanceMine, attendanceSessions, attendanceRoster, attendanceSetStatus, attendanceBackfill, attendanceSummary, attendanceAuditLog, attendanceExport, attendanceMailConfig, attendanceConfirm, attendanceNotifyDrafts, attendanceMarkNotified, attendanceUndoNotified } = createAttendanceHandlers(db, classroomAccess, options);
