@@ -1675,7 +1675,7 @@ export const {
   prescriptionOpen, prescriptionList, prescriptionGet, prescriptionCopied, prescriptionSubmit,
   prescriptionTeacherList, prescriptionTeacherBatchGet,
 } = createPrescriptionHandlers(db, classroomAccess, options);
-export const { attendanceClassCards, attendanceDeleteSession, attendanceRestoreSession, attendancePurgeDeleted, attendanceStart, attendanceControl, attendanceReopen, attendanceLive, attendanceCheckIn, attendanceCurrent, attendanceMine, attendanceSessions, attendanceRoster, attendanceSetStatus, attendanceBackfill, attendanceSummary, attendanceAuditLog, attendanceExport, attendanceMailConfig, attendanceConfirm, attendanceNotifyDrafts, attendanceMarkNotified, attendanceUndoNotified } = createAttendanceHandlers(db, classroomAccess, options);
+export const { attendanceClassCards, attendanceDeleteSession, attendanceRestoreSession, attendancePurgeDeleted, attendanceStart, attendanceControl, attendanceReopen, attendanceLive, attendanceCheckIn, attendanceCurrent, attendanceMine, attendanceSessions, attendanceRoster, attendanceSetStatus, attendanceBackfill, attendanceSummary, attendanceGroups, attendanceGroupsSave, attendanceGroupsDelete, attendanceAuditLog, attendanceExport, attendanceMailConfig, attendanceConfirm, attendanceNotifyDrafts, attendanceMarkNotified, attendanceUndoNotified } = createAttendanceHandlers(db, classroomAccess, options);
 /** 作業上傳 P1；測試可用 assignmentHandlersFor 注入記憶體 Storage。 */
 export function assignmentHandlersFor(bucket: () => AssignmentBucket) {
   return createAssignmentHandlers(db, access, enrollmentRef, rosterQuery, options, bucket);

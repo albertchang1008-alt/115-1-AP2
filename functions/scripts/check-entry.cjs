@@ -52,6 +52,7 @@ const expected = [
   'quizMood', 'quizLeave', 'quizTeacherGet', 'quizControl', 'quizExpireDue',
   'examCenterMakeup', 'examCenterSummary', 'examCenterRebuild', 'examCenterExport', 'claimWindow', 'windowDisplaced',
   'prescriptionOpen', 'prescriptionList', 'prescriptionGet', 'prescriptionCopied', 'prescriptionSubmit', 'prescriptionTeacherList', 'prescriptionTeacherBatchGet',
+  'attendanceGroups', 'attendanceGroupsSave', 'attendanceGroupsDelete',
 ];
 for (const name of expected) {
   if (typeof handlers[name] !== 'function') throw new Error(`缺少後端入口：${name}`);

@@ -6,6 +6,8 @@ import type { API } from './service';
 import { warmCallables } from './warmCallables';
 import { attendanceClassDirectory, type AttendanceClassCards } from './teacherClassDirectories';
 import type { Course } from '../shared/model';
+import AttendancePick from './AttendancePick';
+import AttendanceGroups, { type AttendanceGroupsData } from './AttendanceGroups';
 import { exportWorkbook } from './xlsxWorkbook';
 import {
   ATTENDANCE_GRACE_MS,
@@ -437,6 +439,7 @@ function RecordDetail({
   const [bulkReason, setBulkReason] = useState('');
   const [reopenMin, setReopenMin] = useState(3);
   const [reopening, setReopening] = useState(false);
+  const [picking, setPicking] = useState<AttendanceGroupsData['sets']>();
   const load = async () => {
     const payload = { courseId: course.id, sessionId: sid };
     try {
@@ -507,10 +510,27 @@ function RecordDetail({
     }
   };
   const s = roster?.session;
+  // 分組只是附加選項：讀不到時仍可抽學生。舊的合班紀錄不提供抽組。
+  const openPick = async () => {
+    let sets: AttendanceGroupsData['sets'] = [];
+    if (s?.classIds.length === 1)
+      try {
+        sets = (
+          await api.call<AttendanceGroupsData>('attendanceGroups', {
+            courseId: course.id,
+            classId: s.classIds[0],
+          })
+        ).sets;
+      } catch {
+        notify('讀不到分組名單，先提供抽學生');
+      }
+    setPicking(sets);
+  };
   const reopenable =
     !!s && s.kind === 'roll' && s.status === 'closed' && s.date === taipeiDate(Date.now());
   const flagged = roster?.rows.filter((r) => r.sameDevice.length) || [];
   const pending = roster?.rows.filter((r) => r.pendingMail).length || 0;
+  const arrived = roster?.rows.filter((r) => r.status === 'present') || [];
   if (!s || !roster)
     return error ? (
       <p role="alert">
@@ -541,6 +561,9 @@ function RecordDetail({
             </p>
           </div>
           <div className="att-actions">
+            <button type="button" disabled={!arrived.length} onClick={() => void openPick()}>
+              隨機抽點
+            </button>
             <button
               onClick={async () => {
                 try {
@@ -753,6 +776,22 @@ function RecordDetail({
           </table>
         </div>
       </section>
+      {picking && (
+        <AttendancePick
+          scope={s.id}
+          sets={picking}
+          title={`${classLabel(course, s.classIds)}・${sessionLabel(s)}・已到 ${arrived.length} 人`}
+          people={arrived.map((r) => ({
+            email: r.email,
+            name: r.name,
+            studentId: r.studentId,
+            ...(s.classIds.length > 1
+              ? { className: course.classNames?.[r.classId] || r.classId }
+              : {}),
+          }))}
+          onClose={() => setPicking(undefined)}
+        />
+      )}
       <AuditHistory rows={audit || []} />
       <section className="panel att-danger-zone">
         <button className="att-danger" type="button" onClick={() => onDelete(s)}>
@@ -1561,6 +1600,7 @@ function ClassRecordsView({
   onDetail,
   onSummary,
   onNotify,
+  onGroups,
   onChanged,
   active,
 }: Props & {
@@ -1569,6 +1609,7 @@ function ClassRecordsView({
   onDetail: (sid: string) => void;
   onSummary: () => void;
   onNotify: () => void;
+  onGroups: () => void;
   onChanged: () => void;
   active: ActiveRoll | null;
 }) {
@@ -1660,6 +1701,9 @@ function ClassRecordsView({
         </button>
         <button type="button" onClick={onNotify}>
           通知{stats && `（${stats.pending}）`}
+        </button>
+        <button type="button" onClick={onGroups}>
+          分組
         </button>
       </div>
       <section className="panel">
@@ -1846,7 +1890,7 @@ export default function AttendanceAdmin({ classDirectory, ...props }: Props & {
   const { api, course, notify } = props;
   const directory = useMemo(() => classDirectory ?? attendanceClassDirectory(api, course.id), [classDirectory, api, course.id]);
   const [classId, setClassId] = useState('');
-  const [view, setView] = useState<'records' | 'detail' | 'summary' | 'notify'>('records');
+  const [view, setView] = useState<'records' | 'detail' | 'summary' | 'notify' | 'groups'>('records');
   const [sid, setSid] = useState('');
   const [classes, setClasses] = useState(directory.snapshot);
   const [activeState, setActiveState] = useState<Pick<AttendanceClassCards, 'active' | 'now'>>();
@@ -1855,6 +1899,7 @@ export default function AttendanceAdmin({ classDirectory, ...props }: Props & {
   const [deleting, setDeleting] = useState<Session>();
   const [error, setError] = useState('');
   const liveRequest = useRef<Promise<void>>();
+  const unsavedGroups = useRef(false);
   const refresh = () => setRevision((value) => value + 1);
   const card = classes?.find((c) => c.classId === classId);
   useEffect(() => {
@@ -1980,13 +2025,23 @@ export default function AttendanceAdmin({ classDirectory, ...props }: Props & {
               <div className="att-class-head">
                 <button
                   type="button"
-                  onClick={view === 'records' ? back : () => setView('records')}
+                  onClick={
+                    view === 'records'
+                      ? back
+                      : () => {
+                          if (
+                            !unsavedGroups.current ||
+                            window.confirm('目前的分組還沒儲存，離開後會不見。確定要離開嗎？')
+                          )
+                            setView('records');
+                        }
+                  }
                 >
                   {view === 'records' ? '← 班級列表' : '← 班級紀錄'}
                 </button>
                 <h2>
                   {classLabel(course, [classId])}
-                  {view === 'notify' ? '・通知' : ''}
+                  {view === 'notify' ? '・通知' : view === 'groups' ? '・分組' : ''}
                 </h2>
               </div>
               {view === 'records' && (
@@ -1999,6 +2054,7 @@ export default function AttendanceAdmin({ classDirectory, ...props }: Props & {
                   onDetail={detail}
                   onSummary={() => setView('summary')}
                   onNotify={() => setView('notify')}
+                  onGroups={() => setView('groups')}
                   onChanged={refresh}
                 />
               )}
@@ -2011,6 +2067,17 @@ export default function AttendanceAdmin({ classDirectory, ...props }: Props & {
                   onChanged={refresh}
                   onReopened={open}
                   onDelete={setDeleting}
+                />
+              )}
+              {view === 'groups' && (
+                <AttendanceGroups
+                  key={classId}
+                  api={api}
+                  courseId={course.id}
+                  classId={classId}
+                  className={classLabel(course, [classId])}
+                  notify={notify}
+                  dirtyRef={unsavedGroups}
                 />
               )}
               {view === 'summary' && <SummaryView {...props} classId={classId} onDetail={detail} />}
