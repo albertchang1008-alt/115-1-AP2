@@ -9,7 +9,7 @@ import { safeCode } from '../../shared/model';
 import { LIMITS, optionOrderFor, shuffle, type ZExamView } from '../../shared/zuvio';
 import { MOOD_BY_CODE, MOOD_CODES, type MoodCode } from '../../shared/zuvioExt';
 import {
-  quizSignalKey, quizSittingId, summarizeQuizLeaves, type QuizControl, type QuizLeaveEvent, type QuizMonitor, type QuizQuestion,
+  MOOD_WINDOW, quizSignalKey, quizSittingId, resultVisible, summarizeQuizLeaves, type QuizControl, type QuizLeaveEvent, type QuizMonitor, type QuizQuestion,
   type QuizStudentView,
 } from '../../shared/platformQuiz';
 import { featureAccess } from './features';
@@ -49,7 +49,6 @@ type Hooks = {
   cleanup(exam: DocumentReference, sittingId: string, revision: number): Promise<void>;
 };
 
-const MOOD_WINDOW = 30 * 60_000;
 const MAX_SECONDS = 4 * 3600;
 
 function reject(message: string, code: 'failed-precondition' | 'invalid-argument' | 'permission-denied' | 'aborted' = 'failed-precondition'): never {
@@ -213,11 +212,9 @@ export function createPlatformQuizHandlers(db: Firestore, access: CallAccess, op
     out.round = session.round;
     out.session = { state: visibleState, seq: session.seq, answers: session.answers };
     if (visibleState === 'active' && paper) out.questions = orderedQuestions(paper, session.order);
-    const released = session.round <= quiz.releasedRound && session.state !== 'active';
-    const moodRequired = moodEnabled && session.moodRequired && !moodRecorded &&
-      (session.state === 'submitted' || (released && now < (quiz.releasedAtByRound?.[session.round] || quiz.releasedAt) + MOOD_WINDOW));
+    const { moodRequired, visible } = resultVisible(quiz, session, { moodEnabled, moodRecorded, now });
     if (moodRequired) out.moodRequired = true;
-    if (released && !moodRequired && paper) {
+    if (visible && paper) {
       const row = grade(paper, session);
       const answer = new Map(paper.items.map((item) => [item.questionId, item.answer]));
       out.result = {

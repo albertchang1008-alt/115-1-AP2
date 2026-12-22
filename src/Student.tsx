@@ -72,6 +72,7 @@ import { API, cachedBank, enqueue, dequeue, pending, sampleProgress } from './se
 import { Youtube, HtmlMaterial } from './Player';
 import { parseStudentRoute } from './studentRoute';
 import { QuizEntry } from './PlatformQuizStudent';
+import { RxHomeCard } from './Prescription';
 import { MakeupInbox } from './ExamCenterStudent';
 import ThemePicker from './ThemePicker';
 import FontSizePicker from './FontSizePicker';
@@ -460,7 +461,8 @@ export default function Student({
     <div className="student">
       {!preview && !unit && !activityId && course.enrollmentClassId && featureEnabled(course, 'zuvioExams') &&
         <><MakeupInbox courseId={course.id} />
-        <QuizEntry api={api} courseId={course.id} classId={course.enrollmentClassId} moodEnabled={featureEnabled(course, 'zuvioMood')} /></>}
+        <QuizEntry api={api} courseId={course.id} classId={course.enrollmentClassId} moodEnabled={featureEnabled(course, 'zuvioMood')} prescriptionEnabled={featureEnabled(course, 'prescription')} />
+        {featureEnabled(course, 'prescription') && <RxHomeCard key={JSON.stringify([uid, course.id])} api={api} courseId={course.id} />}</>}
       {!unit && <><div className="prefs-bar student-guide-prefs"><ThemePicker /><FontSizePicker /><a className="button" href="./guide/index.html" target="_blank" rel="noopener">？使用說明</a></div>{!preview && <FirstUseTips courseId={course.id} uid={uid} />}</>}
       <div className="student-top">
         <span className="eyebrow">LEARNING SPACE</span>

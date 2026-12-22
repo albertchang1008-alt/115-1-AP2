@@ -15,6 +15,8 @@ import { SingleWindowGuard } from './singleWindow';
 import AttendanceAdmin from './AttendanceAdmin';
 import { parseAttendHash } from '../shared/attendance';
 import { parseQuizHash, parseTeacherQuizHash, teacherQuizHash } from '../shared/platformQuiz';
+import { parseRxHash } from '../shared/prescription';
+import { RxRoutePage } from './Prescription';
 import { QuizLinkPage } from './PlatformQuizStudent';
 import { QuizTeacherLinkPage } from './PlatformQuizTeacher';
 import TeachingControl from './TeachingControl';
@@ -415,6 +417,13 @@ export default function App({
   // 課堂點名：掃 QR 打開 #/attend?c=…&t=… 時，登入前後都顯示簽到頁（登入後自動送出）。
   if (attendRoute)
     return <AttendPage api={api} profile={profile} courses={courses} loading={loading} error={error} onLogin={() => { setError(''); login().catch((e) => setError(e.message)); }} />;
+  const rxRoute = !api.preview && profile ? parseRxHash(location.hash) : null;
+  if (rxRoute && profile) {
+    const target = courses.find((c) => c.id === rxRoute.courseId);
+    return <RxRoutePage api={api} route={rxRoute} teacher={!!profile.teacher} uid={profile.uid}
+      enabled={Boolean(target && featureEnabled(target, 'prescription') && featureEnabled(target, 'zuvioExams'))}
+      onTeacherBack={() => { if (target) setCourseId(target.id); nav('zuvio'); }} />;
+  }
   const quizRoute = !api.preview ? parseQuizHash(location.hash) : null;
   if (quizRoute && profile?.teacher) {
     const target = courses.find((c) => c.id === quizRoute.courseId);
@@ -432,6 +441,7 @@ export default function App({
     return <>
       {profile && target && <SingleWindowGuard api={api} courseId={target.id} uid={profile.uid} enabled={featureEnabled(target, 'singleWindow')} />}
       <QuizLinkPage api={api} {...quizRoute} classId={featureEnabled(target, 'zuvioExams') ? target?.enrollmentClassId : undefined}
+        prescriptionEnabled={featureEnabled(target, 'prescription')}
         signedIn={!!profile} loading={loading} error={error} accountEmail={profile?.email}
         login={() => { setError(''); login().catch((e) => setError(e.message)); }}
         onSwitchAccount={doSwitchAccount} />
@@ -825,7 +835,8 @@ export default function App({
             <Analysis key={course.id} course={course} api={api} notify={notify} />
           ) : tab === 'zuvio' && (api.preview || featureEnabled(course, 'zuvioExams')) ? (
             <ZuvioTab key={JSON.stringify([teacherUid, course.id])} api={api} courseId={course.id} notify={notify}
-              classDirectory={classDirectories?.quiz} moodEnabled={api.preview || featureEnabled(course, 'zuvioMood')} />
+              classDirectory={classDirectories?.quiz} moodEnabled={api.preview || featureEnabled(course, 'zuvioMood')}
+              prescriptionEnabled={featureEnabled(course, 'prescription')} />
           ) : tab === 'reports' ? (
             <ReportsPage key={course.id} course={course} api={api} notify={notify} />
           ) : (
@@ -1220,7 +1231,7 @@ export function CourseEditor(props: CourseEditorProps) {
   return <>
     <header className="pageheading"><div><span className="eyebrow">COURSE STUDIO</span><h1>課程與教材</h1><p>{isDirty ? '尚未保存' : '草稿已保存'} · 單元設定</p></div><div className="actions"><button onClick={newCourse}><Plus size={16} />新增課程</button><button disabled={busy} onClick={() => act()}>保存草稿</button><button className="primary" disabled={busy || publishedState.loading || !!publishedState.error} onClick={() => void prepareUpdate()}>更新到學生端</button></div></header>
     {updateConfirmation && <UpdateStudentDialog {...updateConfirmation} busy={busy} cancel={() => setUpdateConfirmation(undefined)} confirm={() => void act(true, updateConfirmation.draft)} />}
-    <section className="panel"><div className="formgrid"><Field label="課程名稱"><input value={draft.title} onChange={(e) => setDraft({ ...draft, title: e.target.value })} /></Field><Field label="學期"><input value={draft.term} onChange={(e) => setDraft({ ...draft, term: e.target.value })} /></Field><Field label="課程說明"><input value={draft.description} onChange={(e) => setDraft({ ...draft, description: e.target.value })} /></Field></div><fieldset><legend>課程功能（預設關閉；保存草稿即對學生生效，不需要更新到學生端）</legend>{(['assessments', 'teachingConsole', 'classroomInteraction', 'attendance', 'zuvioExams', 'zuvioMood', 'singleWindow'] as const).map((key, i) => <label className="check" key={key}><input type="checkbox" checked={draft.features?.[key] === true} onChange={e => setDraft({ ...draft, features: { ...draft.features, [key]: e.target.checked } })} />{['正式前後測', '授課控制台', '課堂互動', '點名', '試務中心', '課前情緒簽到', '帳號單一視窗（同一帳號只能開一個視窗）'][i]}</label>)}</fieldset>
+    <section className="panel"><div className="formgrid"><Field label="課程名稱"><input value={draft.title} onChange={(e) => setDraft({ ...draft, title: e.target.value })} /></Field><Field label="學期"><input value={draft.term} onChange={(e) => setDraft({ ...draft, term: e.target.value })} /></Field><Field label="課程說明"><input value={draft.description} onChange={(e) => setDraft({ ...draft, description: e.target.value })} /></Field></div><fieldset><legend>課程功能（預設關閉；保存草稿即對學生生效，不需要更新到學生端）</legend>{(['assessments', 'teachingConsole', 'classroomInteraction', 'attendance', 'zuvioExams', 'zuvioMood', 'singleWindow', 'prescription'] as const).map((key, i) => <label className="check" key={key}><input type="checkbox" checked={draft.features?.[key] === true} onChange={e => setDraft({ ...draft, features: { ...draft.features, [key]: e.target.checked } })} />{['正式前後測', '授課控制台', '課堂互動', '點名', '試務中心', '課前情緒簽到', '帳號單一視窗（同一帳號只能開一個視窗）', '錯題處方籤（平台小考結算後）'][i]}</label>)}</fieldset>
       <fieldset><legend>教材閱讀加大（預設開啟）</legend><label className="check"><input type="checkbox" checked={draft.features?.readabilityOverlay !== false} onChange={e => setDraft({ ...draft, features: { ...draft.features, readabilityOverlay: e.target.checked } })} />閱讀加大</label><Field label="排除教材版本（每行一個 materialVersion）"><textarea key={draft.id} defaultValue={(draft.features?.readabilityOverlayExclusions || []).join('\n')} onBlur={e => setDraft({ ...draft, features: { ...draft.features, readabilityOverlayExclusions: [...new Set(e.target.value.split(/[,\n]/).map(s => s.trim()).filter(Boolean))] } })} /></Field></fieldset>
       {draft.features?.assessments && <div className="formgrid">{(['pretest', 'posttest'] as const).map(kind => <Field key={kind} label={kind === 'pretest' ? '前測來源題目 ID（逗號分隔，保存後同步題庫）' : '後測來源題目 ID（逗號分隔）'}><input value={(draft.assessmentSources?.[kind] || []).join(',')} onChange={e => setDraft({ ...draft, assessmentSources: { pretest: draft.assessmentSources?.pretest || [], posttest: draft.assessmentSources?.posttest || [], [kind]: e.target.value ? e.target.value.split(',').map(s => s.trim()) : [] } })} /></Field>)}</div>}
       <p className="muted">課程代碼：{draft.id}</p><div className="actions"><button onClick={() => preview(materialize(), true)}>保存並預覽草稿</button><button onClick={copyCourse}>複製課程</button><button onClick={archiveCourse}>封存課程</button><button disabled={deleting} onClick={deleteCourse}>刪除課程</button></div></section>

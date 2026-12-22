@@ -9,6 +9,14 @@
       ]
     },
     {
+      "collectionGroup": "prescriptions",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "uid", "order": "ASCENDING" },
+        { "fieldPath": "openedAt", "order": "DESCENDING" }
+      ]
+    },
+    {
       "collectionGroup": "platformQuizzes",
       "queryScope": "COLLECTION",
       "fields": [

@@ -58,7 +58,15 @@ export async function login() {
   await signInWithPopup(auth, provider);
 }
 export async function logout() {
+  const uid = auth?.currentUser?.uid;
   if (auth) await signOut(auth);
+  if (uid) {
+    try {
+      for (const key of Object.keys(localStorage)) {
+        if (key.startsWith('rx-draft:') && key.endsWith(':' + uid)) localStorage.removeItem(key);
+      }
+    } catch { /* 瀏覽器可能禁止存取本機儲存空間。 */ }
+  }
   clearBankCache();
 }
 // 2026-09-15：使用者反映登入後 Firebase 會記住這個瀏覽器的帳號，找不到地方切換。
@@ -66,8 +74,7 @@ export async function logout() {
 // 帳號選擇視窗，讓「登出＋重新登入」變成一次點擊即可完成。
 export async function switchAccount() {
   if (!auth) throw Error('尚未設定 Firebase');
-  await signOut(auth);
-  clearBankCache();
+  await logout();
   await login();
 }
 export interface API {

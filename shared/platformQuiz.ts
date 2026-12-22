@@ -32,6 +32,27 @@ export interface QuizControl {
   withdrawnAt?: number;
 }
 
+/** 情緒快篩補填期限：該輪公布後 30 分鐘。 */
+export const MOOD_WINDOW = 30 * 60_000;
+
+export interface ResultVisibility { released: boolean; moodRequired: boolean; visible: boolean }
+
+/**
+ * 學生看得到本場逐題對錯與詳解的條件（小考結果頁與錯題處方籤共用，不可另寫一套）。
+ * session.state 必須是資料庫裡的狀態，不可用畫面推算的 expired。
+ */
+export function resultVisible(
+  quiz: Pick<QuizControl, 'releasedRound' | 'releasedAt'> & { releasedAtByRound?: Record<string, number> },
+  session: { round: number; state: 'active' | 'submitted' | 'expired'; moodRequired?: boolean },
+  ctx: { moodEnabled: boolean; moodRecorded: boolean; now: number },
+): ResultVisibility {
+  const released = session.round <= quiz.releasedRound && session.state !== 'active';
+  const at = quiz.releasedAtByRound?.[session.round] || quiz.releasedAt;
+  const moodRequired = ctx.moodEnabled && session.moodRequired === true && !ctx.moodRecorded &&
+    (session.state === 'submitted' || (released && ctx.now < at + MOOD_WINDOW));
+  return { released, moodRequired, visible: released && !moodRequired };
+}
+
 export interface QuizMonitorStudent {
   name: string;
   startedRound?: number;

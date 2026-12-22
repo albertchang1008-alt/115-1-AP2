@@ -1,4 +1,5 @@
 import { Question, Roster, safeCode, validateQuestions, validateRoster } from './model';
+import { cleanTraceText } from './prescription';
 export function column(headers: string[], names: string[]) {
   const normalized = headers.map((h) => String(h).replace(/\s/g, '').toLowerCase());
   return names.map((n) => normalized.indexOf(n.replace(/\s/g, '').toLowerCase())).find((i) => i >= 0) ?? -1;
@@ -30,7 +31,7 @@ export function parseRosterSheet(rows: unknown[][], testEmails: readonly string[
 }
 // ⑤追溯原子卡等欄位可能帶 Markdown 反引號與殘留分隔線，畫面是純文字渲染，同步時先清乾淨。
 function cleanTrace(s: string) {
-  return s.replace(/`/g, '').replace(/\n+-{2,}\s*$/, '').trim();
+  return cleanTraceText(s);
 }
 export interface UnitGroup {
   // 單元（大分類，例如「血液」）。多列填了不同值會報錯；全部空白則不分組。

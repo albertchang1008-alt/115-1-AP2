@@ -11,6 +11,7 @@ import FontSizePicker from './FontSizePicker';
 import { useUpdateProtection } from './updateActivity';
 import { useVisibleInterval } from './useVisibleInterval';
 import { useWindowContext } from './singleWindow';
+import { RX_WAITING_TEXT, RxQuizSlot } from './Prescription';
 
 type Answers = Record<string, string>;
 export const quizDuration = (seconds: number) => [Math.floor(seconds / 60), seconds % 60]
@@ -32,10 +33,12 @@ type StudentCardProps = {
   primary?: () => void;
   secondary?: () => void;
   mood?: (value: MoodCode) => void;
+  /** 錯題處方籤入口（features.prescription）。 */
+  prescription?: { courseId: string; sittingId: string };
 };
 
 export function QuizStudentCard({
-  screen, view, seconds = 0, answers = {}, busy, saving, error, feedback, choose, primary, secondary, mood,
+  screen, view, seconds = 0, answers = {}, busy, saving, error, feedback, choose, primary, secondary, mood, prescription,
 }: StudentCardProps) {
   const [index, setIndex] = useState(0);
   const [selectedMood, setSelectedMood] = useState<MoodCode>();
@@ -108,6 +111,7 @@ export function QuizStudentCard({
     {screen === 'submitted' && <>
       <h2><ClipboardCheck aria-hidden="true" size={20} /> {view.session ? '已交卷' : '小考已結束'}</h2>
       <p>{view.session ? '老師結束小考後，系統批改完成就會公布成績。' : '本次作答時間已結束。'}</p>
+      {view.session && prescription && <p>{RX_WAITING_TEXT}</p>}
       <div className="pq-actions">
         <button type="button" onClick={secondary}>重新檢查</button>
         {primary && <button type="button" onClick={primary}>回到課程</button>}
@@ -118,6 +122,7 @@ export function QuizStudentCard({
       <p className="pq-score">{view.result.score}／{view.result.max} 分</p>
       <p>答對 {view.result.correct}／{view.count} 題{view.result.makeup ? '・補考' : ''}
         {view.result.extendedSeconds ? '・個別延長 ' + view.result.extendedSeconds / 60 + ' 分鐘' : ''}</p>
+      {prescription && <RxQuizSlot courseId={prescription.courseId} sittingId={prescription.sittingId} correct={view.result.correct} count={view.count} />}
       <ol className="pq-review">
         {view.result.questions.map((question) => <li key={question.id}>
           <h3 className="pq-question">{question.text}</h3>
@@ -150,8 +155,8 @@ function QuizErrorAction({ error, recheck, home, onSwitchAccount }: {
   </section>;
 }
 
-export function QuizEntry({ api, courseId, classId, sittingId, moodEnabled = false, live = quizLive, onSwitchAccount }: {
-  api: API; courseId: string; classId: string; sittingId?: string; moodEnabled?: boolean; live?: QuizLive; onSwitchAccount?: () => void;
+export function QuizEntry({ api, courseId, classId, sittingId, moodEnabled = false, prescriptionEnabled = false, live = quizLive, onSwitchAccount }: {
+  api: API; courseId: string; classId: string; sittingId?: string; moodEnabled?: boolean; prescriptionEnabled?: boolean; live?: QuizLive; onSwitchAccount?: () => void;
 }) {
   const [signal, setSignal] = useState<QuizSignal | null>(null);
   const [hidden, setHidden] = useState(document.hidden);
@@ -211,11 +216,11 @@ export function QuizEntry({ api, courseId, classId, sittingId, moodEnabled = fal
   </section> : null;
   return <QuizRun key={activeId} api={api} courseId={courseId} sittingId={activeId}
     deep={!!sittingId} signal={signal?.sittingId === activeId ? signal : null} retry={retry} recheck={recheck}
-    closePending={pendingMood === activeId ? clearPendingMood : undefined} onSwitchAccount={onSwitchAccount} />;
+    closePending={pendingMood === activeId ? clearPendingMood : undefined} onSwitchAccount={onSwitchAccount} prescriptionEnabled={prescriptionEnabled} />;
 }
 
-function QuizRun({ api, courseId, sittingId, deep, signal, retry, recheck, closePending, onSwitchAccount }: {
-  api: API; courseId: string; sittingId: string; deep: boolean; signal: QuizSignal | null; retry: number; recheck: () => void; closePending?: () => void; onSwitchAccount?: () => void;
+function QuizRun({ api, courseId, sittingId, deep, signal, retry, recheck, closePending, onSwitchAccount, prescriptionEnabled = false }: {
+  api: API; courseId: string; sittingId: string; deep: boolean; signal: QuizSignal | null; retry: number; recheck: () => void; closePending?: () => void; onSwitchAccount?: () => void; prescriptionEnabled?: boolean;
 }) {
   const transport = useMemo(() => quizStudent(api, courseId, sittingId), [api, courseId, sittingId]);
   useWindowContext({ kind: 'quiz', sittingId });
@@ -371,7 +376,7 @@ function QuizRun({ api, courseId, sittingId, deep, signal, retry, recheck, close
   }
   const studentCard = <QuizStudentCard screen={screen} view={!deep && view.session?.state === 'active' ? { ...view, canStart: true } : view}
     seconds={seconds} answers={display} busy={busy} saving={saving} error={error} feedback={feedback}
-    choose={choose}
+    choose={choose} prescription={prescriptionEnabled && !api.preview ? { courseId, sittingId } : undefined}
     primary={screen === 'ready' ? (deep ? () => void mutate('start')
       : view.session?.state === 'active' ? open : () => {
         setBusy(true);
@@ -391,8 +396,8 @@ function QuizRun({ api, courseId, sittingId, deep, signal, retry, recheck, close
     aria-modal="true" aria-label="交卷後情緒簽到">{studentCard}</div> : studentCard;
 }
 
-export function QuizLinkPage({ api, courseId, classId, sittingId, signedIn, loading, error, accountEmail, login, onSwitchAccount }: {
-  api: API; courseId: string; classId?: string; sittingId: string;
+export function QuizLinkPage({ api, courseId, classId, sittingId, signedIn, loading, error, accountEmail, login, onSwitchAccount, prescriptionEnabled = false }: {
+  api: API; courseId: string; classId?: string; sittingId: string; prescriptionEnabled?: boolean;
   signedIn: boolean; loading: boolean; error: string; accountEmail?: string; login: () => void; onSwitchAccount?: () => void;
 }) {
   const embedded = inAppBrowserName(navigator.userAgent);
@@ -406,7 +411,7 @@ export function QuizLinkPage({ api, courseId, classId, sittingId, signedIn, load
         <button type="button" onClick={() => void navigator.clipboard.writeText(location.href)}>複製小考連結</button>
       </> : <button className="primary" type="button" onClick={login}>使用學校 Google 帳號登入</button>}
     </section> : loading && !classId ? <section className="pq-student" data-ui><h1>正在確認課程</h1></section>
-      : classId ? <QuizEntry api={api} courseId={courseId} classId={classId} sittingId={sittingId} onSwitchAccount={onSwitchAccount} />
+      : classId ? <QuizEntry api={api} courseId={courseId} classId={classId} sittingId={sittingId} onSwitchAccount={onSwitchAccount} prescriptionEnabled={prescriptionEnabled} />
       : <section className="pq-student" data-quiz-screen="error" data-ui>
         <h1>帳號或班級不符</h1>
         <p className="pq-error" role="alert">{accountEmail ? `目前登入帳號（${accountEmail}）未列入此課程名冊，或此課程尚未開放小考。` : '請確認課程與登入帳號。'}</p>

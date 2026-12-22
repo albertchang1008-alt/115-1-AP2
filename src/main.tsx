@@ -11,6 +11,7 @@ import './platform-quiz.css';
 import './zuvio-ext-sample.css';
 import ZuvioExtSample from './ZuvioExtSample';
 import './attendance.css';
+import './prescription.css';
 import { applySavedTheme } from './ThemePicker';
 applySavedTheme();
 const extSampleShot = new URLSearchParams(window.location.search).get('zuvio-ext-sample');
