@@ -119,3 +119,72 @@ test('saveActivity 不能直接把作業標成完成', async () => {
     await assert.rejects(f.saveActivity.run({ auth: h.auth(), data: { courseId: h.courseId, chapterName: h.chapterId, activityId: h.activityId, position: 0, completed: true } }), /作業需上傳/);
   } finally { ctx.restore(); }
 });
+test('交一次就不能改：第二次換檔拒收、原紀錄與檔案不變；相同檔案清單重複送出回覆原紀錄', async () => {
+  const { ctx, bucket, run, upload } = setup({ allowResubmit: false });
+  try {
+    const ids = [upload('once-file-01'), upload('once-file-02')];
+    const first = await run('submitAssignment', h.request(ids));
+    const again = await run('submitAssignment', h.request([...ids].reverse()));
+    assert.deepEqual(again.response, first.response);
+    assert.equal(again.progress.activities[h.key].completed, true);
+    await assert.rejects(run('submitAssignment', h.request([upload('once-other-1')])), /交一次就不能改/);
+    await assert.rejects(run('submitAssignment', h.request([ids[0]])), /交一次就不能改/);
+    assert.deepEqual(ctx.data.get(responsePath()), first.response);
+    assert(ids.every((id) => bucket.files.has(h.path('student-uid', id))));
+    assert.equal(ctx.transactions.filter((t) => t.includes(responsePath())).length, 1);
+  } finally { ctx.restore(); }
+});
+test('交一次就不能改：兩台裝置同時送出不同檔案，只有一份成立', async () => {
+  const { ctx, run, upload } = setup({ allowResubmit: false });
+  try {
+    const sets = [[upload('device-a-001')], [upload('device-b-001')]];
+    const r = await Promise.allSettled(sets.map((ids) => run('submitAssignment', h.request(ids))));
+    assert.deepEqual(r.map((x) => x.status).sort(), ['fulfilled', 'rejected']);
+    assert.match(r.find((x) => x.status === 'rejected').reason.message, /交一次就不能改/);
+    const saved = ctx.data.get(responsePath());
+    assert.deepEqual(saved.fileIds, sets[r.findIndex((x) => x.status === 'fulfilled')]);
+    assert.equal(saved.submitHistory.length, 1);
+  } finally { ctx.restore(); }
+});
+test('舊資料沒有交件規則欄位：視為可重交；教師中途改成交一次後，已交者不能再改', async () => {
+  const { ctx, run, upload } = setup();
+  try {
+    const config = ctx.data.get('courses/' + h.courseId).published.chapters[h.chapterId].activities[0].assignment;
+    assert.equal('allowResubmit' in config, false);
+    await run('submitAssignment', h.request([upload('legacy-file1')]));
+    assert.equal((await run('submitAssignment', h.request([upload('legacy-file2')]))).response.submitHistory.length, 2);
+    config.allowResubmit = false;
+    await assert.rejects(run('submitAssignment', h.request([upload('legacy-file3')])), /交一次就不能改/);
+  } finally { ctx.restore(); }
+});
+test('ZIP 逐檔內容：只限本課教師與已繳檔案；檔案遺失時報錯，不回空內容', async () => {
+  const { ctx, bucket, run, upload } = setup();
+  try {
+    upload('zip-photo-01'); bucket.put(h.path('student-uid', 'zip-photo-01'), 'image/jpeg', 3, Buffer.from([1, 2, 255]));
+    await run('submitAssignment', h.request(['zip-photo-01']));
+    upload('zip-staged-1');
+    const ask = (fileId, role) => run('assignmentFileContent', h.request([], { uid: 'student-uid', fileId }), role);
+    assert.deepEqual([...Buffer.from((await ask('zip-photo-01', 'teacher')).data, 'base64')], [1, 2, 255]);
+    await assert.rejects(ask('zip-staged-1', 'teacher'), /找不到/);
+    await assert.rejects(ask('zip-photo-01', 'otherTeacher'), /未獲授權/);
+    await assert.rejects(ask('zip-photo-01', 'student'), /課程未開放/);
+    bucket.files.delete(h.path('student-uid', 'zip-photo-01'));
+    await assert.rejects(ask('zip-photo-01', 'teacher'), /No such object/);
+    ctx.data.get('courses/' + h.courseId).features.assignments = false;
+    await assert.rejects(ask('zip-photo-01', 'teacher'), /尚未開放此功能/);
+  } finally { ctx.restore(); }
+});
+test('轉班後仍算已交；停用的學生不列入，但回報份數', async () => {
+  const { ctx, run, upload } = setup();
+  try {
+    await run('submitAssignment', h.request([upload('moved-file-1')]));
+    const member = ctx.data.get(`enrollments/${h.courseId}__student@example.edu`);
+    member.classId = '護二乙';
+    const b = await run('getAssignmentSubmissions', h.request([], { classId: '護二乙' }), 'teacher');
+    assert.deepEqual([b.rows.find((r) => r.studentId === 'T001').status, b.unlisted], ['submitted', 0]);
+    assert.equal((await run('getAssignmentSubmissions', h.request([], { classId: '護二甲' }), 'teacher')).unlisted, 0);
+    member.enabled = false;
+    const all = await run('getAssignmentSubmissions', h.request(), 'teacher');
+    assert.deepEqual([all.counts.submitted, all.unlisted], [0, 1]);
+  } finally { ctx.restore(); }
+});

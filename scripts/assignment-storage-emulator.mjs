@@ -1,6 +1,8 @@
 // 作業上傳 storage.rules 實測：只在 demo 專案＋本機 Firestore／Storage emulator 執行。
 // npm run assignment:emulator
 import fs from 'node:fs';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
 import { initializeTestEnvironment, assertFails, assertSucceeds } from '@firebase/rules-unit-testing';
 import { doc, setDoc } from 'firebase/firestore';
 import { ref, uploadBytes, getBytes, deleteObject } from 'firebase/storage';
@@ -64,6 +66,28 @@ await check('未登入讀取', false, getBytes(ref(env.unauthenticatedContext().
 await check('其他路徑', false, put(me, `courses/${courseId}/other/me/photo-ok-08`, 1000));
 await env.withSecurityRulesDisabled(async (ctx) => setDoc(doc(ctx.firestore(), 'courses', courseId), course({ features: { assignments: false } })));
 await check('功能未開', false, put(me, path('me', 'photo-ok-09'), 1000));
+// 交一次就不能改：以真的 Firestore 交易驗證並行送出（檔案用記憶體替身），重複 10 回。
+const require = createRequire(import.meta.url);
+process.env.FIREBASE_CONFIG = JSON.stringify({ projectId });
+const f = require('../functions/lib/functions/src/index.js'), h = require('../functions/tests/helpers/assignment-memory.cjs');
+const db = require('../functions/node_modules/firebase-admin/lib/firestore').getFirestore(), seeded = { data: new Map() }, bucket = h.memoryBucket();
+h.seed(seeded, { allowResubmit: false });
+for (const [p, v] of seeded.data) await db.doc(p).set(v);
+const handlers = f.assignmentHandlersFor(() => bucket), response = db.doc(`courses/${h.courseId}/assignmentSubmissions/${h.key}/responses/student-uid`);
+const send = (id) => { bucket.put(h.path('student-uid', id), 'image/jpeg', 1000); return handlers.submitAssignment.run({ auth: h.auth(), data: h.request([id]) }); };
+for (let i = 0; i < 10; i++) {
+  await response.delete();
+  bucket.files.clear();
+  const r = await Promise.allSettled([send(`round-${i}-aaaa`), send(`round-${i}-bbbb`)]);
+  const won = r.filter((x) => x.status === 'fulfilled'), lost = r.filter((x) => x.status === 'rejected');
+  assert.equal(won.length, 1, `第 ${i + 1} 回應只有一份成立：` + lost.map((x) => x.reason.message));
+  // 落敗的一份可能在交易被拒，或檔案已先被成功的一份清掉。
+  assert.match(lost[0].reason.message, /交一次就不能改|尚未上傳完成/);
+  const saved = (await response.get()).data();
+  assert.deepEqual([saved.fileIds, saved.submitHistory.length], [won[0].value.response.fileIds, 1]);
+  assert(bucket.files.has(h.path('student-uid', saved.fileIds[0])), '成立的檔案仍在');
+}
+console.log('assignment concurrent submit (allowResubmit=false): 10 rounds PASS');
 await env.cleanup();
 console.log(results.join('\n'));
 console.log(`assignment storage rules: ${results.length} checks PASS`);

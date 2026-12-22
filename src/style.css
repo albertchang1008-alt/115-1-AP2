@@ -2272,3 +2272,24 @@ html:has(.prefs-bar) { scroll-padding-top: 80px; }
 .assignment-tag.submitted { background: #edf7f0; color: #1f5e39; }
 .assignment-tag.late { background: #fff4e5; color: #7a4100; }
 .assignment-tag.missing { background: #fdeeee; color: #8c2a23; }
+
+/* 作業收件：名單總覽、作品牆與放大檢視（教師端） */
+.assignment-rule { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 18px; margin: 12px 0; }
+.assignment-results :is(.assignment-counts, .assignment-wall, .assignment-viewer, .assignment-roster) button { min-height: 44px; }
+.assignment-results :is(.assignment-roster, .assignment-wall) ul { list-style: none; margin: 10px 0; padding: 0; display: grid; gap: 8px; grid-template-columns: repeat(auto-fill, minmax(calc(140px * var(--font-scale, 1)), 1fr)); }
+.assignment-roster summary { min-height: 44px; padding: 10px 0; }
+.assignment-name { width: 100%; min-height: 44px; display: flex; align-items: center; justify-content: flex-start; gap: 6px; padding: 8px 10px; border: 2px solid; border-radius: 10px; font-size: calc(16px * var(--font-scale, 1)); font-weight: 700; overflow-wrap: anywhere; }
+.assignment-name small { margin-left: auto; font-size: calc(14px * var(--font-scale, 1)); white-space: nowrap; color: inherit; }
+.assignment-name.submitted { background: #edf7f0; color: #1f5e39; }
+.assignment-name.late { background: #fff4e5; color: #7a4100; border-style: dashed; }
+.assignment-name.missing { background: #fdeeee; color: #8c2a23; border-style: dotted; }
+.assignment-results .assignment-wall ul { gap: 14px; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
+.assignment-wall li { display: grid; gap: 6px; text-align: center; font-weight: 700; font-size: calc(16px * var(--font-scale, 1)); overflow-wrap: anywhere; }
+.assignment-photo { display: grid; place-items: center; min-width: 0; min-height: 0; }
+.assignment-wall li .assignment-photo { aspect-ratio: 4 / 3; }
+.assignment-thumb { width: 100%; height: 100%; padding: 0; overflow: hidden; background: #eef2f6; color: #304957; font-weight: 700; }
+.assignment-thumb img { width: 100%; height: 100%; object-fit: cover; }
+.assignment-viewer { width: 100vw; height: 100vh; height: 100dvh; max-width: none; max-height: none; margin: 0; padding: 12px; border: 0; background: var(--surface, #fff); color: var(--ink, #213846); }
+.assignment-viewer[open] { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: 10px; }
+.assignment-viewer img { max-width: 100%; max-height: 100%; object-fit: contain; }
+.assignment-viewer-bar { display: flex; justify-content: space-between; align-items: center; gap: 12px; }

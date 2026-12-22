@@ -1,5 +1,12 @@
 // 作業上傳測試替身：沿用反思的交易式 Firestore 替身，加上記憶體 Storage。
-const { memoryDb } = require('./reflection-memory.cjs');
+const reflection = require('./reflection-memory.cjs');
+/** 正式 Firestore 交易可序列化：同一文件的並行交易會重跑。替身以排隊執行得到相同結果；真的並行在 assignment:emulator 驗證。 */
+function memoryDb() {
+  const ctx = reflection.memoryDb(), { getFirestore } = require('firebase-admin/firestore'), db = getFirestore(), run = db.runTransaction;
+  let queue = Promise.resolve();
+  db.runTransaction = (fn) => { const next = queue.then(() => run(fn)); queue = next.catch(() => {}); return next; };
+  return ctx;
+}
 const courseId = 'assignment-test', chapterId = '心臟基礎', activityId = 'homework';
 const key = `chapter:${chapterId}_${activityId}`;
 const taipei = (ms) => new Date(ms).toLocaleString('sv-SE', { timeZone: 'Asia/Taipei' }).slice(0, 16).replace(' ', 'T');
@@ -8,10 +15,11 @@ function memoryBucket() {
   const files = new Map(), deleted = [];
   const bucket = {
     files, deleted,
-    put(path, contentType, size) { files.set(path, { contentType, size }); },
+    put(path, contentType, size, content) { files.set(path, { contentType, size, content }); },
     file: (path) => ({
       getMetadata: async () => { if (!files.has(path)) throw Error('No such object'); const f = files.get(path); return [{ contentType: f.contentType, size: String(f.size) }]; },
       delete: async () => { deleted.push(path); files.delete(path); },
+      download: async () => { if (!files.has(path)) throw Error('No such object'); const f = files.get(path); return [f.content || Buffer.alloc(f.size, 7)]; },
       getSignedUrl: async ({ expires }) => [`https://signed.test/${encodeURIComponent(path)}?expires=${expires}`],
     }),
     getFiles: async ({ prefix }) => [[...files.keys()].filter((k) => k.startsWith(prefix)).map((name) => ({ name }))],

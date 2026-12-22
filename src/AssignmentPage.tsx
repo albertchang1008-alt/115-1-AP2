@@ -19,10 +19,11 @@ export function AssignmentPage({ course, chapterId, activity, api, uid, uploader
     [win, setWin] = useState<AssignmentWindow | null>(api.preview ? 'open' : null),
     [staged, setStaged] = useState<Staged[]>([]),
     [replacing, setReplacing] = useState(false),
+    [confirming, setConfirming] = useState(false),
     [busy, setBusy] = useState(''),
     [error, setError] = useState(''),
     [retry, setRetry] = useState(0);
-  const urls = useRef<string[]>([]);
+  const urls = useRef<string[]>([]), uploaded = useRef(new Set<string>());
   useEffect(() => () => urls.current.forEach((u) => URL.revokeObjectURL(u)), []);
   const ids = { courseId: course.id, chapterId, activityId: activity.id };
   useEffect(() => {
@@ -35,10 +36,12 @@ export function AssignmentPage({ course, chapterId, activity, api, uid, uploader
     return () => { live = false; };
   }, [course.id, chapterId, activity.id, retry]);
   const canSubmit = win === 'open' || win === 'late';
-  const editing = canSubmit && (!saved || replacing);
+  const once = !config.allowResubmit;
+  const editing = canSubmit && (!saved || (replacing && !once));
   async function add(files: FileList | null) {
     if (!files?.length) return;
     setError('');
+    setConfirming(false);
     const room = config.maxFiles - staged.length;
     if (files.length > room) { setError(`最多 ${config.maxFiles} 個檔案，請先刪除再加入`); return; }
     setBusy('處理照片中…');
@@ -63,8 +66,11 @@ export function AssignmentPage({ course, chapterId, activity, api, uid, uploader
     try {
       const key = chapterActivityKey(chapterId, activity.id);
       for (const [i, f] of staged.entries()) {
+        // 送出失敗後重試：已上傳的檔案不能覆寫（storage.rules 拒絕），直接沿用。
+        if (uploaded.current.has(f.key)) continue;
         setBusy(`上傳中 ${i + 1}／${staged.length}…`);
         await uploader.put(assignmentPath(course.id, key, uid, f.key), f.blob, f.contentType);
+        uploaded.current.add(f.key);
       }
       setBusy('送出中…');
       const r = await api.call<{ response: AssignmentSubmission; progress: Progress }>('submitAssignment', { ...ids, fileIds: staged.map((f) => f.key) });
@@ -73,8 +79,19 @@ export function AssignmentPage({ course, chapterId, activity, api, uid, uploader
       setReplacing(false);
       onProgress(r.progress);
     } catch (e) {
+      if (once) {
+        // 可能其實已送出（回應遺失），或另一台裝置先交了：以伺服器紀錄為準。
+        const now = await api.call<{ response: AssignmentSubmission | null; window: AssignmentWindow }>('getMyAssignment', ids).catch(() => null);
+        if (now?.response) {
+          setSaved(now.response); setWin(now.window); setStaged([]);
+          if (!staged.every((f) => now.response!.fileIds.includes(f.key))) setError('這份作業先前已經送出，不能再改；這次選的檔案沒有送出。');
+          return;
+        }
+      }
+      // 暫存檔已被另一次送出清掉：換新代碼，下次送出時重新上傳。
+      if (/尚未上傳完成/.test((e as Error).message)) setStaged((s) => s.map((f) => ({ ...f, key: newFileId() })));
       setError('送出失敗：' + (e as Error).message + '。檔案仍保留在畫面上，可再按一次送出。');
-    } finally { setBusy(''); }
+    } finally { setBusy(''); setConfirming(false); }
   }
   async function view(fileId: string) {
     setError('');
@@ -112,11 +129,13 @@ export function AssignmentPage({ course, chapterId, activity, api, uid, uploader
               </li>
             ))}
           </ul>
-          {canSubmit && <button type="button" onClick={() => setReplacing(true)}>重新繳交（取代全部檔案）</button>}
+          {once ? <p className="assignment-hint">這份作業交一次就不能改，已送出的檔案不能更換。</p>
+            : canSubmit && <button type="button" onClick={() => setReplacing(true)}>重新繳交（取代全部檔案）</button>}
         </section>
       )}
       {editing && (
         <section aria-label="準備送出的檔案">
+          {once && <p className="assignment-warn" role="note">注意：這份作業只能交一次，送出後不能更換檔案。</p>}
           <p className="assignment-hint">可拍照或選擇 JPG、PNG 照片或 PDF，最多 {config.maxFiles} 個；照片每張 5MB、PDF 每個 10MB、合計 20MB 以內。照片會自動縮小。</p>
           {staged.length > 0 && (
             <ul className="assignment-files">
@@ -124,7 +143,7 @@ export function AssignmentPage({ course, chapterId, activity, api, uid, uploader
                 <li key={f.key}>
                   {f.contentType === 'application/pdf' ? <span className="assignment-pdf">PDF</span> : <img src={f.url} alt={`照片 ${i + 1} 預覽`} />}
                   <span>{f.name} · {sizeText(f.blob.size)}</span>
-                  <button type="button" disabled={!!busy} onClick={() => setStaged((s) => s.filter((x) => x.key !== f.key))}>刪除</button>
+                  <button type="button" disabled={!!busy} onClick={() => { setConfirming(false); setStaged((s) => s.filter((x) => x.key !== f.key)); }}>刪除</button>
                 </li>
               ))}
             </ul>
@@ -139,8 +158,10 @@ export function AssignmentPage({ course, chapterId, activity, api, uid, uploader
               <input type="file" multiple accept="image/jpeg,image/png,application/pdf" disabled={!!busy || staged.length >= config.maxFiles} onChange={(e) => { void add(e.target.files); e.target.value = ''; }} />
             </label>
           </div>
+          {confirming && <p className="assignment-warn" role="alert">確定要送出這 {staged.length} 個檔案嗎？送出後就不能再改。請先確認照片清楚、沒有漏頁。</p>}
           <div className="assignment-actions">
-            <button className="primary" type="button" disabled={!!busy || !staged.length} onClick={() => void submit()}>{busy || (saved ? '送出新版本' : '送出作業')}</button>
+            <button className="primary" type="button" disabled={!!busy || !staged.length} onClick={() => { if (once && !confirming) setConfirming(true); else void submit(); }}>{busy || (confirming ? '確定送出，不再更改' : saved ? '送出新版本' : '送出作業')}</button>
+            {confirming && <button type="button" disabled={!!busy} onClick={() => setConfirming(false)}>先不送出，再檢查</button>}
             {saved && <button type="button" disabled={!!busy} onClick={() => { setStaged([]); setReplacing(false); }}>取消，保留已送出版本</button>}
           </div>
         </section>

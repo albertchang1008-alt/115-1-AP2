@@ -1,15 +1,22 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  assignmentRetainUntil, assignmentSheet, assignmentWindow, buildAssignmentSubmission, scaledSize,
+  assignmentRetainUntil, assignmentSheet, assignmentWall, assignmentWindow, assignmentZipEntries, splitAssignmentZip, type AssignmentRow, buildAssignmentSubmission, scaledSize,
   summarizeAssignments, validateAssignmentConfig, validateAssignmentFiles,
 } from '../shared/assignment';
 import { validateCourseDraft } from '../shared/courseValidation';
 import { normalizeCourseFeatures } from '../shared/features';
+import { buildAssignmentZip, ZIP_FAILURE_LIST } from '../src/assignmentZip';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 const MB = 1024 * 1024, t = (s: string) => Date.parse(s + '+08:00');
 const config = validateAssignmentConfig({ opensAt: '2026-12-01T08:00', dueAt: '2026-12-20T23:59', closesAt: '2026-12-22T23:59', maxFiles: 3 });
 test('作業設定：截止必填、開放早於截止、最後收件不早於截止、檔數 1–5、留白採預設', () => {
-  assert.deepEqual(validateAssignmentConfig({ dueAt: '2026-12-20T23:59' }), { opensAt: '', dueAt: '2026-12-20T23:59', closesAt: '', maxFiles: 5 });
+  assert.deepEqual(validateAssignmentConfig({ dueAt: '2026-12-20T23:59' }), { opensAt: '', dueAt: '2026-12-20T23:59', closesAt: '', maxFiles: 5, allowResubmit: true });
+  assert.equal(validateAssignmentConfig({ dueAt: '2026-12-20T23:59', allowResubmit: false }).allowResubmit, false);
+  assert.throws(() => validateAssignmentConfig({ dueAt: '2026-12-20T23:59', allowResubmit: 'no' }), /交件規則/);
   assert.throws(() => validateAssignmentConfig({}), /截止時間/);
   assert.throws(() => validateAssignmentConfig({ dueAt: 'not a date' }), /截止時間/);
   assert.throws(() => validateAssignmentConfig({ dueAt: '2026-12-20T23:59', opensAt: '2026-12-21T00:00' }), /開放時間/);
@@ -68,4 +75,46 @@ test('壓縮尺寸、功能開關預設關閉、課程草稿驗證作業活動',
   assert.equal(course.chapters['第一章'].activities[0].tracking, undefined);
   course.chapters['第一章'].activities[0].assignment = {};
   assert.throws(() => validateCourseDraft(course), /截止時間/);
+});
+const row = (studentId: string, name: string, ids: string[], contentType: any = 'image/jpeg', size = 4): AssignmentRow => ({
+  uid: 'u-' + ids[0], studentId, name, classId: 'A', status: 'submitted', submittedAt: t('2026-12-20T08:30'), fileCount: ids.length, submitCount: 1,
+  files: ids.map((fileId) => ({ fileId, contentType, size })),
+});
+test('ZIP 檔名：學號_姓名_序號，清除不合法字元，同名不覆蓋；過大時分部分且不漏檔', () => {
+  const names = assignmentZipEntries([
+    row('T1', '測試甲', ['a1', 'a2']), row('T/2', '測:試*乙?\u202e\n', ['b1'], 'application/pdf'), row('', '', ['c1'], 'image/png'), row('', '', ['d1'], 'image/png'), row('..', '. 丁 .', ['e1']),
+  ]).map((e) => e.name);
+  assert.deepEqual(names, ['T1_測試甲_1.jpg', 'T1_測試甲_2.jpg', 'T_2_測_試_乙____1.pdf', '無學號_無姓名_1.png', '無學號_無姓名_1(2).png', '無學號_丁_1.jpg']);
+  const entries = assignmentZipEntries([row('T1', '甲', ['a', 'b', 'c'], 'image/jpeg', 40), row('T2', '乙', ['d'], 'image/jpeg', 150)]);
+  const parts = splitAssignmentZip(entries, 100);
+  assert.deepEqual(parts.map((p) => p.length), [2, 1, 1]);
+  assert.deepEqual(parts.flat(), entries);
+  assert.deepEqual(splitAssignmentZip([]), []);
+});
+test('ZIP 打包：失敗重試一次，仍失敗或大小不符要列出並寫進清單；全部失敗不產生檔案；標準解壓可讀中文檔名', async () => {
+  const entries = assignmentZipEntries([row('T1', '測試甲', ['good', 'flaky']), row('T2', '測試乙', ['gone', 'short'])]);
+  const tries: Record<string, number> = {}, progress: number[] = [];
+  const r = await buildAssignmentZip(entries, async (e) => {
+    tries[e.fileId] = (tries[e.fileId] || 0) + 1;
+    if (e.fileId === 'gone' || (e.fileId === 'flaky' && tries.flaky === 1)) throw Error('找不到這個已繳交的檔案');
+    return new Uint8Array(e.fileId === 'short' ? [1] : [1, 2, 3, 255]);
+  }, (n) => progress.push(n));
+  assert.deepEqual([r.added, r.failures.map((f) => f.name), tries.flaky, tries.gone, progress.at(-1)], [2, ['T2_測試乙_1.jpg', 'T2_測試乙_2.jpg'], 2, 2, 4]);
+  assert.match(r.failures[1].reason, /大小不符/);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'assignment-zip-'));
+  try {
+    const file = path.join(dir, 'a.zip');
+    fs.writeFileSync(file, Buffer.from(await r.blob!.arrayBuffer()));
+    const script = 'import json,sys,zipfile\nz=zipfile.ZipFile(sys.argv[1])\nassert z.testzip() is None\nprint(json.dumps({i.filename:[list(z.read(i)) if i.filename.endswith("jpg") else z.read(i).decode("utf-8-sig"),list(i.date_time)] for i in z.infolist()}))';
+    const out = JSON.parse(execFileSync('python3', ['-c', script, file], { encoding: 'utf8' }));
+    assert.deepEqual(Object.keys(out).sort(), ['T1_測試甲_1.jpg', 'T1_測試甲_2.jpg', ZIP_FAILURE_LIST].sort());
+    assert.deepEqual(out['T1_測試甲_1.jpg'], [[1, 2, 3, 255], [2026, 12, 20, 8, 30, 0]]);
+    assert.match(out[ZIP_FAILURE_LIST][0], /T2_測試乙_1\.jpg：找不到[\s\S]*T2_測試乙_2\.jpg/);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  const none = await buildAssignmentZip(entries, async () => { throw Error('斷線'); });
+  assert.deepEqual([none.blob, none.added, none.failures.length], [null, 0, 4]);
+});
+test('作品牆編號不照學號順序，標籤不含姓名與學號', () => {
+  const wall = assignmentWall([row('T1', '測試甲', ['zz']), row('T2', '測試乙', ['mm', 'nn']), row('T3', '測試丙', ['aa']), row('T4', '測試丁', [])]);
+  assert.deepEqual(wall.map((x) => [x.label, x.name]), [['作品 1', '測試丙'], ['作品 2-1', '測試乙'], ['作品 2-2', '測試乙'], ['作品 3', '測試甲']]);
 });

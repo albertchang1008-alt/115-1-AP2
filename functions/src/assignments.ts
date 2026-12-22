@@ -4,7 +4,7 @@ import { onCall } from './callable';
 import { requireFeature } from './features';
 import {
   assignmentActivity, assignmentPath, assignmentWindow, buildAssignmentSubmission,
-  summarizeAssignments, validateAssignmentFiles, ASSIGNMENT_FILE_ID,
+  sameSubmission, summarizeAssignments, unlistedAssignments, validateAssignmentFiles, ASSIGNMENT_FILE_ID,
 } from '../../shared/assignment';
 import { reflectionProgress } from '../../shared/reflection';
 import { chapterActivityKey, chaptersOf, normalizeProgress, safeCode, safeId } from '../../shared/model';
@@ -16,6 +16,7 @@ export interface AssignmentBucket {
   file(path: string): {
     getMetadata(): Promise<[{ size?: string | number; contentType?: string }]>;
     delete(options?: { ignoreNotFound?: boolean }): Promise<unknown>;
+    download(): Promise<[Buffer]>;
     getSignedUrl(config: { action: 'read'; expires: number; version?: 'v4' }): Promise<[string]>;
   };
   getFiles(query: { prefix: string }): Promise<[{ name: string }[]]>;
@@ -72,8 +73,12 @@ export function createAssignmentHandlers(
       requireFeature(course, 'assignments');
       const now = Date.now();
       const { chapter: current, config: currentConfig } = orFail(() => assignmentActivity(course.published, roster.classId, r.chapterId, r.activityId));
+      const previous = old.exists ? (old.data() as AssignmentSubmission) : null;
+      // 交一次就不能改：完全相同的檔案清單（重複送出）回覆原紀錄；其餘由 buildAssignmentSubmission 拒收。
+      if (previous && !currentConfig.allowResubmit && sameSubmission(previous, checked.map((f) => f.fileId)))
+        return { response: previous, progress: withoutTiming(normalizeProgress(progressDoc.data() as Progress)) };
       const row = orFail(() => buildAssignmentSubmission(
-        { ...roster, uid } as any, checked, old.exists ? (old.data() as AssignmentSubmission) : null,
+        { ...roster, uid } as any, checked, previous,
         currentConfig, assignmentWindow(currentConfig, current.opensAt, now), now,
       ));
       const progress = reflectionProgress(normalizeProgress(progressDoc.data() as Progress), r.key, now);
@@ -106,11 +111,19 @@ export function createAssignmentHandlers(
     const classId = req.data.classId ? String(req.data.classId) : '';
     if (classId && !c.published.classIds.includes(classId)) fail('班級不屬於已發布課程');
     const roster = (await rosterQuery(r.courseId, c).get()).docs.map((d) => d.data() as Roster)
-      .filter((x) => x.enabled && c.published.classIds.includes(x.classId) && (!classId || x.classId === classId));
-    const rows = (await db.collection(r.responses).get()).docs.map((d) => d.data() as AssignmentSubmission)
-      .filter((x) => !classId || x.classCode === classId);
-    return summarizeAssignments(rows, roster);
+      .filter((x) => x.enabled && c.published.classIds.includes(x.classId));
+    const rows = (await db.collection(r.responses).get()).docs.map((d) => d.data() as AssignmentSubmission);
+    // 以目前名冊的班級為準：繳交後轉班的學生仍對得到原本的檔案。
+    return {
+      ...summarizeAssignments(rows, roster.filter((x) => !classId || x.classId === classId)),
+      unlisted: unlistedAssignments(rows.filter((x) => !classId || x.classCode === classId), roster),
+    };
   });
+  async function submittedFile(r: ReturnType<typeof request>, owner: string, fileId: string): Promise<AssignmentFile> {
+    if (!safeId(owner) || !ASSIGNMENT_FILE_ID.test(fileId)) fail('檔案代碼格式錯誤');
+    const response = (await db.doc(`${r.responses}/${owner}`).get()).data() as AssignmentSubmission | undefined;
+    return response?.files.find((f) => f.fileId === fileId) || fail('找不到這個已繳交的檔案');
+  }
   /** 短效（15 分鐘）簽章網址：教師看本課學生的已繳檔案；學生只看自己的已繳檔案。 */
   const assignmentFileUrl = onCall('assignmentFileUrl', options, async (req) => {
     const r = request(req.data), { p, c } = await access(req, r.courseId);
@@ -118,13 +131,23 @@ export function createAssignmentHandlers(
     const owner = p.teacher ? String(req.data.uid ?? '') : req.auth!.uid, fileId = String(req.data.fileId ?? '');
     if (p.teacher) teacherActivity(c, r);
     else orFail(() => assignmentActivity(c.published, p.classId, r.chapterId, r.activityId));
-    if (!safeId(owner) || !ASSIGNMENT_FILE_ID.test(fileId)) fail('檔案代碼格式錯誤');
-    const response = (await db.doc(`${r.responses}/${owner}`).get()).data() as AssignmentSubmission | undefined;
-    const file = response?.files.find((f) => f.fileId === fileId);
-    if (!file) fail('找不到這個已繳交的檔案');
+    const file = await submittedFile(r, owner, fileId);
     const expires = Date.now() + SIGNED_URL_MS;
     const [url] = await bucket().file(assignmentPath(r.courseId, r.key, owner, fileId)).getSignedUrl({ action: 'read', expires, version: 'v4' });
-    return { url, expires, contentType: file!.contentType };
+    return { url, expires, contentType: file.contentType };
   });
-  return { submitAssignment, getMyAssignment, getAssignmentSubmissions, assignmentFileUrl };
+  /**
+   * 教師打包 ZIP 用：逐檔回傳內容。bucket 未設 CORS，瀏覽器不能用 fetch 讀簽章網址，所以由後端讀取。
+   * 單檔上限 10MB，base64 後約 13.4MB，低於 callable 32MB 回應上限；限制同時處理數以控制記憶體。
+   */
+  const assignmentFileContent = onCall('assignmentFileContent', { ...options, memory: '1GiB', concurrency: 8 }, async (req) => {
+    const r = request(req.data), { c } = await access(req, r.courseId, true);
+    requireFeature(c, 'assignments');
+    teacherActivity(c, r);
+    const owner = String(req.data.uid ?? ''), fileId = String(req.data.fileId ?? '');
+    await submittedFile(r, owner, fileId);
+    const [content] = await bucket().file(assignmentPath(r.courseId, r.key, owner, fileId)).download();
+    return { data: content.toString('base64') };
+  });
+  return { submitAssignment, getMyAssignment, getAssignmentSubmissions, assignmentFileUrl, assignmentFileContent };
 }

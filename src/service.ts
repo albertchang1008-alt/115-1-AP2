@@ -335,8 +335,9 @@ export function memoryApi(initial = sampleCourse(), bank: Question[] = sampleQue
         case 'getMyAssignment':
           result = { response: null, window: 'open', now: Date.now() }; break;
         case 'getAssignmentSubmissions':
-          result = { rows: [], counts: { submitted: 0, late: 0, missing: 0, roster: 0 } }; break;
+          result = { rows: [], counts: { submitted: 0, late: 0, missing: 0, roster: 0 }, unlisted: 0 }; break;
         case 'submitAssignment':
+        case 'assignmentFileContent':
         case 'assignmentFileUrl':
           throw Error('教師預覽不上傳或讀取學生作業');
         case 'saveActivity':

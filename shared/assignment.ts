@@ -19,15 +19,17 @@ const time = (v: unknown) => typeof v === 'string' && (!v || Number.isFinite(par
 export function validateAssignmentConfig(value: unknown): AssignmentConfig {
   const c = (value || {}) as Partial<AssignmentConfig>;
   const opensAt = c.opensAt ?? '', dueAt = c.dueAt ?? '', closesAt = c.closesAt ?? '', maxFiles = c.maxFiles ?? ASSIGNMENT_LIMITS.maxFiles;
+  const allowResubmit = c.allowResubmit ?? true;
   if (!time(opensAt) || !time(closesAt) || !dueAt || !time(dueAt)) throw Error('作業需設定有效的截止時間（開放與最後收件時間可留白）');
   if (opensAt && parseCourseTime(opensAt) >= parseCourseTime(dueAt)) throw Error('作業開放時間需早於截止時間');
   if (closesAt && parseCourseTime(closesAt) < parseCourseTime(dueAt)) throw Error('最後收件時間不能早於截止時間');
   if (!Number.isInteger(maxFiles) || maxFiles < 1 || maxFiles > ASSIGNMENT_LIMITS.maxFiles) throw Error(`作業檔數上限需為 1–${ASSIGNMENT_LIMITS.maxFiles}`);
-  return { opensAt, dueAt, closesAt, maxFiles };
+  if (typeof allowResubmit !== 'boolean') throw Error('作業交件規則設定無效');
+  return { opensAt, dueAt, closesAt, maxFiles, allowResubmit };
 }
 export function assignmentTemplate(now = Date.now()): AssignmentConfig {
   const due = new Date(now + 7 * 864e5).toLocaleString('sv-SE', { timeZone: 'Asia/Taipei' }).slice(0, 10);
-  return { opensAt: '', dueAt: `${due}T23:59`, closesAt: '', maxFiles: ASSIGNMENT_LIMITS.maxFiles };
+  return { opensAt: '', dueAt: `${due}T23:59`, closesAt: '', maxFiles: ASSIGNMENT_LIMITS.maxFiles, allowResubmit: true };
 }
 /** 伺服器時間判定：開放前、準時、遲交（截止後到最後收件前）、已關閉。 */
 export function assignmentWindow(config: AssignmentConfig, chapterOpensAt: string, now: number): AssignmentWindow {
@@ -79,6 +81,7 @@ export function buildAssignmentSubmission(
   window: AssignmentWindow,
   now: number,
 ): AssignmentSubmission {
+  if (old && !config.allowResubmit) throw Error('這份作業交一次就不能改，先前已經送出，不能再交');
   if (window === 'notOpen') throw Error('作業尚未開放');
   if (window === 'closed') throw Error('已超過最後收件時間，不能再繳交');
   return {
@@ -95,14 +98,23 @@ export function buildAssignmentSubmission(
     retainUntil: assignmentRetainUntil(config),
   };
 }
+/** 交一次就不能改時，同一批檔案重複送出（連點、弱網重試）視為同一次，不當成重交。 */
+export function sameSubmission(old: AssignmentSubmission, fileIds: string[]) {
+  return old.fileIds.length === fileIds.length && fileIds.every((id) => old.fileIds.includes(id));
+}
 export type AssignmentRow = {
   uid: string; studentId: string; name: string; classId: string;
   status: 'submitted' | 'late' | 'missing'; submittedAt: number; fileCount: number; files: AssignmentFile[]; submitCount: number;
 };
-/** 名冊每人一列；名冊外的舊繳交不顯示（停用或轉班者由教師另查）。 */
+const matches = (r: Roster, x: AssignmentSubmission) => (!!r.uid && x.uid === r.uid) || (!!r.studentId && x.studentId === r.studentId);
+/** 對不到任何啟用名冊（停用或改學號）的繳交份數；總表與 ZIP 都不含這些，需提示教師。 */
+export function unlistedAssignments(rows: AssignmentSubmission[], roster: Roster[]) {
+  return rows.filter((x) => !roster.some((r) => matches(r, x))).length;
+}
+/** 名冊每人一列；名冊外的舊繳交不列入，份數由 unlistedAssignments 另計。 */
 export function summarizeAssignments(rows: AssignmentSubmission[], roster: Roster[]) {
   const list = roster.map((r): AssignmentRow => {
-    const s = rows.find((x) => (r.uid && x.uid === r.uid) || (r.studentId ? x.studentId === r.studentId : false));
+    const s = rows.find((x) => matches(r, x));
     return {
       uid: s?.uid || '', studentId: r.studentId, name: r.name, classId: r.classId,
       status: !s ? 'missing' : s.late ? 'late' : 'submitted',
@@ -122,6 +134,42 @@ export function assignmentSheet(rows: AssignmentRow[]) {
       r.status === 'late' ? '是' : '', r.fileCount,
     ]),
   ];
+}
+/** 單一 ZIP 的檔案總量上限；超過就分成數個，避免瀏覽器記憶體不足。 */
+export const ASSIGNMENT_ZIP_LIMIT = 200 * MB;
+export type AssignmentZipEntry = { uid: string; fileId: string; size: number; name: string; submittedAt: number };
+/** 檔名不可用的字元、控制字元與會改變顯示方向的字元一律換成底線。 */
+const cleanName = (v: string) => v.normalize('NFC')
+  .replace(/[\\/:*?"<>|\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]/g, '_')
+  .replace(/\s+/g, ' ').replace(/^[. ]+|[. ]+$/g, '').slice(0, 60);
+/** 檔名「學號_姓名_序號.副檔名」；同名（例如缺學號）時加註，不互相覆蓋。 */
+export function assignmentZipEntries(rows: AssignmentRow[]): AssignmentZipEntry[] {
+  const used = new Set<string>();
+  return rows.flatMap((r) => r.files.map((f, i) => {
+    const base = `${cleanName(r.studentId) || '無學號'}_${cleanName(r.name) || '無姓名'}_${i + 1}`;
+    const ext = f.contentType === 'application/pdf' ? 'pdf' : f.contentType === 'image/png' ? 'png' : 'jpg';
+    let name = `${base}.${ext}`;
+    for (let n = 2; used.has(name.toLowerCase()); n++) name = `${base}(${n}).${ext}`;
+    used.add(name.toLowerCase());
+    return { uid: r.uid, fileId: f.fileId, size: f.size, name, submittedAt: r.submittedAt };
+  }));
+}
+export function splitAssignmentZip(entries: AssignmentZipEntry[], limit: number = ASSIGNMENT_ZIP_LIMIT) {
+  const parts: AssignmentZipEntry[][] = [];
+  let size = 0;
+  for (const e of entries) {
+    if (!parts.length || size + e.size > limit) { parts.push([]); size = 0; }
+    parts[parts.length - 1].push(e);
+    size += e.size;
+  }
+  return parts;
+}
+export type AssignmentWallItem = { label: string; uid: string; name: string; file: AssignmentFile };
+/** 作品牆：編號依隨機檔案代碼排序，不照學號，投影時無法由順序推回學生。 */
+export function assignmentWall(rows: AssignmentRow[]): AssignmentWallItem[] {
+  return rows.filter((r) => r.files.length)
+    .sort((a, b) => (a.files[0].fileId < b.files[0].fileId ? -1 : 1))
+    .flatMap((r, n) => r.files.map((file, i) => ({ label: `作品 ${n + 1}${r.files.length > 1 ? `-${i + 1}` : ''}`, uid: r.uid, name: r.name, file })));
 }
 /** 前端壓縮：長邊縮到 2000px 以內，不放大。 */
 export function scaledSize(width: number, height: number, longEdge: number = ASSIGNMENT_LIMITS.longEdge) {

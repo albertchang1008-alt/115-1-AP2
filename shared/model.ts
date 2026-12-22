@@ -47,8 +47,8 @@ export interface ReflectionResponse {
   answers: Record<string, string>; promptsSnapshot: ReflectionPrompt[];
   submittedAt: number; updatedAt: number; editCount: number;
 }
-/** 作業上傳：時間為台北時間字串；closesAt 空白＝dueAt 即關閉。說明沿用 Activity.description。 */
-export interface AssignmentConfig { opensAt: string; dueAt: string; closesAt: string; maxFiles: number; }
+/** 作業上傳：時間為台北時間字串；closesAt 空白＝dueAt 即關閉；allowResubmit false＝交一次就不能改（舊資料沒有此欄，讀取時視為可重交）。說明沿用 Activity.description。 */
+export interface AssignmentConfig { opensAt: string; dueAt: string; closesAt: string; maxFiles: number; allowResubmit: boolean; }
 export type AssignmentContentType = 'image/jpeg' | 'image/png' | 'application/pdf';
 export interface AssignmentFile { fileId: string; contentType: AssignmentContentType; size: number; }
 export interface AssignmentSubmission {

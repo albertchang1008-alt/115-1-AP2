@@ -1633,4 +1633,4 @@ export const { attendanceClassCards, attendanceDeleteSession, attendanceRestoreS
 export function assignmentHandlersFor(bucket: () => AssignmentBucket) {
   return createAssignmentHandlers(db, access, enrollmentRef, rosterQuery, options, bucket);
 }
-export const { submitAssignment, getMyAssignment, getAssignmentSubmissions, assignmentFileUrl } = assignmentHandlersFor(() => getStorage().bucket() as unknown as AssignmentBucket);
+export const { submitAssignment, getMyAssignment, getAssignmentSubmissions, assignmentFileUrl, assignmentFileContent } = assignmentHandlersFor(() => getStorage().bucket() as unknown as AssignmentBucket);
