@@ -159,6 +159,7 @@ const stored = [
   session({ notified: true, reopenCount: 1 }),
 ];
 const deleted: ReturnType<typeof session>[] = [];
+const groupSets: any[] = [];
 const requests: { name: string; data: unknown }[] = [];
 Object.assign(window, {
   attendanceFixture: {
@@ -301,6 +302,26 @@ const api: any = {
     if (name === 'attendanceRoster') {
       const selected = stored.find(s => s.id === data.sessionId);
       return { session: selected || { ...liveSession, status: 'closed', confirmedAt: 0 }, rows };
+    }
+    if (name === 'attendanceGroups')
+      return structuredClone({
+        members: rows.map((r) => ({ email: r.email, studentId: r.studentId, name: r.name, arrived: r.status === 'present' })),
+        session: { id: stored[1]?.id, date: '2026-11-16', period: 3, startedAt: T },
+        sets: groupSets,
+      });
+    if (name === 'attendanceGroupsSave') {
+      const old = groupSets.findIndex((s) => s.id === data.setId);
+      const set = {
+        id: data.setId || `set${groupSets.length + 1}`, classId: data.classId, name: data.name,
+        groups: data.groups, rev: (data.rev || 0) + 1, updatedAt: Date.now(),
+      };
+      if (old >= 0) groupSets.splice(old, 1);
+      groupSets.unshift(set);
+      return structuredClone({ set });
+    }
+    if (name === 'attendanceGroupsDelete') {
+      groupSets.splice(groupSets.findIndex((s) => s.id === data.setId), 1);
+      return { ok: true };
     }
     if (name === 'attendanceSetStatus') {
       const affected = rows.filter(r => data.emails.includes(r.email));

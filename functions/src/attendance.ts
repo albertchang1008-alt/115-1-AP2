@@ -45,6 +45,11 @@ import {
   validateAttendanceClass,
   validateStartInput,
 } from '../../shared/attendance';
+import {
+  AttendanceGroupSet,
+  GROUP_SETS_MAX,
+  validateGroups,
+} from '../../shared/attendanceGroups';
 
 type Deps = { now?: () => number; random?: (n: number) => Buffer };
 type Member = { email: string; studentId: string; name: string; classId: string };
@@ -160,6 +165,7 @@ export function createAttendanceHandlers(
   const configRef = (c: string) => db.doc(`courses/${c}/attendanceConfig/mail`);
   const audit = (c: string) => db.collection(`courses/${c}/attendanceAudit`);
   const mails = (c: string) => db.collection(`courses/${c}/attendanceMail`);
+  const groupSets = (c: string) => db.collection(`courses/${c}/attendanceGroups`);
 
   const rosterSource = (courseId: string, c: any) => c.rosterVersion === 2
     ? db.collection('enrollments').where('courseId', '==', courseId)
@@ -356,6 +362,19 @@ export function createAttendanceHandlers(
       return bad('班級不屬於課程');
     return value;
   };
+  const groupClass = (value: unknown, c: any): string => classScope(value, c) ?? bad('請選擇班級');
+  const groupSetRef = (courseId: string, id: unknown) => {
+    if (typeof id !== 'string' || !/^[0-9a-f]{20}$/.test(id)) bad('分組編號無效');
+    return groupSets(courseId).doc(id as string);
+  };
+  const publicGroupSet = ({ id, classId, name, groups, rev, updatedAt }: AttendanceGroupSet) => ({
+    id,
+    classId,
+    name,
+    groups,
+    rev,
+    updatedAt,
+  });
   const inScope = (s: AttendanceSession, classId?: string) =>
     !classId || s.classIds.includes(classId);
   const scopedRecords = (rows: AttendanceRecord[], classId?: string) =>
@@ -1347,6 +1366,109 @@ export function createAttendanceHandlers(
           ),
         })),
       };
+    }),
+    /* ═════════ 分組 ═════════ */
+    /** 全班名單（標出今天最近一筆點名已到的人）與這個班已儲存的分組。 */
+    attendanceGroups: onCall('attendanceGroups', options, async (req) => {
+      const { c } = await teacher(req);
+      const d = input(req.data, ['classId']);
+      const courseId = req.data.courseId;
+      const classId = groupClass(d.classId, c);
+      await current(courseId, c); // 時間已過的點名先結束，才讀得到今天的結果
+      const [members, today, sets] = await Promise.all([
+        roster(courseId, c, [classId]),
+        sessions(courseId).where('date', '==', taipeiDate(now())).get(),
+        groupSets(courseId).where('classId', '==', classId).get(),
+      ]);
+      const latest = today.docs
+        .map((x) => x.data() as AttendanceSession)
+        .filter((s) => activeRoll(s) && inScope(s, classId))
+        .map(dated)
+        .sort(compareAttendanceSessions)
+        .at(-1);
+      const arrived = new Set(
+        latest
+          ? (await allRecords(courseId, latest.id))
+              .filter((r) => r.status === 'present')
+              .map((r) => r.email)
+          : [],
+      );
+      return {
+        members: members
+          .sort((a, b) => a.studentId.localeCompare(b.studentId) || a.email.localeCompare(b.email))
+          .map(({ email, studentId, name }) => ({
+            email,
+            studentId,
+            name,
+            arrived: arrived.has(email),
+          })),
+        session: latest
+          ? {
+              id: latest.id,
+              date: latest.date,
+              period: latest.period,
+              startedAt: latest.startedAt,
+            }
+          : null,
+        sets: sets.docs
+          .map((x) => publicGroupSet(x.data() as AttendanceGroupSet))
+          .sort((a, b) => b.updatedAt - a.updatedAt),
+      };
+    }),
+    /** 新增或更新一份分組。更新要帶目前版本，版本不同就拒絕，不蓋掉另一個分頁的修改。 */
+    attendanceGroupsSave: onCall('attendanceGroupsSave', options, async (req) => {
+      const { p, c } = await teacher(req);
+      const d = input(req.data, ['classId', 'setId', 'rev', 'name', 'groups']);
+      const courseId = req.data.courseId;
+      const classId = groupClass(d.classId, c);
+      const members = new Set((await roster(courseId, c, [classId])).map((m) => m.email));
+      let valid: ReturnType<typeof validateGroups>;
+      try {
+        valid = validateGroups(d.name, d.groups, members);
+      } catch (e) {
+        return bad((e as Error).message);
+      }
+      const ref =
+        d.setId === undefined
+          ? groupSets(courseId).doc(random(10).toString('hex'))
+          : groupSetRef(courseId, d.setId);
+      return transaction(async (tx) => {
+        let rev = 0;
+        if (d.setId === undefined) {
+          const same = await tx.get(groupSets(courseId).where('classId', '==', classId));
+          if (same.size >= GROUP_SETS_MAX)
+            throw new HttpsError(
+              'failed-precondition',
+              `一個班最多存 ${GROUP_SETS_MAX} 份分組，請先刪除不用的`,
+            );
+        } else {
+          const cur = (await tx.get(ref)).data() as AttendanceGroupSet | undefined;
+          if (!cur || cur.classId !== classId)
+            throw new HttpsError('not-found', '找不到這份分組，可能已被刪除');
+          if (cur.rev !== d.rev)
+            throw new HttpsError(
+              'failed-precondition',
+              '這份分組已在別的視窗修改過，請重新開啟分組再改',
+            );
+          rev = cur.rev;
+        }
+        const next = { id: ref.id, classId, ...valid, rev: rev + 1, updatedAt: now() };
+        tx.set(ref, { ...next, updatedBy: p.uid });
+        return { set: next };
+      });
+    }),
+    attendanceGroupsDelete: onCall('attendanceGroupsDelete', options, async (req) => {
+      const { c } = await teacher(req);
+      const d = input(req.data, ['classId', 'setId']);
+      const courseId = req.data.courseId;
+      const classId = groupClass(d.classId, c);
+      const ref = groupSetRef(courseId, d.setId);
+      await transaction(async (tx) => {
+        const cur = (await tx.get(ref)).data() as AttendanceGroupSet | undefined;
+        if (cur && cur.classId !== classId) throw new HttpsError('not-found', '找不到這份分組');
+        if (cur) tx.delete(ref);
+      });
+      return { ok: true };
     }),
     attendanceAuditLog: onCall('attendanceAuditLog', options, async (req) => {
       await teacher(req);
