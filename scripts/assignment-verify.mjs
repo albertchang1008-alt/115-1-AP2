@@ -18,7 +18,7 @@ export async function verifyAssignment(shotsDir = '') {
   }).outputFiles[0].text;
   const css = await fs.readFile('src/style.css', 'utf8');
   if (shotsDir) await fs.mkdir(shotsDir, { recursive: true });
-  const browser = await chromium.launch({ channel: 'chrome' }), report = [];
+  const browser = await chromium.launch(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }), report = [];
   try {
     const open = async (assignment, width = 390) => {
       const ctx = h.memoryDb(), bucket = h.memoryBucket(), { course } = h.seed(ctx, assignment);
@@ -144,6 +144,25 @@ export async function verifyAssignment(shotsDir = '') {
     assert.equal(await s.page.getByRole('button', { name: /重新繳交/ }).count(), 0);
     assert.match(await s.page.locator('main').innerText(), /已送出的檔案不能更換/);
     report.push('交一次就不能改：提示、確認、失敗重試與回應遺失 PASS');
+    assert.deepEqual(s.errors, []);
+    await s.close();
+    // 4b. 交一次：第一次其實已送出兩個檔案，但回應與查詢都失敗；學生刪掉一個再送，必須提示不能再改。
+    s = await open({ allowResubmit: false });
+    await submitFlow(s, '作業第1頁.png');
+    let submits = 0;
+    s.hooks.submitAssignment = async (_data, run) => { if (++submits === 1) { await run(); return '回應遺失'; } };
+    s.hooks.getMyAssignment = async () => (submits === 1 ? '網路中斷' : undefined);
+    await s.page.getByRole('button', { name: '送出作業' }).click();
+    await s.page.getByRole('button', { name: '確定送出，不再更改' }).click();
+    await s.page.getByText(/送出失敗：回應遺失/).waitFor();
+    await s.page.getByRole('button', { name: '刪除' }).first().click();
+    await s.page.getByRole('button', { name: '送出作業' }).click();
+    await s.page.getByRole('button', { name: '確定送出，不再更改' }).click();
+    await s.page.locator('.assignment-status.done').waitFor();
+    assert.equal(submits, 2);
+    assert.match(await s.page.locator('[role=alert]').innerText(), /先前已經送出，不能再改/);
+    assert.match(await s.page.locator('.assignment-status').innerText(), /2 個檔案/);
+    await audit(s.page, '學生端交一次送出部分檔案 390');
     assert.deepEqual(s.errors, []);
     await s.close();
     // 5. 教師收件：名單總覽、作品牆（編號模式）、放大檢視、ZIP。全部是假姓名與示意圖形。

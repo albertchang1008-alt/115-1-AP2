@@ -111,10 +111,15 @@ const matches = (r: Roster, x: AssignmentSubmission) => (!!r.uid && x.uid === r.
 export function unlistedAssignments(rows: AssignmentSubmission[], roster: Roster[]) {
   return rows.filter((x) => !roster.some((r) => matches(r, x))).length;
 }
-/** 名冊每人一列；名冊外的舊繳交不列入，份數由 unlistedAssignments 另計。 */
+/** 同一學號可能有多筆不同 uid 的繳交（換 Google 帳號）：取最新送出的一筆；時間相同時以名冊目前的 uid 為準。 */
+function latestSubmission(rows: AssignmentSubmission[], r: Roster) {
+  return rows.filter((x) => matches(r, x)).reduce<AssignmentSubmission | undefined>((best, x) =>
+    !best || x.submittedAt > best.submittedAt || (x.submittedAt === best.submittedAt && !!r.uid && x.uid === r.uid) ? x : best, undefined);
+}
+/** 名冊每人一列；名冊外的舊繳交不列入，份數由 unlistedAssignments 另計。總表、作品牆、ZIP 與檢視檔案都用這裡選出的同一筆。 */
 export function summarizeAssignments(rows: AssignmentSubmission[], roster: Roster[]) {
   const list = roster.map((r): AssignmentRow => {
-    const s = rows.find((x) => matches(r, x));
+    const s = latestSubmission(rows, r);
     return {
       uid: s?.uid || '', studentId: r.studentId, name: r.name, classId: r.classId,
       status: !s ? 'missing' : s.late ? 'late' : 'submitted',

@@ -65,6 +65,21 @@ test('收件總表：名冊每人一列、狀態計數、xlsx 欄位', () => {
   assert.deepEqual(sheet[3], ['T2', '測試T2', 'B', '遲交', '2026-12-21 08:00', '是', 1]);
   assert.deepEqual(sheet[2].slice(3), ['未交', '', '', 0]);
 });
+test('同一學號有兩筆不同 uid 的繳交：總表、作品牆、ZIP 與檢視檔案一律取最新送出的一筆', () => {
+  const sub = (uid: string, fileId: string, at: number, late = false) => buildAssignmentSubmission(
+    { uid, classId: 'A', studentId: 'T1', name: '測試甲' }, [{ fileId, contentType: 'image/jpeg', size: MB }], null, config, late ? 'late' : 'open', at);
+  const older = sub('uid-old', 'old-file-001', t('2026-12-18T08:00')), newer = sub('uid-new', 'new-file-001', t('2026-12-21T08:00'), true);
+  const person = { studentId: 'T1', classId: 'A', name: '測試甲', email: '', enabled: true };
+  // 不受資料庫回傳順序、名冊仍記著舊 uid 影響。
+  for (const rows of [[older, newer], [newer, older]]) for (const roster of [[person], [{ ...person, uid: 'uid-old' }]]) {
+    const s = summarizeAssignments(rows, roster), [r] = s.rows;
+    assert.deepEqual([s.rows.length, r.uid, r.status, r.submittedAt, r.files.map((f) => f.fileId)], [1, 'uid-new', 'late', newer.submittedAt, ['new-file-001']]);
+    assert.deepEqual(assignmentWall(s.rows).map((x) => [x.uid, x.file.fileId]), [['uid-new', 'new-file-001']]);
+    assert.deepEqual(assignmentZipEntries(s.rows).map((x) => [x.uid, x.fileId]), [['uid-new', 'new-file-001']]);
+  }
+  const same = sub('uid-now', 'now-file-001', older.submittedAt);
+  for (const rows of [[older, same], [same, older]]) assert.equal(summarizeAssignments(rows, [{ ...person, uid: 'uid-now' }]).rows[0].uid, 'uid-now');
+});
 test('壓縮尺寸、功能開關預設關閉、課程草稿驗證作業活動', () => {
   assert.deepEqual(scaledSize(4032, 3024), { width: 2000, height: 1500 });
   assert.deepEqual(scaledSize(800, 600), { width: 800, height: 600 });

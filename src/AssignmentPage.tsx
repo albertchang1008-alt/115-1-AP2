@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Activity, AssignmentSubmission, Course, Progress } from '../shared/model';
-import { ASSIGNMENT_LIMITS, assignmentPath, validateAssignmentConfig, type AssignmentWindow } from '../shared/assignment';
+import { ASSIGNMENT_LIMITS, assignmentPath, sameSubmission, validateAssignmentConfig, type AssignmentWindow } from '../shared/assignment';
 import { chapterActivityKey, parseCourseTime } from '../shared/model';
 import type { API } from './service';
 import { newFileId, prepareFile, type AssignmentUploader, type PreparedFile } from './assignmentUpload';
@@ -84,7 +84,8 @@ export function AssignmentPage({ course, chapterId, activity, api, uid, uploader
         const now = await api.call<{ response: AssignmentSubmission | null; window: AssignmentWindow }>('getMyAssignment', ids).catch(() => null);
         if (now?.response) {
           setSaved(now.response); setWin(now.window); setStaged([]);
-          if (!staged.every((f) => now.response!.fileIds.includes(f.key))) setError('這份作業先前已經送出，不能再改；這次選的檔案沒有送出。');
+          // 須是同一批檔案（含數量）才算這次送出成功；只送其中幾個也要提示。
+          if (!sameSubmission(now.response, staged.map((f) => f.key))) setError('這份作業先前已經送出，不能再改；這次的更動沒有送出，老師收到的是下面列出的檔案。');
           return;
         }
       }
