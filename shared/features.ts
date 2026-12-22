@@ -9,10 +9,12 @@ export type CourseFeatures = {
   singleWindow?: boolean;
   /** 錯題處方籤（#85，預設關）。 */
   prescription?: boolean;
+  /** 作業上傳（#94，預設關）。 */
+  assignments?: boolean;
   readabilityOverlay?: boolean;
   readabilityOverlayExclusions?: string[];
 };
-export const featureNames = ['assessments', 'teachingConsole', 'classroomInteraction', 'zuvioExams', 'zuvioMood', 'attendance', 'singleWindow', 'prescription'] as const;
+export const featureNames = ['assessments', 'teachingConsole', 'classroomInteraction', 'zuvioExams', 'zuvioMood', 'attendance', 'singleWindow', 'prescription', 'assignments'] as const;
 export type Feature = (typeof featureNames)[number];
 export function featureEnabled(
   course: { features?: Partial<CourseFeatures> } | undefined,

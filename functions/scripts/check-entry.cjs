@@ -8,6 +8,7 @@ const expected = [
   'listManagedCourses', 'getCourseDraft', 'getCompletionSummary', 'patchCourseDraft',
   'updateClassroomQuestions', 'getClassroomConfig', 'saveClassroomConfig', 'controlClassroomInteraction', 'getClassroomInteraction', 'studentClassroomHistory', 'submitClassroomInteraction', 'classroomInteractionReport', 'classroomInteractionRecords',
   'getTeachingDeck', 'saveTeachingDeck', 'getClassroomCourse',
+  'submitAssignment', 'getMyAssignment', 'getAssignmentSubmissions', 'assignmentFileUrl', 'assignmentFileContent',
   'getAssessments','prepareAssessment','controlAssessment','startAssessment','saveAssessment','previewAssessment','assessmentReport','expireAssessments',
   'bootstrap',
   'saveCourse',

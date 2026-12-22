@@ -38,6 +38,8 @@ const app = configured
       appId: env.VITE_FIREBASE_APP_ID,
     })
   : null;
+export const firebaseApp = app;
+export const useEmulators = env.VITE_USE_EMULATORS === 'true';
 export const auth = app ? getAuth(app) : null;
 export const firestore = app ? getFirestore(app) : null;
 const functions = app ? getFunctions(app, env.VITE_FUNCTIONS_REGION || 'asia-east1') : null;
@@ -337,6 +339,14 @@ export function memoryApi(initial = sampleCourse(), bank: Question[] = sampleQue
           result = {rows:[],missing:[],rosterCount:0,choiceCounts:[]}; break;
         case 'saveReflection':
           throw Error('教師預覽不寫入正式反思或進度');
+        case 'getMyAssignment':
+          result = { response: null, window: 'open', now: Date.now() }; break;
+        case 'getAssignmentSubmissions':
+          result = { rows: [], counts: { submitted: 0, late: 0, missing: 0, roster: 0 }, unlisted: 0 }; break;
+        case 'submitAssignment':
+        case 'assignmentFileContent':
+        case 'assignmentFileUrl':
+          throw Error('教師預覽不上傳或讀取學生作業');
         case 'saveActivity':
           progress.activities[(d.chapterName ? `chapter:${d.chapterName}` : d.unitId) + '_' + d.activityId] = {
             position: d.position,
