@@ -1,9 +1,10 @@
 # 1.20.0 整合報告：作業上傳（#94）＋隨機抽點與分組（#102）
 
 ## 給 Claude 的摘要
-- 分支 `feature/release-1.20.0`（worktree `.worktrees/release-1.20.0`），程式頭 `b0883bb2`。未 push、未開 PR、未合併 main、未部署。
+- 分支 `feature/release-1.20.0`（worktree `.worktrees/release-1.20.0`），程式頭 `b0883bb2`，併入上線後 main 的合併提交 `888d6fa4`。未 push、未開 PR、未合併 main、未部署。
 - 依據：教師 2026-12-22 21:06 在決定卡選「和抽點分組合併成 1.20.0」。這是整合的核可，不是部署的核可。
-- 基準：1.19.0 尚未上線（`origin/main` 是 1.18.0 `bae04c95`），所以從 `feature/prescription` `163fee6d` 開分支。1.19.0 上線後要再併入實際上線的 main，才能驗收。
+- 基準：從 `feature/prescription` `163fee6d` 開分支。1.19.0 已於 12/22 上線（Deploy platform #12，`origin/main` `3fc133e6`），已併入；合併前後 tree 相同，自檢結果沿用（第六節）。
+- 教師 12/22 23:08 同意 #102 樣張；Hydrogen 完整驗收的兩項開始條件都已成立。
 - 併入 `c9e7adb1`（#94）與 `1cd013fa`（#102）；三個來源分支都沒有改動。
 - Mac 自檢全過：前端 458/458、後端 199/199、建置、閱讀規範 17/17（4,864 畫面、0 問題）、emulator 規則 23 項＋並行送出 10 回、作業樣張 10/10、點名畫面檢查 0 失敗。
 - 三個分支的測試標題逐一比對，合併後沒有少任何一項。
@@ -48,3 +49,18 @@
 ## 五、截圖（保存至 2026-12-29）
 `課程平台-驗收證據/2026-12-22/release-1.20.0/`：`assignment/` 8 張、`attendance/` 21 張、`logs/` 原始輸出。全部是假資料。
 抽點分組看 `attendance/` 的 `ui-groups-*`、`ui-groups-show-*`、`ui-pick-*`（各有 1280 與 390）。
+
+## 六、併入上線後的 main（2026-12-22 晚）
+| 項目 | 值 |
+|---|---|
+| `origin/main` | `3fc133e6`（PR #13 的合併提交，父提交 `bae04c95`、`163fee6d`），VERSION 1.19.0 |
+| `163fee6d` 與 `origin/main` | 檔案內容無差異，tree 都是 `8dc6b9104e39d95ca5300f400611a45b3f56ee54` |
+| 合併前 | `bf584b41`，tree `e91f6bcae5fe2aee083efa8e9416a1eb43e351d1` |
+| 合併後 | `888d6fa47e494b436dfd84544668c33d223c4b7d`，tree `e91f6bcae5fe2aee083efa8e9416a1eb43e351d1`（相同） |
+
+- 一般合併、無衝突；分支已包含 `origin/main`。版號 1.20.0，`version:check` 通過。
+- tree 完全相同，所以沒有重跑 `npm run check` 與 `assignment:emulator`，沿用上面的自檢結果。`b0883bb2` 之後只多了這份報告。
+- 另在 Mac 單獨跑點名專屬測試：前端 23/23、後端 23/23。
+- 來源分支沒有更新：`feature/attendance-random-pick` 仍是 `1cd013fa`，`feature/assignment-upload` 仍是 `c9e7adb1`。
+- 正式站 `version.json` 回傳 1.19.0。
+- 本節之後的提交只改這份報告；Hydrogen 重播用的提交以主 repo 的交辦檔為準。
