@@ -27,6 +27,11 @@ function memoryDb() {
         noUndefined(v);
         data.set(path, opt?.merge ? { ...data.get(path), ...clone(v) } : clone(v));
       },
+      create: async (v) => {
+        if (data.has(path)) throw Error('already exists');
+        noUndefined(v);
+        data.set(path, clone(v));
+      },
       update: async (v) => {
         noUndefined(v);
         data.set(path, { ...data.get(path), ...clone(v) });

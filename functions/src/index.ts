@@ -16,6 +16,7 @@ import { createTeachingHandlers } from './teaching';
 import { createAssessmentHandlers, assertPracticeBank, storeAssessmentSources } from './assessments';
 import { createZuvioHandlers } from './zuvioExams';
 import { createPrescriptionHandlers } from './prescription';
+import { completionCourse } from './features';
 import { createAssignmentHandlers, AssignmentBucket } from './assignments';
 import { appendWrongCarry, wrongCarryDrop, CarryResult } from '../../shared/wrongCarry';
 import { parseRosterSheet, parseBankSheet, looksLikeBankSheet } from '../../shared/sheets';
@@ -1133,7 +1134,7 @@ export const getCompletion = onCall('getCompletion', options, async (req) => {
       };
     }),
   );
-  return { course: c.published, rows, next: roster.size === 50 ? roster.docs.at(-1)!.data().studentId : null };
+  return { course: completionCourse(c), rows, next: roster.size === 50 ? roster.docs.at(-1)!.data().studentId : null };
 });
 export const createSnapshot = onCall('createSnapshot', options, async (req) => {
   const { c, p } = await access(req, req.data.courseId, true);
@@ -1146,7 +1147,7 @@ export const createSnapshot = onCall('createSnapshot', options, async (req) => {
       classId: req.data.classId,
       createdBy: p.uid,
       createdAt: Date.now(),
-      course: forClass(c.published || c.draft, req.data.classId),
+      course: forClass(completionCourse(c), req.data.classId),
       completionFormulaVersion: CURRENT_COMPLETION_FORMULA_VERSION,
       status: 'preparing',
     });

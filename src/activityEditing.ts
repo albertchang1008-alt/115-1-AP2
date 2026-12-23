@@ -2,6 +2,8 @@ import type { Activity, Phase } from '../shared/model';
 import { isRequiredActivity } from '../shared/model';
 import { MATERIAL_CATALOG } from '../shared/materials';
 
+/** 作業上傳開關關閉時的後台提示；不阻擋建立草稿。 */
+export const ASSIGNMENTS_OFF_HINT = '作業上傳功能還沒開，學生看不到也不能交；請先到課程設定開啟。';
 export const PHASE_ORDER: Phase[] = ['before', 'during', 'after'];
 export const ACTIVITY_TYPE_LABEL: Record<Activity['type'], string> = { html: '互動教材', youtube: '影片', link: '外部教材', quiz: '測驗', reflection: '反思', assignment: '作業上傳' };
 

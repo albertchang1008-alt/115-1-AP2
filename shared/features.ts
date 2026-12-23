@@ -1,3 +1,5 @@
+import type { Activity, Course } from './model';
+
 export type CourseFeatures = {
   assessments: boolean;
   teachingConsole: boolean;
@@ -21,6 +23,24 @@ export function featureEnabled(
   feature: Feature,
 ) {
   return course?.features?.[feature] === true;
+}
+
+/**
+ * 給學生畫面與完成度計算用：`features.assignments` 不是 true 時，去掉作業上傳活動；不改動傳入物件，沒有可去掉的活動時回傳原物件。
+ * features 要傳課程紀錄最上層的值（published 內的可能是舊的）。
+ * 編輯、保存、發布、合併單元、驗證一律不可使用，否則作業活動會從資料裡消失。
+ */
+export function withoutDisabledActivities(course: Course, features: Partial<CourseFeatures> | undefined): Course {
+  if (features?.assignments === true) return course;
+  const has = (list?: Activity[]) => !!list?.some((a) => a.type === 'assignment');
+  const strip = <T extends { activities: Activity[] }>(owner: T): T =>
+    has(owner.activities) ? { ...owner, activities: owner.activities.filter((a) => a.type !== 'assignment') } : owner;
+  if (![...Object.values(course.chapters || {}), ...(course.units || [])].some((x) => has(x.activities))) return course;
+  return {
+    ...course,
+    units: course.units.map(strip),
+    ...(course.chapters ? { chapters: Object.fromEntries(Object.entries(course.chapters).map(([name, chapter]) => [name, strip(chapter)])) } : {}),
+  };
 }
 
 /** Persist all supported settings; missing readability settings are enabled by default. */
