@@ -4,7 +4,8 @@ import { createRoot } from 'react-dom/client';
 import { AttendPage, AttendanceBanner, MyAttendancePage } from '../../src/Attendance';
 import App from '../../src/App';
 import { isTestClass } from '../../shared/answerIntegrity';
-import { ATTENDANCE_GRACE_MS, stepIndex, stepRemainingMs, taipeiDate } from '../../shared/attendance';
+import { ATTENDANCE_GRACE_MS, UNATTENDED_REASON, stepIndex, stepRemainingMs, taipeiDate } from '../../shared/attendance';
+import { nextOccurrence, type AttendanceSchedule } from '../../shared/attendanceSchedule';
 import { memoryApi } from '../../src/service';
 import TeachingControl from '../../src/TeachingControl';
 import AttendanceAdmin from '../../src/AttendanceAdmin';
@@ -160,6 +161,16 @@ const stored = [
 ];
 const deleted: ReturnType<typeof session>[] = [];
 const groupSets: any[] = [];
+// 排程畫面用固定日期的合成排程；admin-schedule-due 另外模擬「頁面開著，幾秒後時間到」。
+const scheduleRule = { repeat: 'weekly', durationSec: 180, codeSec: 60, qrSec: 15, rev: 1 } as const;
+const schedules: Omit<AttendanceSchedule, 'courseId' | 'createdBy'>[] = screen.startsWith('admin-schedule') ? [
+  { ...scheduleRule, id: 'a'.repeat(20), classId: 'demo-a', startDate: '2027-03-01', endDate: '2027-06-21', weekday: 1, time: '10:10',
+    skipDates: ['2027-04-05'], nextAt: Date.parse('2027-03-01T10:10:00+08:00') },
+  { ...scheduleRule, id: 'b'.repeat(20), classId: 'demo-a', startDate: '2026-11-02', endDate: '2027-06-23', weekday: 3, time: '08:10', skipDates: [],
+    nextAt: Date.parse('2027-03-03T08:10:00+08:00'),
+    lastResult: { scheduledAt: T - 5 * 86400000, at: T, outcome: 'skipped', reason: '同課程有另一場點名進行中，等了 10 分鐘仍未結束' } },
+] : [];
+const scheduleDueAt = screen === 'admin-schedule-due' ? openedAt + 3000 : 0;
 const requests: { name: string; data: unknown }[] = [];
 Object.assign(window, {
   attendanceFixture: {
@@ -168,6 +179,7 @@ Object.assign(window, {
     requests,
     live: liveMock,
     unmount: () => root.unmount(),
+    remount: () => root.render(<AdminAt key="again" />),
   },
 });
 if (screen === 'control-disabled') course.features.attendance = false;
@@ -232,13 +244,35 @@ const api: any = {
           { id: 'mine0', date: '2026-11-04', period: 5, status: 'absent', signedAt: 0 },
         ],
       };
+    if (name === 'attendanceSchedules')
+      return { now: Date.now(), schedules: structuredClone(schedules.filter((s) => s.classId === data.classId)) };
+    if (name === 'attendanceScheduleSave') {
+      const { courseId, scheduleId, rev, ...rule } = data;
+      const index = schedules.findIndex((s) => s.id === scheduleId);
+      const old = schedules[index];
+      const next = { ...rule, skipDates: rule.skipDates || [], id: scheduleId || String(schedules.length).padStart(20, '0'), rev: (rev || 0) + 1,
+        ...(old?.lastResult ? { lastResult: old.lastResult } : {}) };
+      next.nextAt = nextOccurrence(next, next.skipDates, Date.now());
+      if (old) schedules[index] = next;
+      else schedules.push(next);
+      return { schedule: next };
+    }
+    if (name === 'attendanceScheduleDelete') {
+      schedules.splice(schedules.findIndex((s) => s.id === data.scheduleId), 1);
+      return { ok: true };
+    }
     if (name === 'attendanceClassCards') {
+      if (scheduleDueAt && !liveActive && Date.now() >= scheduleDueAt) {
+        liveActive = true;
+        Object.assign(liveSession, { scheduled: true, startedAt: Date.now(), endsAt: Date.now() + 180000 });
+      }
       return {
+        ...(scheduleDueAt && !liveActive ? { nextScheduleAt: scheduleDueAt } : {}),
         classes: course.classIds.map((classId: string) => ({
           classId, name: course.classNames?.[classId] || classId, test: isTestClass(classId),
         })),
         now: Date.now(), active: liveActive && !endedByTeacher && Date.now() <= liveSession.endsAt + ATTENDANCE_GRACE_MS
-          ? { kind: liveSession.kind, classIds: liveSession.classIds, endsAt: liveSession.endsAt } : null,
+          ? { kind: liveSession.kind, classIds: liveSession.classIds, endsAt: liveSession.endsAt, ...(scheduleDueAt ? { sessionId: liveSession.id } : {}) } : null,
       };
     }
     if (name === 'attendanceStart') {
@@ -258,7 +292,10 @@ const api: any = {
       return { session: liveSession };
     }
     if (name === 'attendanceControl' && liveActive) {
-      if (data.action === 'end') endedByTeacher = true;
+      if (data.action === 'end') {
+        endedByTeacher = true;
+        if (scheduleDueAt) deleted.push({ ...liveSession, status: 'closed', ...{ deletedAt: Date.now(), deletedReason: UNATTENDED_REASON } });
+      }
       if (data.action === 'extend') liveSession.endsAt = Math.max(liveSession.endsAt, Date.now()) + 60000;
       return { session: liveSession };
     }

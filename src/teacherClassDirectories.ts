@@ -3,8 +3,11 @@ import type { API } from './service';
 export type ClassDirectoryEntry = { classId: string; name: string; test: boolean };
 export type AttendanceClassCards = {
   classes: ClassDirectoryEntry[];
-  active: { kind: 'roll' | 'trial' | null; classIds: string[]; endsAt: number | null } | null;
+  /** sessionId 只有排程開的點名才有。 */
+  active: { kind: 'roll' | 'trial' | null; classIds: string[]; endsAt: number | null; sessionId?: string } | null;
   now: number;
+  /** 整門課最近一次排程點名的時間。 */
+  nextScheduleAt?: number;
 };
 
 function directoryEntry({ classId, name, test }: ClassDirectoryEntry): ClassDirectoryEntry {
