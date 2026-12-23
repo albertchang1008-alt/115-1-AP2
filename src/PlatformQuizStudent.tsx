@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Clock, ClipboardCheck } from 'lucide-react';
 import { inAppBrowserName } from '../shared/attendance';
-import { quizHash, type QuizSignal, type QuizStudentView } from '../shared/platformQuiz';
+import { formatCountdown, formatOpensAt, quizHash, type QuizSignal, type QuizStudentView } from '../shared/platformQuiz';
 import { MOOD_STUDENT_STATES, type MoodCode } from '../shared/zuvioExt';
 import type { API } from './service';
 import { createLeaveTracker } from './leaveTracker';
@@ -24,6 +24,8 @@ type StudentCardProps = {
   screen: QuizStudentScreen;
   view: QuizStudentView;
   seconds?: number;
+  /** 距離預定開放的秒數（已用伺服器時間校正）。 */
+  opensIn?: number;
   answers?: Answers;
   busy?: boolean;
   saving?: boolean;
@@ -38,7 +40,7 @@ type StudentCardProps = {
 };
 
 export function QuizStudentCard({
-  screen, view, seconds = 0, answers = {}, busy, saving, error, feedback, choose, primary, secondary, mood, prescription,
+  screen, view, seconds = 0, opensIn = 0, answers = {}, busy, saving, error, feedback, choose, primary, secondary, mood, prescription,
 }: StudentCardProps) {
   const [index, setIndex] = useState(0);
   const [selectedMood, setSelectedMood] = useState<MoodCode>();
@@ -52,8 +54,16 @@ export function QuizStudentCard({
     </header>
     {error && <p className="pq-error" role="alert">{error}</p>}
     {screen === 'waiting' && <>
-      <h2>等待老師開放</h2>
-      <p>老師開放後，這裡會出現開始作答按鈕。</p>
+      {view.opensAt ? <>
+        <h2>{formatOpensAt(view.opensAt)} 開放作答</h2>
+        {opensIn > 0
+          ? <p className="pq-countdown">還有 <strong role="timer" aria-label="距離開放時間">{formatCountdown(opensIn)}</strong></p>
+          : <p role="status">時間已到，正在開放…</p>}
+        <p>時間一到，這裡會自動出現「開始作答」，不必重新整理。</p>
+      </> : <>
+        <h2>等待老師開放</h2>
+        <p>老師開放後，這裡會出現開始作答按鈕。</p>
+      </>}
       <div className="pq-actions">
         <button disabled>等待開放</button>
         <button type="button" onClick={secondary}>重新檢查</button>
@@ -271,8 +281,28 @@ function QuizRun({ api, courseId, sittingId, deep, signal, retry, recheck, close
   useEffect(() => {
     void refresh();
     return () => { reading.current++; };
-  }, [refresh, signal?.state, signal?.deadline, retry]);
-  useVisibleInterval(() => setNow(Date.now()), 250, Boolean(view && (view.state === 'open' || view.canStart)));
+  }, [refresh, signal?.state, signal?.deadline, signal?.opensAt, retry]);
+  useVisibleInterval(() => setNow(Date.now()), 250, Boolean(view && (view.state === 'open' || view.canStart || view.opensAt)));
+  const scheduled = view?.state === 'announced' && view.opensAt ? view.opensAt : 0;
+  const opensIn = scheduled ? Math.max(0, Math.ceil((scheduled - (now + skew.current)) / 1000)) : 0;
+  const opening = scheduled > 0 && opensIn === 0;
+  // 時間一到自動向伺服器確認。各裝置錯開 1.5 秒內，避免全班同時連線；還沒開就每 3 秒再試。
+  useEffect(() => {
+    if (!opening) return;
+    let alive = true;
+    let timer = setTimeout(async function check() {
+      if (!document.hidden) await refresh();
+      if (alive) timer = setTimeout(check, 3000);
+    }, Math.random() * 1500);
+    return () => { alive = false; clearTimeout(timer); };
+  }, [opening, scheduled, refresh]);
+  // 候考中切回畫面時重新對時（手機時鐘可能在離開期間被改動）。
+  useEffect(() => {
+    if (!scheduled) return;
+    const resync = () => { if (!document.hidden) void refresh(); };
+    document.addEventListener('visibilitychange', resync);
+    return () => document.removeEventListener('visibilitychange', resync);
+  }, [scheduled, refresh]);
   const taking = deep && view?.session?.state === 'active';
   useEffect(() => {
     if (!taking || !view) return;
@@ -360,7 +390,7 @@ function QuizRun({ api, courseId, sittingId, deep, signal, retry, recheck, close
     feedback ? 'feedback' : view.moodRequired ? 'mood' : view.result ? 'released' :
     taking ? (confirming ? 'confirm' : 'answering') :
     view.session?.state === 'active' ? 'ready' :
-    view.session || ['closing', 'released'].includes(view.state) ? 'submitted' : view.canStart ? 'ready' : 'waiting';
+    view.session || ['closing', 'released'].includes(view.state) || (view.opensAt && view.state === 'open' && !seconds) ? 'submitted' : view.canStart ? 'ready' : 'waiting';
   useUpdateProtection(Boolean(busy || saving || confirming || taking || (view && screen === 'mood')));
   if (!view) return deep ? (error
     ? <QuizErrorAction error={error} recheck={recheck} home={home} onSwitchAccount={onSwitchAccount} />
@@ -375,7 +405,7 @@ function QuizRun({ api, courseId, sittingId, deep, signal, retry, recheck, close
     </section>;
   }
   const studentCard = <QuizStudentCard screen={screen} view={!deep && view.session?.state === 'active' ? { ...view, canStart: true } : view}
-    seconds={seconds} answers={display} busy={busy} saving={saving} error={error} feedback={feedback}
+    seconds={seconds} opensIn={opensIn} answers={display} busy={busy} saving={saving} error={error} feedback={feedback}
     choose={choose} prescription={prescriptionEnabled && !api.preview ? { courseId, sittingId } : undefined}
     primary={screen === 'ready' ? (deep ? () => void mutate('start')
       : view.session?.state === 'active' ? open : () => {

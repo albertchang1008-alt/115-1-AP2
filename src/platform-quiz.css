@@ -237,6 +237,12 @@
 .pq-meta-grid dd { margin: 2px 0 0; font-weight: 700; color: #0f172a; }
 .pq-unsaved { color: #9a3412; font-weight: 600; }
 .pq-primary-row { margin-top: 10px; }
+.pq-schedule { margin-top: 14px; padding: 12px 14px; border: 1px solid #cbd5e1; border-radius: 10px; }
+.pq-schedule h4 { margin: 0 0 8px; }
+.pq-schedule .pq-teacher-actions { justify-content: flex-start; }
+.pq-schedule input { min-height: 44px; font: inherit; }
+.pq-schedule p { margin: 8px 0 0; }
+.pq-student .pq-countdown strong { font-size: calc(32px * max(1, var(--font-scale, 1))); font-variant-numeric: tabular-nums; color: #154b80; }
 .pq-student-entry { margin-top: 14px; padding-top: 12px; border-top: 1px dashed #cbd5e1; }
 .pq-student-entry h4 { margin: 0 0 8px; }
 .pq-preview-frame {

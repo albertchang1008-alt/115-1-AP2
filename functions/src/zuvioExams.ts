@@ -243,6 +243,7 @@ export function createZuvioHandlers(
         id: s.id, label: s.label, date: s.date, classIds: s.classIds,
         ...(s.startsAt === undefined ? {} : { startsAt: s.startsAt }),
         ...(s.platformState ? { platformState: s.platformState } : {}),
+        ...(s.opensAt ? { opensAt: s.opensAt } : {}),
         ...(s.results ? { results: { matched: s.results.matched, revision: s.results.revision, average: s.results.average ?? null } } : {}),
       }));
       return [{ id: d.id, title: e.title, createdAt: e.createdAt, answerMode: e.answerMode || 'zuvio', sittings }];
