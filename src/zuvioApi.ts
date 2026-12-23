@@ -1,3 +1,4 @@
+import { importUnitId, toBankQuestions, validateImportQuestions, type ImportQuestion } from '../shared/examImport';
 import type { QuizAnswerMode, QuizState, platformScoreDistribution } from '../shared/platformQuiz';
 import {
   ZPoolEntry, ZItem, ZExamView, ZParsed, ZResult, ZCounts, examCsv, matchExam, buildResults, examReport, compareSittings,
@@ -9,11 +10,11 @@ import {
 } from '../shared/zuvioExt';
 
 export interface Sitting { id: string; label: string; date: string; startsAt?: number; classIds: string[]; pendingCleanup?: boolean; platformState?: QuizState; round?: number; results?: { importedAt: number; revision: number; matched: number; counts: ZCounts; average?: number | null } }
-export interface ExamSummary { id: string; title: string; createdAt: number; count: number; score: number; archived: boolean; answerMode?: QuizAnswerMode; sittings: Sitting[] }
+export interface ExamSummary { id: string; title: string; createdAt: number; count: number; score: number; archived: boolean; answerMode?: QuizAnswerMode; source?: 'import'; sittings: Sitting[] }
 export type ClassSitting = Pick<Sitting, 'id' | 'label' | 'date' | 'startsAt' | 'classIds' | 'platformState'> & {
   results?: Pick<NonNullable<Sitting['results']>, 'matched' | 'revision' | 'average'>;
 };
-export type ClassExamSummary = Pick<ExamSummary, 'id' | 'title' | 'createdAt' | 'answerMode'> & { sittings: ClassSitting[] };
+export type ClassExamSummary = Pick<ExamSummary, 'id' | 'title' | 'createdAt' | 'answerMode' | 'source'> & { sittings: ClassSitting[] };
 export interface ImportPreview { previewId: string; matched: number; counts: ZCounts; blocking: string[]; details: string[]; garbled: number; replaces: boolean }
 export interface FullZuvioReport {
   report: ReturnType<typeof examReport>;
@@ -36,6 +37,7 @@ export interface ZuvioApi {
   sample: boolean;
   pool(): Promise<{ entries: ZPoolEntry[]; excluded: Record<string, number>; usage: Record<string, { n: number; last: number }>; classes: string[]; unitClasses?: Record<string, string[]> }>;
   createExam(input: { examId: string; title: string; score: number; classIds: string[]; items: ZItem[]; answerMode?: QuizAnswerMode }): Promise<{ examId: string; csv: string | null }>;
+  createImportedExam(input: { examId: string; title: string; score: number; classIds: string[]; questions: ImportQuestion[]; keepQuestionOrder: boolean; keepOptionOrder: boolean }): Promise<{ examId: string }>;
   listExams(includeArchived?: boolean): Promise<ExamSummary[]>;
   listClassExams(classId: string): Promise<ClassExamSummary[]>;
   getExam(examId: string): Promise<{ summary: ExamSummary; view: ZExamView; csv: string | null; classIds: string[]; masked?: number }>;
@@ -126,6 +128,13 @@ export function sampleZuvioApi(pool: ZPoolEntry[]): ZuvioApi {
       exams.set(examId, { summary: { id: examId, title, createdAt: Date.now(), count: items.length, score, archived: false, sittings: [] }, view, classIds, results: new Map() });
       return { examId, csv: examCsv(view) };
     },
+    async createImportedExam({ examId, title, score, classIds, questions }) {
+      const items = toBankQuestions(examId, validateImportQuestions(questions)).map((q) => ({
+        questionId: q.id, unitId: importUnitId(examId), version: 'sample', optionOrder: q.options.map((o) => o.id), text: q.text, options: q.options, answer: q.answer,
+      }));
+      exams.set(examId, { summary: { id: examId, title, createdAt: Date.now(), count: items.length, score, archived: false, answerMode: 'platform', source: 'import', sittings: [] }, view: { title, score, items }, classIds, results: new Map() });
+      return { examId };
+    },
     async listExams(includeArchived = false) {
       return [...exams.values()].map((e) => e.summary).filter((e) => includeArchived || !e.archived).sort((a, b) => b.createdAt - a.createdAt);
     },
@@ -134,7 +143,7 @@ export function sampleZuvioApi(pool: ZPoolEntry[]): ZuvioApi {
         .map(({ summary }) => ({ ...summary, sittings: summary.sittings.filter((s) => s.classIds.includes(classId)) }))
         .sort((a, b) => b.createdAt - a.createdAt);
     },
-    async getExam(id) { const e = get(id); return { summary: e.summary, view: e.view, csv: examCsv(e.view), classIds: e.classIds }; },
+    async getExam(id) { const e = get(id); return { summary: e.summary, view: e.view, csv: e.summary.source === 'import' ? null : examCsv(e.view), classIds: e.classIds }; },
     async createSitting(id, s) {
       const e = get(id);
       const sitting: Sitting = { id: uuid(), startsAt: Date.now(), ...s };
@@ -348,6 +357,7 @@ export function cloudZuvioApi(api: { call<T = any>(name: string, data?: any): Pr
     sample: false,
     pool: () => api.call('zuvioPool', { courseId }),
     createExam: (input) => api.call('zuvioCreateExam', { courseId, ...input }),
+    createImportedExam: (input) => api.call('zuvioCreateExam', { courseId, ...input, answerMode: 'platform' }),
     listExams: (includeArchived) => api.call('zuvioListExams', { courseId, ...(includeArchived ? { includeArchived: true } : {}) }),
     listClassExams: (classId) => api.call('zuvioListExams', { courseId, classId }),
     getExam: (examId) => api.call('zuvioGetExam', { courseId, examId }),

@@ -8,6 +8,7 @@ import { readBankQuestions } from './bankReader';
 import { safeCode } from '../../shared/model';
 import { quizSittingId, resultVisible, type QuizControl } from '../../shared/platformQuiz';
 import type { ZExamView } from '../../shared/zuvio';
+import { importUnitTitle } from '../../shared/examImport';
 import type { ClassSummary } from '../../shared/examCenter';
 import {
   RX_CAUSE_MAX, RX_CAUSE_MIN, RX_HANDOUT_MAX, RX_SUBMISSIONS_MAX, cpLength, fitPlan, planHasOptionCode, planPrescription,
@@ -148,7 +149,7 @@ export function createPrescriptionHandlers(db: Firestore, access: CallAccess, op
     const items: RxItem[] = wrong.map((w) => {
       const x = extra.get(w.questionId) || { chain: '', trace: '', memory: '' };
       const t = traceKey(x.trace);
-      return { ...w, unitTitle: title.get(w.unitId) || w.unitId, chain: x.chain, memory: x.memory, key: t.key, missing: t.missing };
+      return { ...w, unitTitle: title.get(w.unitId) || importUnitTitle(w.unitId), chain: x.chain, memory: x.memory, key: t.key, missing: t.missing };
     });
     const base = planPrescription(items, correct, order)!;
     const plan = fitPlan(quiz.title, base, items, order);

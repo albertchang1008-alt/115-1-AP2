@@ -11,6 +11,8 @@ import { isTestClass } from '../shared/answerIntegrity';
 import type { API } from './service';
 import { warmCallables } from './warmCallables';
 import { SAMPLE_POOL } from '../shared/zuvioSamplePool';
+import { ExamImport } from './ExamImport';
+import { isImportUnit } from '../shared/examImport';
 import { ExamCenterExport, ExamCenterSummary } from './ExamCenterTeacher';
 
 type Tab = 'classes' | 'make' | 'exams' | 'report' | 'summary' | 'export';
@@ -322,6 +324,7 @@ export default function ZuvioExams({ api, notify = () => {}, moodEnabled = true,
 // ---------------- 出題 ----------------
 type Mode = 'proportional' | 'equal' | 'custom';
 function Make({ api, notify, done, platform }: { api: ZuvioApi; notify: (m: string) => void; done: (id: string) => void; platform: boolean }) {
+  const [source, setSource] = useState<'bank' | 'import'>('bank');
   const [answerMode, setAnswerMode] = useState<QuizAnswerMode>('zuvio');
   const [data, setData] = useState<Awaited<ReturnType<ZuvioApi['pool']>>>();
   const [checked, setChecked] = useState<string[]>([]);
@@ -389,8 +392,19 @@ function Make({ api, notify, done, platform }: { api: ZuvioApi; notify: (m: stri
     } catch (e: any) { notify(e.message); } finally { setBusy(false); }
   }
   const pickedBy = (u: string) => picked.filter((p) => p.e.unitId === u).length;
+  const sourceTabs = platform && (
+    <div className="z-tabs z-source" role="group" aria-label="題目來源">
+      <button type="button" className={source === 'bank' ? 'active' : ''} aria-pressed={source === 'bank'} onClick={() => setSource('bank')}>從題庫抽題</button>
+      <button type="button" className={source === 'import' ? 'active' : ''} aria-pressed={source === 'import'} onClick={() => setSource('import')}>匯入 CSV 題目</button>
+    </div>
+  );
+  if (platform && source === 'import') return <>
+    {sourceTabs}
+    <ExamImport api={api} classes={data.classes} notify={notify} done={done} download={download} examId={uuid} />
+  </>;
   return (
     <>
+      {sourceTabs}
       <section className="z-card">
         <h3>1. 勾選出題範圍（次單元）</h3>
         {excludedText && <p className="muted">已自動排除：{excludedText}。</p>}
@@ -708,7 +722,7 @@ function ExamDetail({ api, notify, examId, back, classScope, sittingScope, class
   const hasTestClass = d.classIds.some(isTestClass);
   const hasFormalClass = d.classIds.some((c) => !isTestClass(c));
   const addableClasses = (poolInfo?.classes || []).filter((cl) => !d.classIds.includes(cl));
-  const examUnitIds = [...new Set(d.view.items.map((it) => it.unitId))];
+  const examUnitIds = [...new Set(d.view.items.map((it) => it.unitId))].filter((id) => !isImportUnit(id));
   const deletableExam = !sittingScope && canDeleteExamSummary(d.summary);
   const hasAnyResults = d.summary.sittings.some((s) => s.results);
   return (
@@ -941,7 +955,7 @@ function ExamDetail({ api, notify, examId, back, classScope, sittingScope, class
       <section className="z-card">
         <h4>{platform ? '題目（報表順序）' : '題目（依 Zuvio 顯示順序）'}</h4>
         <ol className="z-qs">{d.view.items.map((it) => (
-          <li key={it.questionId}><div className="z-qmeta"><span className="z-tag">{it.questionId}</span></div><p>{it.text}</p>
+          <li key={it.questionId}>{!isImportUnit(it.unitId) && <div className="z-qmeta"><span className="z-tag">{it.questionId}</span></div>}<p className="z-text">{it.text}</p>
             <ol className="z-opts">{it.optionOrder.map((id) => <li key={id} className={id === it.answer ? 'z-ans' : ''}>{it.options.find((o) => o.id === id)!.text}</li>)}</ol></li>
         ))}</ol>
       </section>
@@ -1101,6 +1115,7 @@ export function Report({ api, initial, moodEnabled = true, classScope, sittingSc
           </label>
         ))}</div>
         <p className="muted">{classScope ? '可勾選同班另一場比較。' : '勾一場＝單場；勾多場＝合併。'}{moodOn ? '未匯入成績場次可先看考前練習覆蓋率與情緒分布；剛好勾兩場時顯示比較。' : '剛好勾兩場時顯示兩場比較。'}</p>
+        {moodOn && exam?.source === 'import' && <p className="muted">這份考卷的題目是匯入的，不屬於任何次單元，考前練習一律會顯示未練習，請不要用來判斷學生有沒有準備。</p>}
       </section>
 
       {rep && (

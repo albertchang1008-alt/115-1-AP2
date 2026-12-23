@@ -67,9 +67,10 @@ function studentKey(value: unknown): value is string {
 }
 
 function frozenOrder(paper: Paper): Order {
-  return shuffle(paper.items, Math.random).map((item) => ({
+  return (paper.keepQuestionOrder ? paper.items : shuffle(paper.items, Math.random)).map((item) => ({
     id: item.questionId,
-    options: optionOrderFor({ ...item, id: item.questionId }, true, Math.random),
+    options: paper.keepOptionOrder ? item.options.map((option) => option.id)
+      : optionOrderFor({ ...item, id: item.questionId }, true, Math.random),
   }));
 }
 

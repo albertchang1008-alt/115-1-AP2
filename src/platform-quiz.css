@@ -29,7 +29,7 @@
 }
 .pq-student h1 { margin-block: 4px; }
 .pq-student p { font: inherit; color: inherit; margin: 10px 0; }
-.pq-student .pq-question { margin: 14px 0; line-height: 1.55; }
+.pq-student .pq-question { margin: 14px 0; line-height: 1.55; white-space: pre-line; }
 .pq-student .pq-time {
   display: inline-flex;
   align-items: center;
