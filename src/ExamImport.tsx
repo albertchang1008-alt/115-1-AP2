@@ -1,14 +1,31 @@
-import { useRef, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import Papa from 'papaparse';
 import {
-  IMPORT_LIMITS, decodeCsvBytes, examImportTemplate, importedText, parseExamRows, type ImportResult,
+  IMPORT_LIMITS, SCENE_IMAGE_LIMITS, base64Bytes, decodeCsvBytes, examImportTemplate, parseExamRows, toBankQuestions, type ImportResult, type SceneUpload,
 } from '../shared/examImport';
 import { isTestClass } from '../shared/answerIntegrity';
 import { readXlsxFirstSheetMatrix } from './pptImportFiles';
+import { ExamPaperPreview } from './ExamPaperPreview';
+import { readSceneImageFile } from './sceneImageFile';
+import type { Scene, SceneImage } from '../shared/scene';
 import type { ZuvioApi } from './zuvioApi';
 
 const MAX_FILE = 5 * 1024 * 1024;
-const LETTERS = 'ABCDEFGH';
+type PickedImage = Omit<SceneUpload, 'scene'>;
+
+/** 改好檔案重新上傳時，情境文字沒變的圖片留著，不必重加。 */
+function carryImages(before: ImportResult['questions'], images: Map<number, PickedImage>, after: ImportResult['questions']) {
+  const left = new Map(images);
+  const out = new Map<number, PickedImage>();
+  for (const q of after) {
+    if (q.scene === undefined || out.has(q.scene)) continue;
+    const old = before.find((b) => b.scene !== undefined && left.has(b.scene) && b.passage === q.passage);
+    if (!old) continue;
+    out.set(q.scene, left.get(old.scene!)!);
+    left.delete(old.scene!);
+  }
+  return out;
+}
 
 /** 讀 CSV（UTF-8 或 Big5）或 Excel 檔，轉成逐題內容與檢查結果。 */
 export async function readExamFile(file: File): Promise<ImportResult> {
@@ -28,6 +45,9 @@ export function ExamImport({ api, classes, notify, done, download, examId }: {
 }) {
   const [name, setName] = useState('');
   const [result, setResult] = useState<ImportResult>();
+  const [images, setImages] = useState(new Map<number, PickedImage>());
+  // 檔案有錯時會清空題目，留著上一份能用的，改好重傳才能接回圖片。
+  const kept = useRef<ImportResult['questions']>([]);
   const [title, setTitle] = useState('');
   const [score, setScore] = useState(1);
   const [classIds, setClassIds] = useState<string[]>([]);
@@ -38,6 +58,10 @@ export function ExamImport({ api, classes, notify, done, download, examId }: {
   const attempt = useRef<{ id: string; key: string }>();
   const autoTitle = useRef('');
   const questions = result?.questions || [];
+  const preview = useMemo(() => toBankQuestions('preview', questions, new Map([...images].map(([scene, m]) =>
+    [scene, { id: `${scene}-${m.data.length}-${m.data.slice(-24)}`, width: m.width, height: m.height }]))), [result, images]);
+  const loadImage = useCallback(async (image: SceneImage) =>
+    'data:image/jpeg;base64,' + images.get(Number(image.id.split('-')[0]))!.data, [images]);
   const ready = !!result && !result.errors.length && questions.length > 0;
   const mixed = classIds.some(isTestClass) && classIds.some((c) => !isTestClass(c));
 
@@ -49,6 +73,10 @@ export function ExamImport({ api, classes, notify, done, download, examId }: {
     try {
       const next = await readExamFile(file);
       setResult(next);
+      if (!next.errors.length) {
+        setImages(carryImages(kept.current, images, next.questions));
+        kept.current = next.questions;
+      }
       const suggested = file.name.replace(/\.[^.]+$/, '').slice(0, 60);
       // 老師沒改過名稱，換檔案時名稱跟著換。
       if (!title || title === autoTitle.current) setTitle(suggested);
@@ -60,12 +88,33 @@ export function ExamImport({ api, classes, notify, done, download, examId }: {
       setResult({ questions: [], errors: [(e as Error).message], warnings: [] });
     } finally { setBusy(false); }
   }
+  async function pickImage(scene: number, file?: File) {
+    if (!file) return;
+    setBusy(true);
+    try {
+      const image = await readSceneImageFile(file);
+      const next = new Map(images).set(scene, image);
+      const total = [...next.values()].reduce((sum, m) => sum + base64Bytes(m.data), 0);
+      if (next.size > SCENE_IMAGE_LIMITS.count) throw Error(`一份考卷最多 ${SCENE_IMAGE_LIMITS.count} 張圖片`);
+      if (total > SCENE_IMAGE_LIMITS.totalBytes) throw Error('圖片總容量太大，請先移除一張，或改用較小的圖片');
+      setImages(next);
+    } catch (e) { notify((e as Error).message); } finally { setBusy(false); }
+  }
+  const sceneTools = ({ group }: Scene, passage: string) => {
+    const has = images.has(group);
+    return <div className="z-scene-tools">
+      <label className="z-pick">{has ? '更換圖片' : '加入圖片'}
+        <input type="file" accept="image/*" disabled={busy} onChange={(e) => { void pickImage(group, e.target.files?.[0]); e.target.value = ''; }} /></label>
+      {has && <button type="button" disabled={busy} onClick={() => setImages((old) => { const next = new Map(old); next.delete(group); return next; })}>移除圖片</button>}
+      {!has && /[上下附如本]圖|圖[中一二三四五六七八九十\dA-Za-z]/.test(passage) && <span className="z-warn">情境提到圖，但還沒有加入圖片。</span>}
+    </div>;
+  };
   async function create() {
     const name = title.trim();
     if (!name || name.length > 60 || /^[=+\-@]/.test(name)) return notify('考卷名稱需 1–60 字，且不能以 = + - @ 開頭');
     if (!classIds.length) return notify('至少選一個班級');
     if (mixed) return notify('測試班與正式班須分開');
-    const input = { title: name, score, classIds, questions, keepQuestionOrder: !shuffleQuestions, keepOptionOrder: !shuffleOptions };
+    const input = { title: name, score, classIds, questions, ...(images.size ? { images: [...images].map(([scene, m]) => ({ scene, ...m })) } : {}), keepQuestionOrder: !shuffleQuestions, keepOptionOrder: !shuffleOptions };
     const key = JSON.stringify(input);
     if (attempt.current?.key !== key) attempt.current = { id: examId(), key };
     setBusy(true);
@@ -80,7 +129,8 @@ export function ExamImport({ api, classes, notify, done, download, examId }: {
       <section className="z-card">
         <h3>1. 下載範本，填好題目</h3>
         <p>每列一題。單選題填選項和正確答案代號；是非題把選項留空，正確答案填「對」或「錯」。</p>
-        <p>幾題共用一段文章時，第一題的「前文」欄寫全文，後面幾題寫「同上」。目前不支援圖片題。</p>
+        <p>幾題共用一段情境時，第一題的「情境」欄寫全文，後面幾題寫「同上」；留空代表這題沒有情境。</p>
+        <p>情境要放圖片時，檔案裡先寫文字（只有圖就寫「請看下圖」），上傳後在預覽的情境框按「加入圖片」。</p>
         <button type="button" onClick={() => download('考卷匯入範本.csv', examImportTemplate())}>下載 CSV 範本</button>
       </section>
       <section className="z-card">
@@ -115,7 +165,7 @@ export function ExamImport({ api, classes, notify, done, download, examId }: {
             <label className="z-check"><input type="checkbox" checked={shuffleQuestions} onChange={(e) => setShuffleQuestions(e.target.checked)} />每位學生題目順序不同</label>
             <label className="z-check"><input type="checkbox" checked={shuffleOptions} onChange={(e) => setShuffleOptions(e.target.checked)} />每位學生選項順序不同</label>
           </div>
-          {shuffleQuestions && questions.some((q) => q.passage) && <p className="muted">有前文的題目打亂後，文章段落的先後也會跟著變。</p>}
+          {shuffleQuestions && questions.some((q) => q.passage) && <p className="muted">打亂後，共用同一段情境的題目可能不會連在一起。</p>}
           <div className="z-row"><span>使用班級：</span>{classes.map((c) => (
             <label key={c} className="z-check"><input type="checkbox" checked={classIds.includes(c)}
               onChange={(e) => setClassIds(e.target.checked ? [...classIds, c] : classIds.filter((x) => x !== c))} />{c}</label>
@@ -125,14 +175,8 @@ export function ExamImport({ api, classes, notify, done, download, examId }: {
           <span className="muted" style={{ marginLeft: 10 }}>{classIds.length ? '建立後還不會開放給學生。' : '請先選班級。'}</span>
         </section>
         <section className="z-card">
-          <h3>4. 預覽（綠字是正確答案）</h3>
-          <ol className="z-qs">{questions.map((q, i) => (
-            <li key={i}>
-              <p className="z-text">{importedText(q)}</p>
-              <ol className="z-opts" type="A">{q.options.map((o, k) => <li key={k} className={k === q.answer ? 'z-ans' : ''}>{o}{k === q.answer && <span className="z-sr">（正確答案 {LETTERS[k]}）</span>}</li>)}</ol>
-              {q.explanation && <p className="muted">解析：{q.explanation}</p>}
-            </li>
-          ))}</ol>
+          <h3>4. 預覽</h3>
+          <ExamPaperPreview title={title.trim() || '未命名考卷'} questions={preview} load={loadImage} shuffled={shuffleQuestions} sceneTools={sceneTools} />
         </section>
       </>}
     </>

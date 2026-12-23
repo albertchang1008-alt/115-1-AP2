@@ -3,6 +3,8 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom';
 import FontSizePicker from './FontSizePicker';
 import type { API } from './service';
+import { splitScene } from '../shared/scene';
+import { SceneBox } from './SceneBox';
 import {
   RX_CAUSE_MAX, RX_CAUSE_MIN, RX_DEPTHS, RX_FORMS, RX_HANDOUT_MAX, RX_NOTE_MAX, RX_SINGLE_DISABLED_EXTRAS, RX_SINGLE_DISABLED_FORMS,
   RxBatchTooLarge, buildDrawPrompt, buildPrompt, contentSig, cpLength, cpSlice, fetchInBatches, parseHandout, rxHash, rxListHash, rxTeacherHash, validOptions,
@@ -68,13 +70,19 @@ export function HandoutText({ text }: { text: string }) {
   </div>;
 }
 
+/** 匯入卷的情境題：情境和題目分開顯示。 */
+function RxQuestionText({ text }: { text: string }) {
+  const { passage, stem } = splitScene(text);
+  return <>{passage && <SceneBox label="情境" passage={passage} />}<p className="rx-q">{stem}</p></>;
+}
+
 function ListItems({ view }: { view: RxView }) {
   if (!view.plan.list.length) return null;
   return <section className="rx-list">
     <h3>其他錯題（{view.plan.list.length} 題）</h3>
     <ol>{view.plan.list.map(({ item, sameConcept }) => <li key={item.questionId}>
       {sameConcept && <span className="rx-tag">同觀念其他錯題</span>}
-      <p className="rx-q">{item.text}</p>
+      <RxQuestionText text={item.text} />
       <p>你的答案：{item.selected || '未作答'}</p>
       <p>正確答案：{item.answer}</p>
       {item.explanation && <p>{item.explanation}</p>}

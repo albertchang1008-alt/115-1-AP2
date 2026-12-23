@@ -1,4 +1,5 @@
 import type { MoodCode } from './zuvioExt';
+import type { Scene } from './scene';
 
 export type QuizState = 'prepared' | 'announced' | 'open' | 'closing' | 'released';
 export type QuizSignal = { sittingId: string; state: QuizState; deadline: number; opensAt?: number };
@@ -139,6 +140,8 @@ export interface QuizLeaveEvent {
 export interface QuizQuestion {
   id: string;
   text: string;
+  /** 情境題組；圖片另用 quizImage 取得。 */
+  scene?: Scene;
   options: { id: string; text: string }[];
 }
 

@@ -12,6 +12,8 @@ import type { API } from './service';
 import { warmCallables } from './warmCallables';
 import { SAMPLE_POOL } from '../shared/zuvioSamplePool';
 import { ExamImport } from './ExamImport';
+import { ExamPaperPreview } from './ExamPaperPreview';
+import { cachedImages } from './SceneBox';
 import { isImportUnit } from '../shared/examImport';
 import { ExamCenterExport, ExamCenterSummary } from './ExamCenterTeacher';
 
@@ -606,6 +608,7 @@ function ExamDetail({ api, notify, examId, back, classScope, sittingScope, class
   revision?: number; moodEnabled?: boolean; onManageSitting?: (sitting: Sitting, exam: ExamSummary) => void;
 }) {
   const [d, setD] = useState<Awaited<ReturnType<ZuvioApi['getExam']>>>();
+  const loadImage = useMemo(() => cachedImages((image) => api.examImage(examId, image)), [api, examId]);
   const [newS, setNewS] = useState({ label: '', date: today(), classIds: [] as string[] });
   const [batchDefaults, setBatchDefaults] = useState({ date: today(), durationSeconds: 0 });
   const [batchRows, setBatchRows] = useState<BatchDraftRow[]>([]);
@@ -955,10 +958,13 @@ function ExamDetail({ api, notify, examId, back, classScope, sittingScope, class
       {importing && <ImportPanel api={api} notify={notify} view={d.view} examId={examId} sitting={d.summary.sittings.find((s) => s.id === importing)!} close={() => { setImporting(''); reload(); onChanged?.(); }} />}
       <section className="z-card">
         <h4>{platform ? '題目（報表順序）' : '題目（依 Zuvio 顯示順序）'}</h4>
-        <ol className="z-qs">{d.view.items.map((it) => (
-          <li key={it.questionId}>{!isImportUnit(it.unitId) && <div className="z-qmeta"><span className="z-tag">{it.questionId}</span></div>}<p className="z-text">{it.text}</p>
+        {isImportUnit(d.view.items[0]?.unitId || '')
+          ? <ExamPaperPreview title={d.view.title} load={loadImage} shuffled={!d.view.keepQuestionOrder}
+            questions={d.view.items.map((it) => ({ id: it.questionId, text: it.text, options: it.options, answer: it.answer, ...(it.scene ? { scene: it.scene } : {}) }))} />
+          : <ol className="z-qs">{d.view.items.map((it) => (
+          <li key={it.questionId}><div className="z-qmeta"><span className="z-tag">{it.questionId}</span></div><p className="z-text">{it.text}</p>
             <ol className="z-opts">{it.optionOrder.map((id) => <li key={id} className={id === it.answer ? 'z-ans' : ''}>{it.options.find((o) => o.id === id)!.text}</li>)}</ol></li>
-        ))}</ol>
+        ))}</ol>}
       </section>
     </>
   );

@@ -1,4 +1,4 @@
-import { importUnitId, toBankQuestions, validateImportQuestions, type ImportQuestion } from '../shared/examImport';
+import { importUnitId, toBankQuestions, validateImportQuestions, validateSceneImages, type SceneUpload, type ImportQuestion } from '../shared/examImport';
 import type { QuizAnswerMode, QuizState, platformScoreDistribution } from '../shared/platformQuiz';
 import {
   ZPoolEntry, ZItem, ZExamView, ZParsed, ZResult, ZCounts, examCsv, matchExam, buildResults, examReport, compareSittings,
@@ -37,10 +37,12 @@ export interface ZuvioApi {
   sample: boolean;
   pool(): Promise<{ entries: ZPoolEntry[]; excluded: Record<string, number>; usage: Record<string, { n: number; last: number }>; classes: string[]; unitClasses?: Record<string, string[]> }>;
   createExam(input: { examId: string; title: string; score: number; classIds: string[]; items: ZItem[]; answerMode?: QuizAnswerMode }): Promise<{ examId: string; csv: string | null }>;
-  createImportedExam(input: { examId: string; title: string; score: number; classIds: string[]; questions: ImportQuestion[]; keepQuestionOrder: boolean; keepOptionOrder: boolean }): Promise<{ examId: string }>;
+  createImportedExam(input: { examId: string; title: string; score: number; classIds: string[]; questions: ImportQuestion[]; images?: SceneUpload[]; keepQuestionOrder: boolean; keepOptionOrder: boolean }): Promise<{ examId: string }>;
   listExams(includeArchived?: boolean): Promise<ExamSummary[]>;
   listClassExams(classId: string): Promise<ClassExamSummary[]>;
   getExam(examId: string): Promise<{ summary: ExamSummary; view: ZExamView; csv: string | null; classIds: string[]; masked?: number }>;
+  /** 匯入卷的情境圖片（base64 JPEG）。 */
+  examImage(examId: string, image: string): Promise<{ data: string }>;
   createSitting(examId: string, s: { label: string; date: string; classIds: string[]; startsAt?: number; durationSeconds?: number }): Promise<Sitting>;
   issueBatchToken?(examId: string): Promise<{ requestId: string; issuedAt: number; expiresAt: number }>;
   createSittingBatch(examId: string, input: {
@@ -75,6 +77,7 @@ export function sampleZuvioApi(pool: ZPoolEntry[]): ZuvioApi {
   for (let i = 1; i <= 90; i++) roster.set('T' + String(i).padStart(3, '0'), { classId: classes[(i - 1) % 3], enabled: i !== 7 });
   const exams = new Map<string, { summary: ExamSummary; view: ZExamView; classIds: string[]; results: Map<string, Map<string, ZResult>> }>();
   const usage: Record<string, { n: number; last: number }> = {};
+  const examImages = new Map<string, string>();
   const previews = new Map<string, { examId: string; sittingId: string; results: Map<string, ZResult>; counts: ZCounts; matched: number }>();
   const batchReqs = new Map<string, { payload: string; sittings: Sitting[] }>();
   const viewFor = (title: string, score: number, items: ZItem[]): ZExamView => ({
@@ -128,9 +131,13 @@ export function sampleZuvioApi(pool: ZPoolEntry[]): ZuvioApi {
       exams.set(examId, { summary: { id: examId, title, createdAt: Date.now(), count: items.length, score, archived: false, sittings: [] }, view, classIds, results: new Map() });
       return { examId, csv: examCsv(view) };
     },
-    async createImportedExam({ examId, title, score, classIds, questions }) {
-      const items = toBankQuestions(examId, validateImportQuestions(questions)).map((q) => ({
-        questionId: q.id, unitId: importUnitId(examId), version: 'sample', optionOrder: q.options.map((o) => o.id), text: q.text, options: q.options, answer: q.answer,
+    async createImportedExam({ examId, title, score, classIds, questions, images }) {
+      const parsed = validateImportQuestions(questions);
+      const uploads = validateSceneImages(images, parsed);
+      const refs = new Map(uploads.map((u) => [u.scene, { id: `${examId}-${u.scene}`, width: u.width, height: u.height }]));
+      uploads.forEach((u) => examImages.set(refs.get(u.scene)!.id, u.data));
+      const items = toBankQuestions(examId, parsed, refs).map((q) => ({
+        questionId: q.id, unitId: importUnitId(examId), version: 'sample', optionOrder: q.options.map((o) => o.id), text: q.text, options: q.options, answer: q.answer, ...(q.scene ? { scene: q.scene } : {}),
       }));
       exams.set(examId, { summary: { id: examId, title, createdAt: Date.now(), count: items.length, score, archived: false, answerMode: 'platform', source: 'import', sittings: [] }, view: { title, score, items }, classIds, results: new Map() });
       return { examId };
@@ -144,6 +151,11 @@ export function sampleZuvioApi(pool: ZPoolEntry[]): ZuvioApi {
         .sort((a, b) => b.createdAt - a.createdAt);
     },
     async getExam(id) { const e = get(id); return { summary: e.summary, view: e.view, csv: e.summary.source === 'import' ? null : examCsv(e.view), classIds: e.classIds }; },
+    async examImage(_examId, image) {
+      const data = examImages.get(image);
+      if (!data) throw Error('找不到這張圖片');
+      return { data };
+    },
     async createSitting(id, s) {
       const e = get(id);
       const sitting: Sitting = { id: uuid(), startsAt: Date.now(), ...s };
@@ -361,6 +373,7 @@ export function cloudZuvioApi(api: { call<T = any>(name: string, data?: any): Pr
     listExams: (includeArchived) => api.call('zuvioListExams', { courseId, ...(includeArchived ? { includeArchived: true } : {}) }),
     listClassExams: (classId) => api.call('zuvioListExams', { courseId, classId }),
     getExam: (examId) => api.call('zuvioGetExam', { courseId, examId }),
+    examImage: (examId, image) => api.call('zuvioExamImage', { courseId, examId, image }),
     createSitting: (examId, s) => api.call('zuvioCreateSitting', { courseId, examId, ...s }),
     issueBatchToken: (examId) => api.call('zuvioIssueBatchToken', { courseId, examId }),
     createSittingBatch: (examId, input) => api.call('zuvioCreateSittingBatch', { courseId, examId, ...input }),

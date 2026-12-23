@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Clock, ClipboardCheck } from 'lucide-react';
 import { inAppBrowserName } from '../shared/attendance';
-import { formatCountdown, formatOpensAt, quizHash, type QuizSignal, type QuizStudentView } from '../shared/platformQuiz';
+import { formatCountdown, formatOpensAt, quizHash, type QuizQuestion, type QuizSignal, type QuizStudentView } from '../shared/platformQuiz';
 import { MOOD_STUDENT_STATES, type MoodCode } from '../shared/zuvioExt';
+import { sceneLabel, splitScene } from '../shared/scene';
 import type { API } from './service';
 import { createLeaveTracker } from './leaveTracker';
 import { quizLive, quizStudent, type QuizLive } from './platformQuizApi';
 import { MoodLineIcon } from './ZuvioMoodCard';
+import { SceneBox, cachedImages, type SceneImageLoader } from './SceneBox';
 import FontSizePicker from './FontSizePicker';
 import { useUpdateProtection } from './updateActivity';
 import { useVisibleInterval } from './useVisibleInterval';
@@ -37,10 +39,26 @@ type StudentCardProps = {
   mood?: (value: MoodCode) => void;
   /** 錯題處方籤入口（features.prescription）。 */
   prescription?: { courseId: string; sittingId: string };
+  loadImage?: SceneImageLoader;
 };
 
+/** 題目：有情境時，情境放在淺藍框，要回答的句子另外放在框外。 */
+function QuizQuestionText({ questions, index, load, as: Heading }: {
+  questions: QuizQuestion[]; index: number; load?: SceneImageLoader; as: 'h2' | 'h3';
+}) {
+  const question = questions[index];
+  const { passage, stem } = splitScene(question.text);
+  if (!passage) return <Heading className="pq-question">{question.text}</Heading>;
+  const trueFalse = question.options.length === 2 && question.options.every((o) => o.text === '對' || o.text === '錯');
+  return <>
+    <SceneBox label={sceneLabel(questions, index)} passage={passage} image={question.scene?.image} load={load} />
+    <p className="pq-ask">{trueFalse ? '這句話對還是錯？' : '題目'}</p>
+    <Heading className="pq-question">{stem}</Heading>
+  </>;
+}
+
 export function QuizStudentCard({
-  screen, view, seconds = 0, opensIn = 0, answers = {}, busy, saving, error, feedback, choose, primary, secondary, mood, prescription,
+  screen, view, seconds = 0, opensIn = 0, answers = {}, busy, saving, error, feedback, choose, primary, secondary, mood, prescription, loadImage,
 }: StudentCardProps) {
   const [index, setIndex] = useState(0);
   const [selectedMood, setSelectedMood] = useState<MoodCode>();
@@ -79,7 +97,7 @@ export function QuizStudentCard({
     </>}
     {screen === 'answering' && question && <>
       <p className="pq-progress">第 {index + 1} 題，共 {view.count} 題</p>
-      <h2 className="pq-question">{question.text}</h2>
+      <QuizQuestionText questions={view.questions!} index={index} load={loadImage} as="h2" />
       <div className="pq-options" role="group" aria-label="作答選項">
         {question.options.map((option, i) => <button
           key={option.id} type="button" aria-pressed={answers[question.id] === option.id}
@@ -134,8 +152,8 @@ export function QuizStudentCard({
         {view.result.extendedSeconds ? '・個別延長 ' + view.result.extendedSeconds / 60 + ' 分鐘' : ''}</p>
       {prescription && <RxQuizSlot courseId={prescription.courseId} sittingId={prescription.sittingId} correct={view.result.correct} count={view.count} />}
       <ol className="pq-review">
-        {view.result.questions.map((question) => <li key={question.id}>
-          <h3 className="pq-question">{question.text}</h3>
+        {view.result.questions.map((question, i, all) => <li key={question.id}>
+          <QuizQuestionText questions={all} index={i} load={loadImage} as="h3" />
           <p>你的答案：{question.options.find((option) => option.id === question.selected)?.text || '未作答'}</p>
           <p>正確答案：{question.options.find((option) => option.id === question.answer)?.text}</p>
           {question.explanation && <p>{question.explanation}</p>}
@@ -233,6 +251,7 @@ function QuizRun({ api, courseId, sittingId, deep, signal, retry, recheck, close
   api: API; courseId: string; sittingId: string; deep: boolean; signal: QuizSignal | null; retry: number; recheck: () => void; closePending?: () => void; onSwitchAccount?: () => void; prescriptionEnabled?: boolean;
 }) {
   const transport = useMemo(() => quizStudent(api, courseId, sittingId), [api, courseId, sittingId]);
+  const loadImage = useMemo(() => cachedImages(transport.image), [transport]);
   useWindowContext({ kind: 'quiz', sittingId });
   const [view, setView] = useState<QuizStudentView>();
   const [busy, setBusy] = useState(false);
@@ -304,6 +323,18 @@ function QuizRun({ api, courseId, sittingId, deep, signal, retry, recheck, close
     return () => document.removeEventListener('visibilitychange', resync);
   }, [scheduled, refresh]);
   const taking = deep && view?.session?.state === 'active';
+  // 開始作答後先把情境圖片依序抓好，換題時不必等；抓不到就留給該題顯示重試。
+  const taskQuestions = taking ? view?.questions : undefined;
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      for (const q of taskQuestions || []) {
+        if (!active) return;
+        if (q.scene?.image) await loadImage(q.scene.image).catch(() => {});
+      }
+    })();
+    return () => { active = false; };
+  }, [taskQuestions, loadImage]);
   useEffect(() => {
     if (!taking || !view) return;
     const round = view.round;
@@ -406,7 +437,7 @@ function QuizRun({ api, courseId, sittingId, deep, signal, retry, recheck, close
   }
   const studentCard = <QuizStudentCard screen={screen} view={!deep && view.session?.state === 'active' ? { ...view, canStart: true } : view}
     seconds={seconds} opensIn={opensIn} answers={display} busy={busy} saving={saving} error={error} feedback={feedback}
-    choose={choose} prescription={prescriptionEnabled && !api.preview ? { courseId, sittingId } : undefined}
+    choose={choose} loadImage={loadImage} prescription={prescriptionEnabled && !api.preview ? { courseId, sittingId } : undefined}
     primary={screen === 'ready' ? (deep ? () => void mutate('start')
       : view.session?.state === 'active' ? open : () => {
         setBusy(true);

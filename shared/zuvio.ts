@@ -2,6 +2,8 @@
  * Zuvio 出題與成績回收（規格 docs/zuvio-exam/ZUVIO_EXAM_SPEC_1.16.0.md 第 9 節）。
  * 純函式：前端、後端、測試共用；不碰 Firestore、不碰 DOM。
  */
+import type { Scene } from './scene';
+
 export interface ZQuestion {
   id: string;
   text: string;
@@ -12,7 +14,7 @@ export interface ZQuestion {
 }
 export interface ZPoolEntry { unitId: string; unitTitle: string; group: string; version: string; question: ZQuestion }
 export interface ZItem { questionId: string; unitId: string; version: string; optionOrder: string[] }
-export interface ZExamView { title: string; score: number; items: (ZItem & { text: string; options: { id: string; text: string }[]; answer: string })[]; keepQuestionOrder?: boolean; keepOptionOrder?: boolean }
+export interface ZExamView { title: string; score: number; items: (ZItem & { text: string; options: { id: string; text: string }[]; answer: string; scene?: Scene })[]; keepQuestionOrder?: boolean; keepOptionOrder?: boolean }
 
 export const CSV_FORMAT = 1;
 const NO_SHUFFLE = /以上|皆是|皆非|皆正確|皆錯誤/;

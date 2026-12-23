@@ -274,3 +274,14 @@
 .single-window-card p { margin: 0; font-size: calc(18px * var(--font-scale, 1)); line-height: 1.6; color: var(--ink, #213846); }
 .single-window-card button { min-height: 48px; font-size: calc(18px * var(--font-scale, 1)); background: #174d82; color: #fff; border-color: #174d82; }
 .single-window-error { color: var(--review-bad, #b3261e); }
+
+/* 匯入考卷的情境框：學生作答、成績檢討、教師預覽共用。 */
+.scene-box { background: #eef4fa; border: 1px solid #c9dbec; border-radius: 10px; padding: 12px 14px; }
+.scene-box p, .pq-student .scene-box p { margin: 0; color: #183047; }
+.scene-box .scene-text { white-space: pre-line; overflow-wrap: anywhere; }
+.scene-box .scene-label, .pq-student .scene-box .scene-label { margin-bottom: 4px; font-weight: 700; color: #154b80; }
+.scene-box img { display: block; max-width: 100%; height: auto; margin-top: 10px; border-radius: 6px; background: #fff; }
+.scene-box .scene-wait { margin-top: 10px; }
+.pq-student .scene-box { margin: 12px 0 18px; }
+.pq-student .pq-ask { margin: 0; color: #34485b; }
+.pq-student .pq-ask + .pq-question { margin-top: 4px; }
