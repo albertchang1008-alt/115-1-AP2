@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { FieldPath, type DocumentReference, type Firestore, type Transaction } from 'firebase-admin/firestore';
+import { FieldPath, FieldValue, type DocumentReference, type Firestore, type Transaction } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
 import { onCall, measure, studentBurstOptions } from './callable';
 import { onSchedule } from 'firebase-functions/v2/scheduler';
@@ -9,7 +9,7 @@ import { safeCode } from '../../shared/model';
 import { LIMITS, optionOrderFor, shuffle, type ZExamView } from '../../shared/zuvio';
 import { MOOD_BY_CODE, MOOD_CODES, type MoodCode } from '../../shared/zuvioExt';
 import {
-  MOOD_WINDOW, quizSignalKey, quizSittingId, resultVisible, summarizeQuizLeaves, type QuizControl, type QuizLeaveEvent, type QuizMonitor, type QuizQuestion,
+  MOOD_WINDOW, SCHEDULE_MAX_DAYS, formatOpensAt, openBySchedule, quizSignalKey, quizSittingId, resultVisible, scheduleDue, summarizeQuizLeaves, type QuizControl, type QuizLeaveEvent, type QuizMonitor, type QuizQuestion,
   type QuizStudentView,
 } from '../../shared/platformQuiz';
 import { featureAccess } from './features';
@@ -67,9 +67,10 @@ function studentKey(value: unknown): value is string {
 }
 
 function frozenOrder(paper: Paper): Order {
-  return shuffle(paper.items, Math.random).map((item) => ({
+  return (paper.keepQuestionOrder ? paper.items : shuffle(paper.items, Math.random)).map((item) => ({
     id: item.questionId,
-    options: optionOrderFor({ ...item, id: item.questionId }, true, Math.random),
+    options: paper.keepOptionOrder ? item.options.map((option) => option.id)
+      : optionOrderFor({ ...item, id: item.questionId }, true, Math.random),
   }));
 }
 
@@ -179,7 +180,87 @@ export function createPlatformQuizHandlers(db: Firestore, access: CallAccess, op
       finalDeadline: quiz.finalDeadline, makeupIds: quiz.makeupIds, baseSeconds: quiz.baseSeconds, itemCount: quiz.itemCount,
     }, { merge: true });
     // 補考輪走個人收件匣，不佔用班級訊號；同班可同時有多個補考輪，也不影響全班正式場。
-    if (quiz.round === 0) tx.set(signalFor(quiz), { sittingId: ref.id, state: quiz.state, deadline: quiz.deadline });
+    if (quiz.round === 0) tx.set(signalFor(quiz), {
+      sittingId: ref.id, state: quiz.state, deadline: quiz.deadline, ...(quiz.opensAt ? { opensAt: quiz.opensAt } : {}),
+    });
+  }
+
+  /** 考卷文件裡的場次摘要（列表顯示用）。 */
+  const sittingRow = (row: any, quiz: QuizControl, startsAt?: number) => {
+    const { opensAt: _old, ...rest } = row;
+    return {
+      ...rest, platformState: quiz.state, round: quiz.round,
+      ...(quiz.opensAt ? { opensAt: quiz.opensAt } : {}), ...(startsAt ? { startsAt } : {}),
+    };
+  };
+
+  /**
+   * 預定時間已到就在呼叫端的交易裡開放；未到時間或已開放則原樣傳回。
+   * 交易保證只開一次；呼叫前要先做完其他讀取。
+   */
+  async function openIfDue(tx: Transaction, ref: DocumentReference, current: QuizControl, now: number): Promise<QuizControl> {
+    const quiz = openBySchedule(current, now);
+    if (quiz === current) return current;
+    const [examDoc, courseDoc] = await tx.getAll(examFor(quiz), db.doc('courses/' + quiz.courseId));
+    const exam = examDoc.data();
+    const course = courseDoc.data();
+    if (!exam || exam.answerMode !== 'platform' || exam.archived || !course?.features?.zuvioExams ||
+        !course.published?.classIds?.includes(quiz.classId) || !exam.sittings?.some((s: any) => s.id === ref.id))
+      reject('考卷、班級或課程設定已變更，無法自動開放');
+    tx.update(examFor(quiz), { sittings: exam.sittings.map((s: any) => s.id === ref.id ? sittingRow(s, quiz, quiz.openedAt) : s) });
+    if (course.features.zuvioMood) tx.set(monitorFor(ref), { prep: 'pending' }, { merge: true });
+    mirrorControl(tx, ref, quiz);
+    return quiz;
+  }
+
+  const openDue = (ref: DocumentReference) => transaction(async (tx) =>
+    openIfDue(tx, ref, readQuiz((await tx.get(ref)).data()), Date.now()));
+  const opening = new Map<string, Promise<QuizControl>>();
+  /** 同一個執行個體內，同一場只送出一次開放交易。 */
+  function openTogether(ref: DocumentReference) {
+    let run = opening.get(ref.path);
+    if (!run) {
+      run = openDue(ref).finally(() => opening.delete(ref.path));
+      opening.set(ref.path, run);
+    }
+    return run;
+  }
+
+  /** 排定場次開放時重讀名冊：補入公告後新增的學生。只增不減，已移除的學生仍列為應考，但登入驗證會擋下。 */
+  async function syncRoster(ref: DocumentReference, quiz: QuizControl, course: any) {
+    const [stored, live] = await Promise.all([rosterFor(ref).get(), hooks.roster(quiz.courseId, course, [quiz.classId])]);
+    const known: string[] = stored.data()?.ids || [];
+    const added = live.filter((row) => studentKey(row.studentId) && !known.includes(row.studentId))
+      .slice(0, Math.max(0, LIMITS.students - known.length));
+    if (!added.length) return;
+    const batch = db.batch();
+    batch.set(rosterFor(ref), { ids: FieldValue.arrayUnion(...added.map((row) => row.studentId)) }, { merge: true });
+    batch.set(monitorFor(ref), {
+      students: Object.fromEntries(added.map((row) => [row.studentId, { name: row.name || '未登記姓名' }])),
+    }, { merge: true });
+    await batch.commit();
+  }
+
+  async function preparePractice(ref: DocumentReference, quiz: QuizControl, course: any) {
+    if (!course.features?.zuvioMood) return;
+    try {
+      const exam = examFor(quiz);
+      const ec = (await exam.get()).data()!;
+      const sitting = ec.sittings.find((s: any) => s.id === ref.id);
+      const prep = await hooks.prep(quiz.courseId, course, exam, sitting, ec.items.map((it: any) => it.unitId), ec.items.map((it: any) => it.questionId));
+      await monitorFor(ref).set({ prep: prep.incomplete ? 'incomplete' : 'complete' }, { merge: true });
+    } catch {
+      await monitorFor(ref).set({ prep: 'incomplete' }, { merge: true }).catch(monitorFailure);
+    }
+  }
+
+  /** 不讓第一位按開始的學生等，改由每分鐘排程補做；失敗時保留旗標，下一分鐘重試。 */
+  async function followUp(ref: DocumentReference, quiz: QuizControl) {
+    const course = (await db.doc('courses/' + quiz.courseId).get()).data();
+    if (!course) return;
+    await syncRoster(ref, quiz, course);
+    await preparePractice(ref, quiz, course);
+    await ref.update({ followUp: FieldValue.delete() });
   }
 
   function monitorFailure() {
@@ -204,7 +285,7 @@ export function createPlatformQuizHandlers(db: Firestore, access: CallAccess, op
     const canStart = quiz.state === 'open' && now < quiz.deadline && inRound(quiz, studentId) && !session;
     const out: QuizStudentView = {
       sittingId: ref.id, title: quiz.title, label: quiz.label, state: quiz.state, round: quiz.round,
-      serverAt: now, deadline, count: quiz.itemCount, canStart,
+      serverAt: now, deadline, count: quiz.itemCount, canStart, ...(quiz.opensAt && !quiz.round ? { opensAt: quiz.opensAt } : {}),
     };
     if (!session) return out;
     const visibleState = session.state === 'active' && (quiz.state !== 'open' || now >= deadline || session.round !== quiz.round)
@@ -232,7 +313,8 @@ export function createPlatformQuizHandlers(db: Firestore, access: CallAccess, op
   const quizGet = onCall('quizGet', { ...options, ...studentBurstOptions }, async (req) => {
     const { ref, courseId, sittingId } = identifiers(req.data);
     const { p, c } = await authenticate(req, courseId);
-    const quiz = readQuiz((await ref.get()).data());
+    // 時間已到但還沒有人按開始時，學生仍應看到可作答；真正的開放在 quizStart 或排程的交易裡。
+    const quiz = openBySchedule(readQuiz((await ref.get()).data()), Date.now());
     qualify(p, quiz);
     const session = (await sessionFor(ref, p.studentId).get()).data() as Session | undefined;
     qualify(p, quiz, session);
@@ -272,16 +354,24 @@ export function createPlatformQuizHandlers(db: Firestore, access: CallAccess, op
     if (!studentKey(p.studentId)) reject('名冊身分有誤', 'permission-denied');
     const requestedRound = boundedInt(req.data.round, 0, LIMITS.students);
     const sr = sessionFor(ref, p.studentId);
-    const paper = readPaper((await paperFor(ref).get()).data());
+    const [paperDoc, rosterDoc, controlDoc] = await db.getAll(paperFor(ref), rosterFor(ref), ref);
+    const paper = readPaper(paperDoc.data());
     const order = frozenOrder(paper);
-    const roster = (await rosterFor(ref).get()).data()?.ids as string[] | undefined;
+    const roster = rosterDoc.data()?.ids as string[] | undefined;
+    const upcoming = controlDoc.data() as QuizControl | undefined;
+    // 開放瞬間全班同時按開始：先由一個請求開放，避免大家在交易裡互搶。沒成功也無妨，下面的交易會再判斷。
+    if (upcoming && scheduleDue(upcoming, Date.now())) await openTogether(ref).catch(() => {});
     const claim = readWindowClaim(req.data.window);
     const lock = lockFor(courseId, p.studentId);
     const { quiz, session } = await transaction(async (tx) => {
       const [control, stored, locked] = await tx.getAll(ref, sr, lock);
-      const quiz = readQuiz(control.data());
+      const stage = readQuiz(control.data());
       const current = stored.data() as Session | undefined;
-      qualify(p, quiz, current);
+      qualify(p, stage, current);
+      const now = Date.now();
+      if (stage.state === 'announced' && stage.opensAt && stage.opensAt > now)
+        reject('尚未到開放時間（' + formatOpensAt(stage.opensAt) + '），請稍候');
+      const quiz = await openIfDue(tx, ref, stage, now);
       if (quiz.round !== requestedRound) reject('場次輪次已更新，請重新檢查', 'aborted');
       if (current?.round === requestedRound) {
         if (current.state === 'active' && windowIsStale(current.window, claim))
@@ -292,8 +382,9 @@ export function createPlatformQuizHandlers(db: Firestore, access: CallAccess, op
         }
         return { quiz, session: current };
       }
-      const now = Date.now();
-      if (current || quiz.state !== 'open' || !inRound(quiz, p.studentId) || !roster?.includes(p.studentId) || now >= quiz.deadline)
+      // 排定場次：身分已由現行名冊驗證，公告後才加入的學生也可作答，名單由 syncRoster 補入。
+      const listed = roster?.includes(p.studentId) || (quiz.rosterLive === true && quiz.round === 0);
+      if (current || quiz.state !== 'open' || !inRound(quiz, p.studentId) || !listed || now >= quiz.deadline)
         reject('此輪已停止接受作答，或未開放給你');
       const held = locked.data() as { sittingId: string; title: string; until: number } | undefined;
       if (held && held.sittingId !== ref.id && held.until > now)
@@ -441,6 +532,8 @@ export function createPlatformQuizHandlers(db: Firestore, access: CallAccess, op
 
   async function finish(ref: DocumentReference, quiz: QuizControl) {
     // Once closing, this round's answers and deadlines are immutable.
+    // 排定場次若在背景補做前就結束，先補名冊，之後才能替新加入的學生開補考。
+    if (quiz.followUp) await followUp(ref, quiz).catch(() => logger.warn('Scheduled quiz follow-up deferred'));
     const exam = examFor(quiz);
     const [paperDoc, all, eventDocs] = await Promise.all([
       paperFor(ref).get(), ref.collection('sessions').get(),
@@ -581,17 +674,28 @@ export function createPlatformQuizHandlers(db: Firestore, access: CallAccess, op
     if (closing) await finish(ref, closing);
   }
 
+
+  /** 每分鐘：補開沒人按開始的到期排定場次、補做開放後的背景工作、收卷結算。 */
   const quizExpireDue = onSchedule({ ...options, schedule: 'every 1 minutes', timeZone: 'Asia/Taipei' }, async () => {
-    const active = await db.collectionGroup('platformQuizzes').where('state', 'in', ['open', 'closing']).get();
-    const due = active.docs.filter((doc) => doc.data().state === 'closing' || doc.data().finalDeadline <= Date.now());
-    const outcomes = await Promise.allSettled(due.map((doc) => closeDue(doc.ref, doc.data().ctl)));
-    if (outcomes.some((outcome) => outcome.status === 'rejected')) throw Error('部分小考尚未結算，下一輪會重試');
+    const active = await db.collectionGroup('platformQuizzes').where('state', 'in', ['announced', 'open', 'closing']).get();
+    const outcomes = await Promise.allSettled(active.docs.map(async (doc) => {
+      let quiz = doc.data() as QuizControl;
+      if (quiz.state === 'announced') {
+        if (!scheduleDue(quiz, Date.now())) return;
+        quiz = await openDue(doc.ref);
+      }
+      // 排程延誤到已過截止時間時，同一輪就接著收尾（finish 會先補做 followUp）。
+      if (quiz.state === 'closing' || (quiz.state === 'open' && quiz.finalDeadline <= Date.now())) await closeDue(doc.ref, quiz.ctl);
+      else if (quiz.state === 'open' && quiz.followUp) await followUp(doc.ref, quiz);
+    }));
+    if (outcomes.some((outcome) => outcome.status === 'rejected')) throw Error('部分小考尚未開放或結算，下一輪會重試');
   });
 
   const quizTeacherGet = onCall('quizTeacherGet', options, async (req) => {
     const { courseId, ref } = identifiers(req.data);
     const { c } = await authenticate(req, courseId, true);
-    const quiz = readQuiz((await ref.get()).data());
+    let quiz = readQuiz((await ref.get()).data());
+    if (scheduleDue(quiz, Date.now())) quiz = await openDue(ref);
     if (quiz.state !== 'prepared') {
       const monitor = (await monitorFor(ref).get()).data() as QuizMonitor;
       const rows = await ref.collection('sessions').get();
@@ -631,11 +735,14 @@ export function createPlatformQuizHandlers(db: Firestore, access: CallAccess, op
   /** 教師控制一場小考（單場頁面與試務中心批次補考共用）。 */
   async function control(p: any, c: any, courseId: string, ref: DocumentReference, data: any): Promise<ControlResult> {
     const action = data.action;
-    if (!['duration', 'announce', 'withdraw', 'open', 'extend', 'extendStudent', 'end', 'makeup'].includes(action))
+    if (!['duration', 'announce', 'schedule', 'withdraw', 'open', 'extend', 'extendStudent', 'end', 'makeup'].includes(action))
       reject('操作無效', 'invalid-argument');
     const expected = boundedInt(data.ctl, 0, Number.MAX_SAFE_INTEGER);
     const before = readQuiz((await ref.get()).data());
     if (!c.published?.classIds?.includes(before.classId)) reject('班級已不在發布名冊');
+    // 公告時可一併排定；schedule 只改已排定場次的時間。
+    const opensAt = action === 'schedule' || (action === 'announce' && data.opensAt !== undefined)
+      ? boundedInt(data.opensAt, 1, Number.MAX_SAFE_INTEGER) : 0;
     const openingPaper = action === 'announce' && before.state === 'prepared'
       ? await preparePaper(ref, before, c) : null;
     const windowSeconds = action === 'makeup'
@@ -659,7 +766,14 @@ export function createPlatformQuizHandlers(db: Firestore, access: CallAccess, op
       if (!target) reject('找不到場次');
       const state = current.state;
       if (data.round !== current.round) reject('場次輪次已更新，請重新整理', 'aborted');
-      if (action === 'duration') {
+      const due = scheduleDue(current, now);
+      if (due && action !== 'open') reject('預定開放時間已到，本場已開放作答，請重新整理');
+      if (opensAt && opensAt <= now) reject('預定開放時間必須晚於現在', 'invalid-argument');
+      if (opensAt > now + SCHEDULE_MAX_DAYS * 86_400_000) reject('預定開放時間最多排到 ' + SCHEDULE_MAX_DAYS + ' 天後', 'invalid-argument');
+      if (action === 'schedule') {
+        if (state !== 'announced' || current.round !== 0 || !current.opensAt) reject('只有已排定且尚未開放的場次可以改時間');
+        quiz.opensAt = opensAt;
+      } else if (action === 'duration') {
         if (state !== 'prepared' && state !== 'announced') reject('作答已經開始');
         quiz.baseSeconds = boundedInt(data.seconds, 1, MAX_SECONDS);
       } else if (action === 'withdraw') {
@@ -667,6 +781,7 @@ export function createPlatformQuizHandlers(db: Firestore, access: CallAccess, op
         const activeSignal = await tx.get(signalFor(quiz));
         quiz.state = 'prepared';
         quiz.withdrawnAt = now;
+        delete quiz.opensAt;
         if (activeSignal.exists && activeSignal.data()?.sittingId === ref.id) tx.delete(signalFor(quiz));
         tx.set(monitorFor(ref), { state: 'prepared', ctl: quiz.ctl }, { merge: true });
       } else if (action === 'announce' || action === 'open' || action === 'makeup') {
@@ -676,8 +791,11 @@ export function createPlatformQuizHandlers(db: Firestore, access: CallAccess, op
         if (scopeDoc.exists && (scopeDoc.data()?.courseId !== courseId || scopeDoc.data()?.classId !== quiz.classId))
           reject('此班級的小考訊號代碼與其他課程衝突');
         // 補考輪不佔班級訊號，所以不受「同班另一場小考」限制。
-        if (action !== 'makeup' && signal?.sittingId !== ref.id && ['announced', 'open', 'closing'].includes(signal?.state))
-          reject('這班已有另一場小考');
+        if (action !== 'makeup' && signal?.sittingId !== ref.id && ['announced', 'open', 'closing'].includes(signal?.state)) {
+          const other = (await tx.get(refFor(courseId, signal!.sittingId))).data() as QuizControl | undefined;
+          reject('這班已有另一場小考' + (other ? '「' + other.title + '（' + other.label + '）」' : '') +
+            '已公告或進行中，請先結束或撤回那一場');
+        }
         if (action === 'makeup') {
           if (state !== 'released') reject('請等目前場次批改完成');
           const ids: unknown = data.studentIds;
@@ -714,12 +832,23 @@ export function createPlatformQuizHandlers(db: Firestore, access: CallAccess, op
           }, { merge: true });
         }
         if (!scopeDoc.exists) tx.create(scope, { courseId, classId: quiz.classId });
-        if (action === 'announce') delete quiz.withdrawnAt;
+        if (action === 'announce') {
+          delete quiz.withdrawnAt;
+          delete quiz.opensAt;
+          if (opensAt) quiz.opensAt = opensAt;
+        }
         quiz.state = action === 'announce' ? 'announced' : 'open';
         if (quiz.state === 'open') {
-          quiz.openedAt = now;
+          // 預定時間已到才按開放：仍從預定時間起算；提早開放：從現在起算並取消排定。
+          const from = due ? current.opensAt! : now;
+          if (!quiz.round && current.opensAt) {
+            quiz.rosterLive = true;
+            quiz.followUp = true;
+            if (!due) delete quiz.opensAt;
+          }
+          quiz.openedAt = from;
           // 補考輪：deadline 是開放時段結束（之後不能再開始），每人另依開始時間個人計時。
-          quiz.deadline = now + (action === 'makeup' ? windowSeconds : quiz.baseSeconds) * 1000;
+          quiz.deadline = from + (action === 'makeup' ? windowSeconds : quiz.baseSeconds) * 1000;
           quiz.finalDeadline = finalDeadlineOf(quiz);
           if (!quiz.round && c.features?.zuvioMood)
             tx.set(monitorFor(ref), { prep: 'pending' }, { merge: true });
@@ -753,22 +882,16 @@ export function createPlatformQuizHandlers(db: Firestore, access: CallAccess, op
         }
       }
       tx.update(examFor(quiz), { sittings: exam.sittings.map((s: any) => s.id === ref.id
-        ? { ...s, platformState: quiz.state, round: quiz.round, ...(!quiz.round && action === 'open' ? { startsAt: now } : {}) } : s) });
+        ? sittingRow(s, quiz, !quiz.round && action === 'open' ? quiz.openedAt : undefined) : s) });
       if (quiz.state === 'prepared') tx.set(ref, quiz); // Do not notify students in other sittings about draft-only changes.
       else mirrorControl(tx, ref, quiz);
       return quiz;
     });
     if (next.state === 'closing') await finish(ref, next);
-    if (action === 'open' && next.round === 0 && c.features?.zuvioMood) {
-      try {
-        const exam = examFor(next);
-        const ec = (await exam.get()).data()!;
-        const sitting = ec.sittings.find((s: any) => s.id === ref.id);
-        const prep = await hooks.prep(courseId, c, exam, sitting, ec.items.map((it: any) => it.unitId), ec.items.map((it: any) => it.questionId));
-        await monitorFor(ref).set({ prep: prep.incomplete ? 'incomplete' : 'complete' }, { merge: true });
-      } catch {
-        await monitorFor(ref).set({ prep: 'incomplete' }, { merge: true }).catch(monitorFailure);
-      }
+    if (action === 'open' && next.round === 0) {
+      // 提早開放的排定場次也要補名冊；失敗時旗標還在，由排程重試。
+      if (next.followUp) await followUp(ref, next).catch(() => logger.warn('Scheduled quiz follow-up deferred'));
+      else await preparePractice(ref, next, c);
     }
     return { ok: true, round: next.round, ctl: next.ctl };
   }

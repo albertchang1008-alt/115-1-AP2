@@ -418,6 +418,10 @@ export function orderedChapters(course: Course) {
   return names.map((name) => ({ name, chapter: chapters[name], units: course.units.filter((u) => chapterName(u) === name) }));
 }
 export function chapterActivityKey(name: string, activityId: string) { return `chapter:${name}_${activityId}`; }
+/** 只考試的班級：老師明確把這班的單元全部取消勾選（有設定且為空）；沒有設定代表看得到全部單元。 */
+export function isExamOnlyClass(course: Pick<Course, 'classUnits'>, classId: string) {
+  return course.classUnits?.[classId]?.length === 0;
+}
 export function forClass(course: Course, classId: string): Course {
   const chapters = chaptersOf(course);
   const visibleUnits = course.units.filter((u) => unitVisibility(u) !== 'hidden' && (!course.classUnits?.[classId] || course.classUnits[classId].includes(u.id)));
