@@ -1,4 +1,5 @@
 import { completionRef, completionStamp } from './statsAggregation';
+import { completionCourse } from './features';
 import { Firestore } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
 import { onCall } from './callable';
@@ -35,7 +36,7 @@ export function createPlatformHandlers(
       if(cached?.schema===1&&cached.stamp===completionStamp(c))return {...cached.summary,updatedAt:cached.updatedAt,source:'completionDaily',stale:Date.now()-cached.updatedAt>86400000};
       const roster = await rosterQuery(req.data.courseId,c).where('classId','==',classId).limit(5001).get();
       if (roster.size > 5000) throw new HttpsError('resource-exhausted','班級過大，未回傳不完整統計');
-      const course = forClass(c.published,classId);
+      const course = forClass(completionCourse(c),classId);
       const enabled = roster.docs.map((d:any) => d.data()).filter((r:any) => r.enabled === true);
       const byEmail = new Map<string,string>();
       for (let i=0;i<enabled.length;i+=30) {

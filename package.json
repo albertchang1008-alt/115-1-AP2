@@ -1,6 +1,6 @@
 {
   "name": "course-platform",
-  "version": "1.19.1",
+  "version": "1.20.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -26,7 +26,8 @@
     "quiz:auto-open:browser": "firebase emulators:exec --only firestore --project demo-quiz-auto-open \"node scripts/quiz-auto-open-browser.mjs\"",
     "quiz:import-auto-open": "firebase emulators:exec --only firestore --project demo-quiz-auto-open \"node scripts/quiz-import-auto-open-emulator.mjs\"",
     "quiz:exam-only-home:browser": "firebase emulators:exec --only firestore --project demo-quiz-auto-open \"node scripts/exam-only-home-browser.mjs\"",
-    "polling:emulator": "firebase emulators:exec --only firestore --project demo-polling-signals \"node scripts/polling-to-signals-emulator.mjs\""
+    "polling:emulator": "firebase emulators:exec --only firestore --project demo-polling-signals \"node scripts/polling-to-signals-emulator.mjs\"",
+    "assignment:emulator": "npm --prefix functions run build && firebase emulators:exec --only firestore,storage --project demo-assignment-rules \"node scripts/assignment-storage-emulator.mjs\""
   },
   "dependencies": {
     "firebase": "^11.0.0",

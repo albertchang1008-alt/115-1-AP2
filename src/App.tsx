@@ -8,8 +8,11 @@ import { saveDraftWithRevision } from './courseRevision';
 import { ReflectionEditor } from './ReflectionEditor';
 import { ReflectionResults } from './ReflectionResults';
 import { reflectionTemplate, validateReflectionConfig } from '../shared/reflection';
+import { AssignmentEditor } from './AssignmentEditor';
+import { AssignmentResults } from './AssignmentResults';
+import { assignmentTemplate, validateAssignmentConfig } from '../shared/assignment';
 import { ClassroomConfigEditor, StudentInteraction } from './ClassroomInteraction';
-import { featureEnabled } from '../shared/features';
+import { featureEnabled, withoutDisabledActivities } from '../shared/features';
 import { AttendPage, AttendanceBanner, MyAttendancePage, isMyAttendanceHash } from './Attendance';
 import { SingleWindowGuard } from './singleWindow';
 import AttendanceAdmin from './AttendanceAdmin';
@@ -69,7 +72,7 @@ import {
 import Papa from 'papaparse';
 import { VERSION } from '../shared/version';
 import { MATERIAL_CATALOG, MATERIALS_BASE_URL, materialPageUrl } from '../shared/materials';
-import { ACTIVITY_TYPE_LABEL, autoTitle, groupByPhase, insertActivity, materialTitle, moveWithinPhase, requiredLabel } from './activityEditing';
+import { ACTIVITY_TYPE_LABEL, ASSIGNMENTS_OFF_HINT, autoTitle, groupByPhase, insertActivity, materialTitle, moveWithinPhase, requiredLabel } from './activityEditing';
 import {
   materialUrl,
   Course,
@@ -399,6 +402,8 @@ export default function App({
       if (draft) chosen = await save(c);
       else if (api.preview) chosen = await api.call('getPublished', { courseId: c.id });
       else chosen = await api.call('getPublished', { courseId: c.id });
+      // 功能開關以課程紀錄最上層為準（學生實際看到的）；published 內存的是發布當時的舊值。
+      if (!draft && c.features) chosen = { ...chosen, features: c.features };
       setPreviewClass(previewClassPreference(chosen, profile?.uid || 'teacher'));
       setPreviewShowHidden(false);
       setPreview({
@@ -1001,6 +1006,7 @@ function ChapterActivityEditor({
   onMove,
   first,
   last,
+  assignmentsOpen,
   initiallyOpen = false,
 }: {
   activity: Activity;
@@ -1010,6 +1016,7 @@ function ChapterActivityEditor({
   onMove: (offset: number) => void;
   first: boolean;
   last: boolean;
+  assignmentsOpen: boolean;
   initiallyOpen?: boolean;
 }) {
   const knownMaterial = activity.materialVersion ? MATERIAL_CATALOG[activity.materialVersion] : undefined;
@@ -1027,10 +1034,10 @@ function ChapterActivityEditor({
           </select>
         </Field>
         <Field label="類型">
-          <select value={activity.type} onChange={(e) => onChange({ type: e.target.value as Activity['type'], ...(e.target.value === 'reflection' ? { reflection: activity.reflection || reflectionTemplate(), tracking: undefined } : {}) })}>
+          <select value={activity.type} onChange={(e) => onChange({ type: e.target.value as Activity['type'], ...(e.target.value === 'reflection' ? { reflection: activity.reflection || reflectionTemplate(), tracking: undefined } : {}), ...(e.target.value === 'assignment' ? { assignment: activity.assignment || assignmentTemplate(), tracking: undefined } : {}) })}>
             <option value="youtube">YouTube 影片</option>
             <option value="html">互動 HTML 教材</option>
-            <option value="link">外部教材</option><option value="reflection">反思</option>
+            <option value="link">外部教材</option><option value="reflection">反思</option><option value="assignment">作業上傳</option>
           </select>
         </Field>
         <Field label="必做">
@@ -1040,7 +1047,7 @@ function ChapterActivityEditor({
             <option value="false">選做</option>
           </select>
         </Field>
-        {activity.type !== 'reflection' && <Field label={activity.type === 'html' ? 'GitHub Pages 教材網址' : '教材連結'}>
+        {activity.type !== 'reflection' && activity.type !== 'assignment' && <Field label={activity.type === 'html' ? 'GitHub Pages 教材網址' : '教材連結'}>
           <input type="url" value={activity.url || ''} onChange={(e) => onChange({ url: e.target.value })} />
         </Field>}
       </div>
@@ -1088,6 +1095,8 @@ function ChapterActivityEditor({
           </Field>
         </div>
       </>}
+      {activity.type === 'assignment' && !assignmentsOpen && <p className="notice warning" role="status">{ASSIGNMENTS_OFF_HINT}</p>}
+      {activity.type === 'assignment' && <AssignmentEditor config={activity.assignment || assignmentTemplate()} onChange={assignment => onChange({assignment})} />}
       {activity.type === 'reflection' && <ReflectionEditor config={activity.reflection || {prompts:[],allowEdit:true}} onChange={reflection => onChange({reflection})} />}
       <Field label="學習說明">
         <textarea value={activity.description} onChange={(e) => onChange({ description: e.target.value })} />
@@ -1096,7 +1105,7 @@ function ChapterActivityEditor({
     </details>
   );
 }
-function NewActivityDialog({ onCreate, onCancel }: { onCreate: (activity: Activity) => void; onCancel: () => void }) {
+function NewActivityDialog({ assignmentsOpen, onCreate, onCancel }: { assignmentsOpen: boolean; onCreate: (activity: Activity) => void; onCancel: () => void }) {
   const [phase, setPhase] = useState<Activity['phase'] | ''>('');
   const [type, setType] = useState<Activity['type']>('html');
   const [slug, setSlug] = useState('');
@@ -1108,7 +1117,8 @@ function NewActivityDialog({ onCreate, onCancel }: { onCreate: (activity: Activi
     onCreate({
       id: uid(), phase, type, description: '',
       ...(type === 'reflection' ? { reflection: reflectionTemplate() } : {}),
-      title: entry ? materialTitle(slug) : type === 'reflection' ? '課後反思' : '新活動',
+      ...(type === 'assignment' ? { assignment: assignmentTemplate() } : {}),
+      title: entry ? materialTitle(slug) : type === 'reflection' ? '課後反思' : type === 'assignment' ? '作業上傳' : '新活動',
       url: entry ? materialPageUrl(slug) : '',
       ...(entry ? { materialVersion: slug, tracking: entry.tracking, nodeTotal: entry.nodeTotal, questionTotal: entry.questionTotal } : {}),
       ...(required ? { required: required === 'true' } : {}),
@@ -1119,7 +1129,8 @@ function NewActivityDialog({ onCreate, onCancel }: { onCreate: (activity: Activi
     <p className="field-label">階段</p>
     <div className="phase-choices" role="radiogroup" aria-label="階段">{Object.entries(phases).map(([id, label]) => <button key={id} type="button" role="radio" aria-checked={phase === id} className={phase === id ? 'selected' : ''} onClick={() => { setPhase(id as Activity['phase']); setError(''); }}>{label}</button>)}</div>
     {error && <p className="error" role="alert">{error}</p>}
-    <Field label="類型"><select value={type} onChange={(e) => setType(e.target.value as Activity['type'])}><option value="html">互動教材（資訊圖表）</option><option value="youtube">YouTube 影片</option><option value="link">外部教材</option><option value="reflection">反思</option></select></Field>
+    <Field label="類型"><select value={type} onChange={(e) => setType(e.target.value as Activity['type'])}><option value="html">互動教材（資訊圖表）</option><option value="youtube">YouTube 影片</option><option value="link">外部教材</option><option value="reflection">反思</option><option value="assignment">作業上傳（照片／PDF）</option></select></Field>
+    {type === 'assignment' && !assignmentsOpen && <p className="notice warning" role="status">{ASSIGNMENTS_OFF_HINT}</p>}
     {type === 'html' && <Field label="資訊圖表"><select value={slug} onChange={(e) => setSlug(e.target.value)}><option value="">稍後再選／自訂網址</option>{Object.keys(MATERIAL_CATALOG).map((id) => <option key={id} value={id}>{materialTitle(id)}（{id}）</option>)}</select></Field>}
     <Field label="必做"><select value={required} onChange={(e) => setRequired(e.target.value)}><option value="">依活動類型（預設：{requiredLabel({ id: '', title: '', phase: 'before', url: '', description: '', type, tracking: type === 'html' && slug ? 'interactive' : undefined }).required ? '必做' : '選做'}）</option><option value="true">必做</option><option value="false">選做</option></select></Field>
     <div className="actions"><button className="primary" onClick={create}><Plus size={16} />建立</button></div>
@@ -1191,7 +1202,7 @@ export function CourseEditor(props: CourseEditorProps) {
     setBusy(true);
     try {
       const ready = reviewed || materialize();
-      for (const chapter of Object.values(chaptersOf(ready))) for (const a of chapter.activities) if (a.type === 'reflection') validateReflectionConfig(a.reflection);
+      for (const chapter of Object.values(chaptersOf(ready))) for (const a of chapter.activities) { if (a.type === 'reflection') validateReflectionConfig(a.reflection); if (a.type === 'assignment') validateAssignmentConfig(a.assignment); }
       const saved = await save(ready);
       setDraft(saved || ready);
       if (publish) {
@@ -1231,7 +1242,7 @@ export function CourseEditor(props: CourseEditorProps) {
   return <>
     <header className="pageheading"><div><span className="eyebrow">COURSE STUDIO</span><h1>課程與教材</h1><p>{isDirty ? '尚未保存' : '草稿已保存'} · 單元設定</p></div><div className="actions"><button onClick={newCourse}><Plus size={16} />新增課程</button><button disabled={busy} onClick={() => act()}>保存草稿</button><button className="primary" disabled={busy || publishedState.loading || !!publishedState.error} onClick={() => void prepareUpdate()}>更新到學生端</button></div></header>
     {updateConfirmation && <UpdateStudentDialog {...updateConfirmation} busy={busy} cancel={() => setUpdateConfirmation(undefined)} confirm={() => void act(true, updateConfirmation.draft)} />}
-    <section className="panel"><div className="formgrid"><Field label="課程名稱"><input value={draft.title} onChange={(e) => setDraft({ ...draft, title: e.target.value })} /></Field><Field label="學期"><input value={draft.term} onChange={(e) => setDraft({ ...draft, term: e.target.value })} /></Field><Field label="課程說明"><input value={draft.description} onChange={(e) => setDraft({ ...draft, description: e.target.value })} /></Field></div><fieldset><legend>課程功能（預設關閉；保存草稿即對學生生效，不需要更新到學生端）</legend>{(['assessments', 'teachingConsole', 'classroomInteraction', 'attendance', 'zuvioExams', 'zuvioMood', 'singleWindow', 'prescription'] as const).map((key, i) => <label className="check" key={key}><input type="checkbox" checked={draft.features?.[key] === true} onChange={e => setDraft({ ...draft, features: { ...draft.features, [key]: e.target.checked } })} />{['正式前後測', '授課控制台', '課堂互動', '點名', '試務中心', '課前情緒簽到', '帳號單一視窗（同一帳號只能開一個視窗）', '錯題處方籤（平台小考結算後）'][i]}</label>)}</fieldset>
+    <section className="panel"><div className="formgrid"><Field label="課程名稱"><input value={draft.title} onChange={(e) => setDraft({ ...draft, title: e.target.value })} /></Field><Field label="學期"><input value={draft.term} onChange={(e) => setDraft({ ...draft, term: e.target.value })} /></Field><Field label="課程說明"><input value={draft.description} onChange={(e) => setDraft({ ...draft, description: e.target.value })} /></Field></div><fieldset><legend>課程功能（預設關閉；保存草稿即對學生生效，不需要更新到學生端）</legend>{(['assessments', 'teachingConsole', 'classroomInteraction', 'attendance', 'zuvioExams', 'zuvioMood', 'singleWindow', 'prescription', 'assignments'] as const).map((key, i) => <label className="check" key={key}><input type="checkbox" checked={draft.features?.[key] === true} onChange={e => setDraft({ ...draft, features: { ...draft.features, [key]: e.target.checked } })} />{['正式前後測', '授課控制台', '課堂互動', '點名', '試務中心', '課前情緒簽到', '帳號單一視窗（同一帳號只能開一個視窗）', '錯題處方籤（平台小考結算後）', '作業上傳'][i]}</label>)}</fieldset>
       <fieldset><legend>教材閱讀加大（預設開啟）</legend><label className="check"><input type="checkbox" checked={draft.features?.readabilityOverlay !== false} onChange={e => setDraft({ ...draft, features: { ...draft.features, readabilityOverlay: e.target.checked } })} />閱讀加大</label><Field label="排除教材版本（每行一個 materialVersion）"><textarea key={draft.id} defaultValue={(draft.features?.readabilityOverlayExclusions || []).join('\n')} onBlur={e => setDraft({ ...draft, features: { ...draft.features, readabilityOverlayExclusions: [...new Set(e.target.value.split(/[,\n]/).map(s => s.trim()).filter(Boolean))] } })} /></Field></fieldset>
       {draft.features?.assessments && <div className="formgrid">{(['pretest', 'posttest'] as const).map(kind => <Field key={kind} label={kind === 'pretest' ? '前測來源題目 ID（逗號分隔，保存後同步題庫）' : '後測來源題目 ID（逗號分隔）'}><input value={(draft.assessmentSources?.[kind] || []).join(',')} onChange={e => setDraft({ ...draft, assessmentSources: { pretest: draft.assessmentSources?.pretest || [], posttest: draft.assessmentSources?.posttest || [], [kind]: e.target.value ? e.target.value.split(',').map(s => s.trim()) : [] } })} /></Field>)}</div>}
       <p className="muted">課程代碼：{draft.id}</p><div className="actions"><button onClick={() => preview(materialize(), true)}>保存並預覽草稿</button><button onClick={copyCourse}>複製課程</button><button onClick={archiveCourse}>封存課程</button><button disabled={deleting} onClick={deleteCourse}>刪除課程</button></div></section>
@@ -1252,6 +1263,7 @@ export function CourseEditor(props: CourseEditorProps) {
           {items.map(({ activity, index }, pos) => <ChapterActivityEditor
             key={activity.id}
             activity={activity}
+            assignmentsOpen={featureEnabled(draft, 'assignments')}
             initiallyOpen={activity.id === justAdded}
             onChange={(patch) => changeActivity(index, patch)}
             onPreview={() => preview(materialize(), true, units[0]?.id, activity.id)}
@@ -1262,7 +1274,7 @@ export function CourseEditor(props: CourseEditorProps) {
           />)}
         </section>)}
         {chapter.activities.length > 0 && <div className="actions"><button onClick={() => setAddingActivity(true)}><Plus size={16} />新增活動</button></div>}
-        {addingActivity && <NewActivityDialog onCancel={() => setAddingActivity(false)} onCreate={(activity) => { changeChapter({ activities: insertActivity(chapter.activities, activity) }); setJustAdded(activity.id); setAddingActivity(false); }} />}
+        {addingActivity && <NewActivityDialog assignmentsOpen={featureEnabled(draft, 'assignments')} onCancel={() => setAddingActivity(false)} onCreate={(activity) => { changeChapter({ activities: insertActivity(chapter.activities, activity) }); setJustAdded(activity.id); setAddingActivity(false); }} />}
         <hr /><h2>{(!!units[0] && isReviewUnit(units[0])) ? '複習考題目池' : '題目分類（來自 Sheet 次單元）'}</h2>{(!!units[0] && isReviewUnit(units[0])) ? (() => { const review = units[0].review!, changed = review.sourceUnitIds.filter((id) => draft.units.find((u) => u.id === id)?.bankVersion !== review.sourceVersions[id]); const sourceCounts = review.sourceUnitIds.map((id) => `${id} ${draft.units.find((u) => u.id === id)?.questionCount || 0} 題`); return <><p className="muted">題目池共 {sourceCounts.reduce((n, row) => n + Number(row.match(/(\d+) 題$/)?.[1] || 0), 0)} 題（{sourceCounts.join('、')}）；每次抽 {review.drawCount} 題，組卷於 {new Date(review.builtAt).toLocaleString()}。</p><p>{Object.entries(review.allocation).map(([id, n]) => `${id} 每次 ${n} 題`).join('、')}</p>{changed.length > 0 && <div className="notice warning"><strong>來源題庫已更新（{changed.join('、')}），題目池仍是組卷當時內容</strong><button onClick={() => void buildReview({ name: units[0].id, sources: review.sourceUnitIds, count: review.drawCount })}>依目前題庫重新組卷</button></div>}<div className="actions"><button onClick={() => { setReviewName(units[0].id); setReviewSources(review.sourceUnitIds); setReviewCount(review.drawCount); setReviewOpen(true); }}>修改來源與題數</button><button onClick={async () => { if (!confirm('確定刪除複習考？學生既有紀錄會保留。')) return; try { const removed = await api.call<any>('deleteReviewExam', { courseId: draft.id, expectedRevision:draft.revision ?? 0, name: units[0].id }); setDraft((d) => ({ ...d, revision:removed.revision ?? d.revision, units: d.units.filter((u) => u.id !== units[0].id), chapters: Object.fromEntries(Object.entries(d.chapters || {}).filter(([key]) => key !== units[0].id)), chapterOrder: (d.chapterOrder || []).filter((key) => key !== units[0].id), classUnits: Object.fromEntries(Object.entries(d.classUnits || {}).map(([cl, ids]) => [cl, ids.filter((id) => id !== units[0].id)])) })); setSelected(''); notify('已刪除複習考'); } catch (e) { notify((e as Error).message); } }}>刪除複習考</button></div></>; })() : <>
           <p className="muted">使用上移、下移調整本單元的題目分類順序。更新到學生端後生效。</p>
           <div className="classification-list">
@@ -1921,6 +1933,7 @@ export function ReportsPage({
         </div>
       </header>
       <ReflectionResults key={course.id} course={course} api={api} />
+      {featureEnabled(course, 'assignments') && <AssignmentResults key={'assignment-' + course.id} course={course} api={api} />}
       <section className="panel">
         <h2>完成度結算快照</h2>
         <p>快照依批次取得學生進度，完成時保留採集起訖時間。請在評分截止後結算。</p>
@@ -2014,7 +2027,7 @@ export function ReportsPage({
                             download(
                               '完成度結算.csv',
                               rows.map((r) => {
-                                const c = meta.course || course,
+                                const c = meta.course || withoutDisabledActivities(course, course.features),
                                   formulaVersion = meta.completionFormulaVersion || 1,
                                   n = completion(c, r.progress, formulaVersion);
                                 return {

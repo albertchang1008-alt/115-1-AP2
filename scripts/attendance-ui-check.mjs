@@ -206,6 +206,100 @@ try {
     } catch (e) { failures.push(`class-first: ${e.message.split('\n')[0]}`); }
     await context.close();
   }
+  // 隨機抽點與分組：桌機走完整流程；手機寬度檢查不溢出。
+  for (const width of [1280, 390]) {
+    const { page, context } = await open('admin-flow', '', 1, width, 844);
+    const fits = (what) => page.evaluate(() => [document.documentElement, ...document.querySelectorAll('dialog[open]')]
+      .every((el) => el.scrollWidth <= el.clientWidth)).then((ok) => assert(ok, `${what}不水平溢出`));
+    const shot = (name) => out && page.screenshot({ path: path.join(out, `ui-${name}-${width}.png`) });
+    try {
+      const dialog = page.getByRole('dialog');
+      const names = () => dialog.locator('.att-pick-result b').allTextContents();
+      await openClass(page);
+      await page.locator('button.att-record-link').filter({ hasText: '2026-11-16 09:10' }).click();
+      await page.getByRole('button', { name: '隨機抽點', exact: true }).click();
+      assert.equal(await dialog.getByLabel('抽法').count(), 0, '沒有分組時只抽學生');
+      const seen = [];
+      for (let i = 0; i < 5; i++) {
+        await dialog.getByRole('button', { name: i ? '再抽一次' : '開始抽' }).click();
+        seen.push(...(await names()));
+      }
+      assert.deepEqual([...seen].sort(), [4, 5, 6, 7, 8].map((n) => `示範學生 0${n}`), '只抽已到的人且不重複');
+      await dialog.getByText('都抽過了').waitFor();
+      assert(await dialog.getByRole('button', { name: '再抽一次' }).isDisabled());
+      await fits('抽點');
+      await shot('pick');
+      await dialog.getByRole('button', { name: '關閉' }).click();
+      await page.getByRole('button', { name: '← 班級紀錄' }).click();
+
+      await page.getByRole('button', { name: '分組', exact: true }).click();
+      await page.getByRole('option', { name: '今天已到（5 人）' }).waitFor({ state: 'attached' });
+      await page.getByLabel('每組最多幾人').last().fill('2');
+      await page.getByRole('button', { name: '隨機分組', exact: true }).click();
+      await page.getByRole('heading', { name: '已分組（3 組、5 人）' }).waitFor();
+      await page.getByRole('heading', { name: '未分組（3 人）' }).waitFor();
+      assert.equal(await page.evaluate(() => window.attendanceFixture.requests.some((r) => r.name === 'attendanceGroupsSave')), false, '儲存前只是預覽');
+      page.once('dialog', (d) => d.dismiss());
+      await page.getByRole('button', { name: '← 班級紀錄' }).click();
+      await page.getByRole('heading', { name: '已分組（3 組、5 人）' }).waitFor();
+      const ungrouped = page.getByRole('region', { name: '未分組' });
+      await ungrouped.getByRole('checkbox', { name: /示範學生 01/ }).check();
+      await page.getByLabel('移到').selectOption({ label: '新的一組' });
+      await page.getByRole('button', { name: '移動', exact: true }).click();
+      await page.getByRole('heading', { name: '已分組（4 組、6 人）' }).waitFor();
+      await page.getByLabel('第 4 個組的名稱').fill('遲到組');
+      await page.getByLabel('分組名稱', { exact: true }).fill('實驗課');
+      await page.getByRole('button', { name: '儲存', exact: true }).click();
+      await page.getByText('還沒儲存').waitFor({ state: 'detached' });
+      const sent = await page.evaluate(() => window.attendanceFixture.requests.find((r) => r.name === 'attendanceGroupsSave').data);
+      assert.equal(sent.name, '實驗課');
+      assert.deepEqual(sent.groups.map((g) => g.emails.length), [2, 2, 1, 1]);
+      assert.equal(sent.groups[3].name, '遲到組');
+      await fits('分組');
+      const low = await page.locator('.att-group-board :is(button, label), .att-group-move :is(button, select)').evaluateAll((els) => els.filter((el) => el.getBoundingClientRect().height < 44).length);
+      assert.equal(low, 0, '按鈕與勾選列至少 44px');
+      await shot('groups');
+      const file = page.waitForEvent('download');
+      await page.getByRole('button', { name: '下載 Excel' }).click();
+      const xlsx = fs.readFileSync(await (await file).path());
+      for (const text of ['遲到組', '未分組', '0990001']) assert(xlsx.includes(text), text);
+      await page.getByRole('button', { name: '投影分組' }).click();
+      assert.equal(await dialog.locator('.att-group-show section').count(), 4);
+      assert.equal(await dialog.getByText('0990001').count(), 0, '投影不顯示學號');
+      await fits('投影');
+      await shot('groups-show');
+      // 大班：13 組、每組 4 位三字姓名，桌機投影應自動縮到一頁放完。
+      if (width === 1280) assert(await dialog.evaluate((el) => {
+        const grid = el.querySelector('.att-group-show');
+        const card = '<section><h3>第 10 組</h3><p>' + '<span>王示範</span>'.repeat(4) + '</p></section>';
+        const before = grid.innerHTML;
+        grid.innerHTML = card.repeat(13);
+        window.dispatchEvent(new Event('resize'));
+        const ok = el.scrollHeight <= el.clientHeight;
+        grid.innerHTML = before;
+        window.dispatchEvent(new Event('resize'));
+        return ok;
+      }), '52 人投影一頁放完');
+      await dialog.getByRole('button', { name: '關閉' }).click();
+      await page.getByRole('button', { name: '隨機抽點', exact: true }).click();
+      await dialog.getByLabel('抽法').selectOption('each');
+      if (await dialog.getByRole('button', { name: '重新開始一輪' }).count()) await dialog.getByRole('button', { name: '重新開始一輪' }).click();
+      await dialog.getByRole('button', { name: '開始抽' }).click();
+      assert.equal((await names()).length, 3, '每組抽一人；整組未到的組不抽');
+      await dialog.getByLabel('抽法').selectOption('group');
+      await dialog.getByRole('button', { name: '開始抽' }).click();
+      assert.match(await dialog.locator('.att-pick-result em').textContent(), /^第 [123] 組$/);
+      await fits('抽一組');
+      await dialog.getByRole('button', { name: '關閉' }).click();
+      await page.getByRole('button', { name: '全部解散' }).click();
+      await page.getByRole('heading', { name: '未分組（8 人）' }).waitFor();
+      page.once('dialog', (d) => d.accept());
+      await page.getByRole('button', { name: '刪除這份分組' }).click();
+      await page.getByRole('button', { name: '刪除這份分組' }).waitFor({ state: 'detached' });
+      functionalChecks.push(`pick+groups@${width}: draw without repeats, preview, move, save, XLSX, projection, each/group draw, dissolve, delete`);
+    } catch (e) { failures.push(`pick+groups@${width}: ${e.message.split('\n').slice(0, 3).join(' ')}`); }
+    await context.close();
+  }
   {
     const { page, context } = await open('admin-live', '', 1, 1440, 900);
     try {

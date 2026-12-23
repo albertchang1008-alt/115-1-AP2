@@ -14,7 +14,7 @@ export type DraftOp =
   | {op:'updateActivity'; chapter:string; activityId:string; patch:Partial<Omit<Activity,'id'>>}
   | {op:'reorderActivities'; chapter:string; activityIds:string[]}
   | {op:'updateChapterSettings'; chapter:string; patch:Record<string,unknown>};
-const activityFields = ['title','type','phase','url','start','end','description','tracking','required','reflection','materialVersion','nodeTotal','questionTotal'];
+const activityFields = ['title','type','phase','url','start','end','description','tracking','required','reflection','assignment','materialVersion','nodeTotal','questionTotal'];
 const chapterFields = ['title','description','required','threshold','opensAt','dueAt'];
 function object(v: any) { return !!v && typeof v === 'object' && !Array.isArray(v); }
 function allowedKeys(value: any, keys: string[]) {

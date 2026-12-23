@@ -833,7 +833,7 @@ test('7 旗標關閉時全部 callable 拒絕，且不讀寫點名資料', async
     await assert.rejects(x.call(name, { token: 'a.1.b', code: '1234' }, x.student(1)), name);
   }
   assert.deepEqual([...x.db.docs.keys()].sort(), before);
-  assert.equal(callables.length, 22);
+  assert.equal(callables.length, 25);
 });
 
 test('試簽：不算點名、不留出缺席紀錄、可讓全班先登入', async () => {
@@ -1214,4 +1214,53 @@ test('#74 逾期清理：保留 180 天，清除該筆子集合及憑證，保�
   assert(!x.db.docs.has(`courses/${COURSE}/attendanceSecrets/${s.id}`));
   assert(x.db.docs.has(`courses/${COURSE}/attendance/${next.id}`));
   assert((await x.call('attendanceAuditLog', { sessionId: s.id })).rows.some(r => r.action === 'delete'));
+});
+
+test('分組：今天已到、儲存、版本衝突、刪除與權限', async () => {
+  const x = setup();
+  const get = () => x.call('attendanceGroups', { classId: 'A' });
+  const empty = await get();
+  assert.equal(empty.session, null);
+  assert.equal(empty.members.length, 5, '停用與別班的學生不列入');
+  assert(empty.members.every((m) => m.arrived === false));
+  const s = await x.start({ durationSec: 60 });
+  const token = (await live(x)).token;
+  await x.call('attendanceCheckIn', { token }, x.student(2));
+  assert.equal((await get()).session, null, '點名中還不算');
+  x.tick(70000); // 過期後讀取分組會先結束這次點名
+  const now = await get();
+  assert.equal(now.session.id, s.id);
+  assert.deepEqual(now.members.filter((m) => m.arrived).map((m) => m.email), ['s2@example.edu']);
+
+  const groups = [{ name: '第 1 組', emails: ['s1@example.edu', 's2@example.edu'] }];
+  const { set } = await x.call('attendanceGroupsSave', { classId: 'A', name: '實驗課', groups });
+  assert.equal(set.rev, 1);
+  await x.call('attendanceGroupsSave', { classId: 'A', name: '期末報告', groups: [] });
+  assert.deepEqual((await get()).sets.map((g) => g.name).sort(), ['實驗課', '期末報告']);
+  assert.deepEqual((await x.call('attendanceGroups', { classId: 'B' })).sets, []);
+  const edit = (extra) =>
+    x.reason(x.call('attendanceGroupsSave', { classId: 'A', setId: set.id, rev: 1, name: '改名', groups, ...extra }));
+  assert.equal(await edit({}), 'resolved');
+  assert.equal(await edit({}), 'failed-precondition', '舊版本不能蓋掉新版本');
+  assert.equal(await edit({ rev: 2, classId: 'B', groups: [] }), 'not-found');
+  assert.equal(await edit({ rev: 2, groups: [{ name: '1', emails: ['s6@example.edu'] }] }), 'invalid-argument');
+  assert.equal(await edit({ rev: 2, setId: '../x' }), 'invalid-argument');
+  assert.equal(await x.reason(x.call('attendanceGroups', {})), 'invalid-argument');
+  assert.equal(await x.reason(x.call('attendanceGroupsDelete', { classId: 'B', setId: set.id })), 'not-found');
+  await x.call('attendanceGroupsDelete', { classId: 'A', setId: set.id });
+  assert.deepEqual((await get()).sets.map((g) => g.name), ['期末報告']);
+  for (const [name, data] of [
+    ['attendanceGroups', { classId: 'A' }],
+    ['attendanceGroupsSave', { classId: 'A', name: 'x', groups: [] }],
+    ['attendanceGroupsDelete', { classId: 'A', setId: set.id }],
+  ])
+    assert.notEqual(await x.reason(x.call(name, data, x.student(1))), 'resolved', '學生不能使用 ' + name);
+});
+test('分組：每班份數有上限', async () => {
+  const x = setup();
+  for (let i = 0; i < 30; i++)
+    await x.call('attendanceGroupsSave', { classId: 'A', name: '分組' + i, groups: [] });
+  const more = (classId) => x.reason(x.call('attendanceGroupsSave', { classId, name: '再一份', groups: [] }));
+  assert.equal(await more('A'), 'failed-precondition');
+  assert.equal(await more('B'), 'resolved');
 });

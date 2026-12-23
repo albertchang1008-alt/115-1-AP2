@@ -1,6 +1,7 @@
 import { Course, safeId, safeCode, chaptersOf, youtubeId, materialUrl as validMaterialUrl } from './model';
 import { featureNames } from './features';
 import { validateReflectionConfig } from './reflection';
+import { validateAssignmentConfig } from './assignment';
 function fail(message: string): never { throw Error(message); }
 function code(v: unknown) { if (typeof v !== 'string' || !safeCode(v)) fail('識別碼格式錯誤'); return v as string; }
 function id(v: unknown) { if (typeof v !== 'string' || !safeId(v)) fail('識別碼格式錯誤'); return v as string; }
@@ -54,7 +55,7 @@ export function validateCourseDraft(course: Course) {
       activityIds.add(a.id);
       if (
         !['before', 'during', 'after'].includes(a.phase) ||
-        !['html', 'youtube', 'link', 'quiz', 'reflection'].includes(a.type)
+        !['html', 'youtube', 'link', 'quiz', 'reflection', 'assignment'].includes(a.type)
       )
         fail('活動類型錯誤');
       if (
@@ -66,6 +67,7 @@ export function validateCourseDraft(course: Course) {
       )
         fail('YouTube 連結或片段時間無效');
       if (a.type === 'reflection') { try { a.reflection = validateReflectionConfig(a.reflection); delete a.tracking; } catch (e) { fail((e as Error).message); } }
+      if (a.type === 'assignment') { try { a.assignment = validateAssignmentConfig(a.assignment); delete a.tracking; } catch (e) { fail((e as Error).message); } }
       if (a.tracking && !['reading', 'interactive'].includes(a.tracking)) fail('教材紀錄方式無效');
       if (a.required !== undefined && typeof a.required !== 'boolean') fail('活動必做設定無效');
       if (a.materialVersion) id(a.materialVersion);
@@ -87,9 +89,10 @@ export function validateCourseDraft(course: Course) {
       id(a.id);
       if (activityIds.has(a.id)) fail('活動 ID 重複');
       activityIds.add(a.id);
-      if (!a.title?.trim() || !['before', 'during', 'after'].includes(a.phase) || !['html', 'youtube', 'link', 'quiz', 'reflection'].includes(a.type)) fail('活動類型錯誤');
+      if (!a.title?.trim() || !['before', 'during', 'after'].includes(a.phase) || !['html', 'youtube', 'link', 'quiz', 'reflection', 'assignment'].includes(a.type)) fail('活動類型錯誤');
       if (a.type === 'youtube' && (!youtubeId(a.url) || !Number.isFinite(a.start || 0) || (a.start || 0) < 0 || (a.end !== undefined && (!Number.isFinite(a.end) || a.end <= (a.start || 0))))) fail('YouTube 連結或片段時間無效');
       if (a.type === 'reflection') { try { a.reflection = validateReflectionConfig(a.reflection); delete a.tracking; } catch (e) { fail((e as Error).message); } }
+      if (a.type === 'assignment') { try { a.assignment = validateAssignmentConfig(a.assignment); delete a.tracking; } catch (e) { fail((e as Error).message); } }
       if (a.tracking && !['reading', 'interactive'].includes(a.tracking)) fail('教材紀錄方式無效');
       if (a.required !== undefined && typeof a.required !== 'boolean') fail('活動必做設定無效');
       if (a.materialVersion) id(a.materialVersion);

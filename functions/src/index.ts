@@ -16,6 +16,8 @@ import { createTeachingHandlers } from './teaching';
 import { createAssessmentHandlers, assertPracticeBank, storeAssessmentSources } from './assessments';
 import { createZuvioHandlers } from './zuvioExams';
 import { createPrescriptionHandlers } from './prescription';
+import { completionCourse } from './features';
+import { createAssignmentHandlers, AssignmentBucket } from './assignments';
 import { appendWrongCarry, wrongCarryDrop, CarryResult } from '../../shared/wrongCarry';
 import { parseRosterSheet, parseBankSheet, looksLikeBankSheet } from '../../shared/sheets';
 import { validEvent, type LearningEvent } from '../../shared/learning';
@@ -831,6 +833,7 @@ export const saveActivity = onCall('saveActivity', options, async (req) => {
     fail('活動資料無效');
   const activity = activityOwner.activities.find((a: any) => a.id === activityId);
   if (activity?.type === 'reflection') fail('反思需填寫並送出，不能直接標記完成');
+  if (activity?.type === 'assignment') fail('作業需上傳檔案並送出，不能直接標記完成');
   if (activity?.tracking === 'interactive') fail('互動教材需由事件回報通關');
   const ref = db.doc(`courses/${req.data.courseId}/progress/${p.uid}`);
   await ref.set(
@@ -1131,7 +1134,7 @@ export const getCompletion = onCall('getCompletion', options, async (req) => {
       };
     }),
   );
-  return { course: c.published, rows, next: roster.size === 50 ? roster.docs.at(-1)!.data().studentId : null };
+  return { course: completionCourse(c), rows, next: roster.size === 50 ? roster.docs.at(-1)!.data().studentId : null };
 });
 export const createSnapshot = onCall('createSnapshot', options, async (req) => {
   const { c, p } = await access(req, req.data.courseId, true);
@@ -1144,7 +1147,7 @@ export const createSnapshot = onCall('createSnapshot', options, async (req) => {
       classId: req.data.classId,
       createdBy: p.uid,
       createdAt: Date.now(),
-      course: forClass(c.published || c.draft, req.data.classId),
+      course: forClass(completionCourse(c), req.data.classId),
       completionFormulaVersion: CURRENT_COMPLETION_FORMULA_VERSION,
       status: 'preparing',
     });
@@ -1676,4 +1679,9 @@ export const {
   prescriptionOpen, prescriptionList, prescriptionGet, prescriptionCopied, prescriptionSubmit,
   prescriptionTeacherList, prescriptionTeacherBatchGet,
 } = createPrescriptionHandlers(db, classroomAccess, options);
-export const { attendanceClassCards, attendanceDeleteSession, attendanceRestoreSession, attendancePurgeDeleted, attendanceStart, attendanceControl, attendanceReopen, attendanceLive, attendanceCheckIn, attendanceCurrent, attendanceMine, attendanceSessions, attendanceRoster, attendanceSetStatus, attendanceBackfill, attendanceSummary, attendanceAuditLog, attendanceExport, attendanceMailConfig, attendanceConfirm, attendanceNotifyDrafts, attendanceMarkNotified, attendanceUndoNotified } = createAttendanceHandlers(db, classroomAccess, options);
+export const { attendanceClassCards, attendanceDeleteSession, attendanceRestoreSession, attendancePurgeDeleted, attendanceStart, attendanceControl, attendanceReopen, attendanceLive, attendanceCheckIn, attendanceCurrent, attendanceMine, attendanceSessions, attendanceRoster, attendanceSetStatus, attendanceBackfill, attendanceSummary, attendanceGroups, attendanceGroupsSave, attendanceGroupsDelete, attendanceAuditLog, attendanceExport, attendanceMailConfig, attendanceConfirm, attendanceNotifyDrafts, attendanceMarkNotified, attendanceUndoNotified } = createAttendanceHandlers(db, classroomAccess, options);
+/** 作業上傳 P1；測試可用 assignmentHandlersFor 注入記憶體 Storage。 */
+export function assignmentHandlersFor(bucket: () => AssignmentBucket) {
+  return createAssignmentHandlers(db, access, enrollmentRef, rosterQuery, options, bucket);
+}
+export const { submitAssignment, getMyAssignment, getAssignmentSubmissions, assignmentFileUrl, assignmentFileContent } = assignmentHandlersFor(() => getStorage().bucket() as unknown as AssignmentBucket);

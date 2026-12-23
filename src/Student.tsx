@@ -1,16 +1,18 @@
 import { registerPendingSync, useAutoUpdateWhitelist, useUpdateProtection } from './updateActivity';
 import { ANSWER_INTEGRITY, integrityApplies, classifyAttemptIntegrity } from '../shared/answerIntegrity';
 import { useLeaveTracking, LeaveTrackingNotice } from './LeaveTracking';
-import { featureEnabled } from '../shared/features';
+import { featureEnabled, withoutDisabledActivities } from '../shared/features';
 import { researchBridge } from './ResearchBridge';
 import { ReflectionPage } from './ReflectionPage';
+import { AssignmentPage } from './AssignmentPage';
+import { storageUploader } from './assignmentUpload';
 import { StudentAssessments } from './Assessments';
 import { MixedScopeCard, MixedPractice } from './MixedPractice';
 import { selectPracticeRows } from '../shared/practice';
 import { Flashcards, UnitWrongPractice } from './PracticeModes';
 import { QuestionImage, Explanations, ExplanationText } from './QuestionContent';
 import { AnswerReviewCard, YourAnswerLine } from './AnswerReview';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   CheckCircle2,
@@ -32,6 +34,7 @@ import {
   Image as ImageIcon,
   ExternalLink,
   ListChecks,
+  Upload,
 } from 'lucide-react';
 import {
   Course,
@@ -90,7 +93,7 @@ type Props = {
 };
 export default function Student({
   api,
-  course,
+  course: fullCourse,
   uid,
   preview = false,
   classLabel = '',
@@ -99,6 +102,8 @@ export default function Student({
   sim = 'none',
   notify,
 }: Props) {
+  // 作業上傳關閉時，作業活動不顯示也不計完成度；fullCourse 只用來辨認「直接開啟未開放的作業」。
+  const course = useMemo(() => withoutDisabledActivities(fullCourse, fullCourse.features), [fullCourse]);
   const [progressLoad, setProgressLoad] = useState({ ready: false, error: '', retry: 0 });
   const [progress, setProgress] = useState<Progress>(emptyProgress()),
     [unitId, setUnitId] = useState(initialUnit || ''),
@@ -157,13 +162,17 @@ export default function Student({
   const chapter = selectedChapterName ? chaptersOf(course)[selectedChapterName] : undefined;
   const chapterUnits = selectedChapterName ? course.units.filter((u) => chapterName(u) === selectedChapterName) : [];
   const activity = chapter?.activities.find((a) => a.id === activityId);
+  const closedAssignment = !activity && activityId ? chaptersOf(fullCourse)[selectedChapterName]?.activities.find((a) => a.id === activityId && a.type === 'assignment') : undefined;
+  // 關閉作業後沒有任何活動與題庫的單元，不放在首頁，也不會被當成已完成。
+  const hasContent = ({ name, chapter, units }: ReturnType<typeof orderedChapters>[number]) =>
+    chapter.activities.length > 0 || units.some((u) => !!u.bankVersion) || !chaptersOf(fullCourse)[name]?.activities.length;
   useAutoUpdateWhitelist(!preview && !api.preview && !activityId && !activity && !taking, course.id);
   const ratio = completion(course, progress);
   const currentUnits = course.units.filter((u) => unitVisibility(u) === 'current');
   const archivedUnits = course.units.filter((u) => unitVisibility(u) === 'archived');
-  const currentChapters = orderedChapters(course).filter(({ units }) => units.some((u) => unitVisibility(u) === 'current'));
+  const currentChapters = orderedChapters(course).filter(({ units }) => units.some((u) => unitVisibility(u) === 'current')).filter(hasContent);
   const examOnly = !!course.enrollmentClassId && isExamOnlyClass(course, course.enrollmentClassId);
-  const archivedChapters = orderedChapters(course).filter(({ units }) => units.length > 0 && units.every((u) => unitVisibility(u) === 'archived'));
+  const archivedChapters = orderedChapters(course).filter(({ units }) => units.length > 0 && units.every((u) => unitVisibility(u) === 'archived')).filter(hasContent);
   const chapterProgress = currentChapters.map(({ name, chapter, units }) => ({ name, chapter, units, summary: summarizeUnit({ ...chapter, id: name, bankVersion: '', categories: units, activityOwnerKey: `chapter:${name}` } as any, progress) }));
   const requiredProgress = chapterProgress.filter((x) => x.chapter.required);
   const optionalProgress = chapterProgress.filter((x) => !x.chapter.required);
@@ -438,11 +447,15 @@ export default function Student({
   }
   if (activityId.startsWith('__mixed_')) return <><StudentSettings /><MixedPractice key={activityId} api={api} course={course} progress={progress} uid={uid} selectedIds={mixedIds} mode={activityId.split('_')[3] as any} count={Number(activityId.split('_')[4])} onProgress={setProgress} onBack={() => route()} /></>;
   if (unit && activityId === '__wrongcards') return <><StudentSettings /><UnitWrongPractice api={api} course={course} unit={unit} progress={progress} onProgress={setProgress} onBack={() => route(`/unit/${encodeURIComponent(unit.id)}?tab=practice`)} /></>;
+  if (closedAssignment && unit)
+    return <><StudentSettings /><main className="assignment-page"><header className="sectionhead"><div><span className="eyebrow">作業上傳</span><h1>{closedAssignment.title}</h1></div></header><p role="status">老師目前沒有開放作業上傳</p><button onClick={() => route(`/unit/${encodeURIComponent(unit.id)}?tab=${phaseTab(closedAssignment.phase)}`)}>返回單元</button></main></>;
   // 等待雲端進度，避免直接重整活動路由時播放器先用 0 秒建立。
   if (activity && unit && chapter && !progressLoad.ready)
     return <><StudentSettings /><main><p role={progressLoad.error ? 'alert' : 'status'}>{progressLoad.error ? '無法載入學習紀錄，請重試。' : '正在載入學習紀錄…'}</p>{progressLoad.error && <button onClick={() => setProgressLoad(s => ({ ...s, retry: s.retry + 1 }))}>重新載入</button>}<button onClick={() => route(`/unit/${encodeURIComponent(unit.id)}?tab=${phaseTab(activity.phase)}`)}>返回單元</button></main></>;
   if (activity?.type === 'reflection' && unit && chapter)
     return <><StudentSettings /><ReflectionPage key={course.id + selectedChapterName + activity.id} course={course} chapterId={selectedChapterName} dueAt={chapter.dueAt} activity={activity} api={preview ? { ...api, preview: true } : api} uid={uid} onProgress={setProgress} onBack={() => route(`/unit/${encodeURIComponent(unit.id)}?tab=${phaseTab(activity.phase)}`)} /></>;
+  if (activity?.type === 'assignment' && unit && chapter)
+    return <><StudentSettings /><AssignmentPage key={course.id + selectedChapterName + activity.id} course={course} chapterId={selectedChapterName} activity={activity} api={preview ? { ...api, preview: true } : api} uid={uid} uploader={storageUploader} onProgress={setProgress} onBack={() => route(`/unit/${encodeURIComponent(unit.id)}?tab=${phaseTab(activity.phase)}`)} /></>;
   if (activity && unit && chapter)
     return <><StudentSettings /><ReadingPage course={course} unit={unit} chapterName={selectedChapterName} activity={activity} api={api} uid={uid} progress={progress} onSave={saveActivity} onBack={() => route(`/unit/${encodeURIComponent(unit.id)}?tab=${phaseTab(activity.phase)}`)} /></>;
   if (taking && unit && mode === 'flashcard') return <><StudentSettings /><Flashcards api={api} courseId={course.id} rows={questions.map(q => ({q,unit}))} onBack={() => {setTaking(false);route(`/unit/${encodeURIComponent(unit.id)}?tab=practice`);}} onPractice={() => {setTaking(false);route(`/unit/${encodeURIComponent(unit.id)}/quiz?mode=draw&n=10`);void start('quiz',10,unit);}} /></>;
@@ -508,7 +521,7 @@ export default function Student({
           {currentUnits.some((u) => !isReviewUnit(u)) && <MixedScopeCard key={`${course.id}:${uid}`} course={course} progress={progress} uid={uid} onStart={(m,n,ids)=>{setMixedIds(ids);route(`/mixed?n=${n}&mode=${m}`);}} />}
           {requiredProgress.length ? <section><h2>必做單元</h2><div className="progress-unit-list">{requiredProgress.map((row, i) => <ProgressUnitCard key={row.name} index={i + 1} row={row} progress={progress} route={route} studentName={preview ? '預覽學生' : course.studentName || ''} />)}</div></section> : null}
           {optionalProgress.length ? <section><h2>選看單元・不計完成度</h2><div className="progress-unit-list optional-units">{optionalProgress.map((row, i) => <ProgressUnitCard key={row.name} index={i + 1} row={row} progress={progress} route={route} studentName={preview ? '預覽學生' : course.studentName || ''} />)}</div></section> : null}
-          {!currentUnits.length && <section className="panel empty"><h2>{examOnly ? '這個班級只有考試，沒有教材' : '老師尚未開放新的單元'}</h2>{examOnly && <p style={{ fontSize: 'calc(18px * max(1, var(--font-scale, 1)))' }}>考試會出現在這一頁最上方。</p>}</section>}
+          {!currentChapters.length && <section className="panel empty"><h2>{examOnly ? '這個班級只有考試，沒有教材' : '老師尚未開放新的單元'}</h2>{examOnly && <p style={{ fontSize: 'calc(18px * max(1, var(--font-scale, 1)))' }}>考試會出現在這一頁最上方。</p>}</section>}
           {!!archivedChapters.length && <details className="panel" open={archiveOpen} onToggle={(e) => setArchiveOpen((e.target as HTMLDetailsElement).open)}><summary>已考完的單元（{archivedChapters.length}）</summary><div className="unitgrid">{archivedChapters.map(({ name, chapter, units }, i) => { const state = chapterCompletion(course, name, progress); return <button className="unitcard" key={name} onClick={() => route(itemRoute(units[0].id))}><span className="unitnumber">{String(i + 1).padStart(2, '0')}</span><div><span className={'badge ' + (state.done ? 'green' : '')}>{state.done ? '已完成' : '尚未完成'}</span><h3>{chapter.title}</h3><p>{units[0]?.archiveLabel || '其他'}</p></div></button>; })}</div></details>}
         </>
       ) : chapter ? (() => {
@@ -634,7 +647,7 @@ export function resolveUnitTab(
 }
 function ActivityCard({ ownerKey, activity, progress, onOpen }: { ownerKey: string; activity: any; progress: Progress; onOpen: () => void }) {
   const done = !!progress.activities[`${ownerKey}_${activity.id}`]?.completed;
-  const label = activity.type === 'youtube' ? (isRequiredActivity(activity) ? '必做' : '選看') : activity.type === 'reflection' ? (isRequiredActivity(activity) ? '必做' : '選做') : isRequiredActivity(activity) ? '必做' : activity.type === 'quiz' ? '計入成績' : '活動';
+  const label = activity.type === 'youtube' ? (isRequiredActivity(activity) ? '必做' : '選看') : activity.type === 'reflection' || activity.type === 'assignment' ? (isRequiredActivity(activity) ? '必做' : '選做') : isRequiredActivity(activity) ? '必做' : activity.type === 'quiz' ? '計入成績' : '活動';
   const state = done ? '已完成' : activity.type === 'youtube' ? (progress.activities[`${ownerKey}_${activity.id}`]?.position ? '看過部分' : '未看') : '未開始';
   const contentTypes = {
     youtube: { label: 'YouTube 影片', Icon: YoutubeIcon },
@@ -645,7 +658,7 @@ function ActivityCard({ ownerKey, activity, progress, onOpen }: { ownerKey: stri
   // 一般閱讀的 HTML 沒有闖關與診斷，不能標成互動資訊圖表，否則學生點開會落差。
   const contentType = activity.type === 'html' && activity.tracking !== 'interactive'
     ? { label: '閱讀教材', Icon: BookOpen }
-    : activity.type === 'reflection' ? { label: '反思', Icon: BookOpen } : contentTypes[activity.type as keyof typeof contentTypes] || contentTypes.link;
+    : activity.type === 'reflection' ? { label: '反思', Icon: BookOpen } : activity.type === 'assignment' ? { label: '作業上傳', Icon: Upload } : contentTypes[activity.type as keyof typeof contentTypes] || contentTypes.link;
   return <button className="activitycard" onClick={onOpen} aria-label={`${activity.title}，${contentType.label}，${label}，${state}`}><div className="activitycard-tags"><span className="activity-type"><contentType.Icon size={15} aria-hidden="true" />{contentType.label}</span><span className="badge">{label}</span></div><h3>{activity.title}</h3>{activity.description && activity.description !== activity.title && <p>{activity.description}</p>}<footer>{done ? <><CheckCircle2 size={16} /> 已完成</> : <><BookOpen size={16} /> {state}</>}</footer></button>;
 }
 export function ProgressUnitCard({ index, row, progress, route, studentName = '' }: { index: number; row: { name: string; chapter: Chapter; units: Unit[]; summary: UnitProgressSummary }; progress: Progress; route: (path?: string) => void; studentName?: string }) {

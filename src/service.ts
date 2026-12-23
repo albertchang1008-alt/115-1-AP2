@@ -1,4 +1,5 @@
 import { classifyAttemptIntegrity } from '../shared/answerIntegrity';
+import { withoutDisabledActivities } from '../shared/features';
 import { courseRevision, assertExpectedRevision } from '../shared/courseDraft';
 import { initializeApp } from 'firebase/app';
 import {
@@ -38,6 +39,8 @@ const app = configured
       appId: env.VITE_FIREBASE_APP_ID,
     })
   : null;
+export const firebaseApp = app;
+export const useEmulators = env.VITE_USE_EMULATORS === 'true';
 export const auth = app ? getAuth(app) : null;
 export const firestore = app ? getFirestore(app) : null;
 const functions = app ? getFunctions(app, env.VITE_FUNCTIONS_REGION || 'asia-east1') : null;
@@ -337,6 +340,14 @@ export function memoryApi(initial = sampleCourse(), bank: Question[] = sampleQue
           result = {rows:[],missing:[],rosterCount:0,choiceCounts:[]}; break;
         case 'saveReflection':
           throw Error('教師預覽不寫入正式反思或進度');
+        case 'getMyAssignment':
+          result = { response: null, window: 'open', now: Date.now() }; break;
+        case 'getAssignmentSubmissions':
+          result = { rows: [], counts: { submitted: 0, late: 0, missing: 0, roster: 0 }, unlisted: 0 }; break;
+        case 'submitAssignment':
+        case 'assignmentFileContent':
+        case 'assignmentFileUrl':
+          throw Error('教師預覽不上傳或讀取學生作業');
         case 'saveActivity':
           progress.activities[(d.chapterName ? `chapter:${d.chapterName}` : d.unitId) + '_' + d.activityId] = {
             position: d.position,
@@ -355,7 +366,7 @@ export function memoryApi(initial = sampleCourse(), bank: Question[] = sampleQue
           result = { rows: roster.filter((r) => r.classId === d.classId), next: null };
           break;
         case 'getCompletion':
-          result = { course: published, rows: roster.filter((r) => r.classId === d.classId).map((r) => ({ ...r, progress: emptyProgress() })), next: null };
+          result = { course: withoutDisabledActivities(published, draft.features), rows: roster.filter((r) => r.classId === d.classId).map((r) => ({ ...r, progress: emptyProgress() })), next: null };
           break;
         case 'updateReports':
           for (const a of attempts.filter((a) => !a.processed)) {
@@ -385,7 +396,7 @@ export function memoryApi(initial = sampleCourse(), bank: Question[] = sampleQue
             id: d.snapshotId,
             createdAt: Date.now(),
             status: 'complete',
-            course: published,
+            course: withoutDisabledActivities(published, draft.features),
             completionFormulaVersion: 2,
             rows: roster.map((r) => ({ ...r, progress: emptyProgress() })),
           });

@@ -16,12 +16,13 @@ import { classCompletionSummary } from '../../shared/completionBoard';
 import { emptyTiming, addTiming } from '../../shared/timingStats';
 import { isTestClass } from '../../shared/answerIntegrity';
 import { taipeiDay, dayStart } from '../../shared/usageStats';
+import { completionCourse } from './features';
 import { statsRoster, progressRows, statsHash } from './statsRoster';
 import { writeUsageDay, millis } from './usageStats';
 export const completionRef = (db: Firestore, cid: string, cl: string) =>
   db.doc(`courses/${cid}/completionDaily/${encodeURIComponent(cl)}`);
 export const completionStamp = (c: any) =>
-  statsHash([c.published, c.rosterVersion, c.rosterUpdatedAt || 0]);
+  statsHash([completionCourse(c), c.rosterVersion, c.rosterUpdatedAt || 0]);
 export async function readPages(factory: () => any, max: number, pageSize = 500) {
   const docs: any[] = [];
   let after = '';
@@ -50,7 +51,8 @@ export async function buildCompletion(
   const roster = await statsRoster(db, rosterQuery, cid, c, cl, refresh),
     students = roster.students,
     ps = await progressRows(db, cid, students),
-    course = forClass(c.published, cl),
+    published = completionCourse(c),
+    course = forClass(published, cl),
     now = Date.now();
   const rows = (roster.rows || students).map((s: any) => ({
     ...s,
@@ -58,7 +60,7 @@ export async function buildCompletion(
     enabled: true,
     progress: ps.get(s.uid) || { units: {}, activities: {} },
   }));
-  const board = classCompletionSummary(c.published, cl, rows, now),
+  const board = classCompletionSummary(published, cl, rows, now),
     chapters = orderedChapters(course).map(({ name }) => ({
       chapterId: name,
       completed: 0,
