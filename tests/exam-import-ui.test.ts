@@ -5,6 +5,8 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { buildSync } from 'esbuild';
 import { chromium } from 'playwright';
+import { carryImages } from '../src/ExamImport';
+import { TEMPLATE_HEADERS, parseExamRows } from '../shared/examImport';
 
 function assets() {
   const files = buildSync({
@@ -202,4 +204,16 @@ test('匯入 CSV 題目：範本下載、錯誤訊息、預覽、建立、重送
     await browser.close();
     server.close();
   }
+});
+
+test('重新上傳時只接回對得準的圖片，不會配到別組情境', () => {
+  const parse = (...rows: [string, string][]) => parseExamRows([TEMPLATE_HEADERS, ...rows.map(([scene, text], i) => [String(i + 1), scene, text, '', '', '', '', '對', ''])]).questions;
+  const image = (data: string) => ({ data, width: 1, height: 1 });
+  const carried = (...args: Parameters<typeof carryImages>) => [...carryImages(...args)].map(([scene, m]) => [scene, m.data]);
+  const same = parse(['請看下圖', '題甲'], ['同上', '題乙'], ['請看下圖', '題丙']);
+  assert.deepEqual(carried(same, new Map([[1, image('B')]]), same), [[1, 'B']], '前一組同文、沒有圖，不能搶走後一組的圖');
+  assert.deepEqual(carried(same, new Map([[0, image('A')], [1, image('B')]]), parse(['請看下圖', '題丙'], ['請看下圖', '題甲'], ['同上', '題乙'])), [[0, 'B'], [1, 'A']], '組別對調，圖片跟著題目');
+  assert.deepEqual(carried(same, new Map([[0, image('A')], [1, image('B')]]), parse(['請看下圖', '題甲改'], ['同上', '題乙'], ['請看下圖', '題丙'])), [[1, 'B']], '同文又改過題目的那組要重加');
+  assert.deepEqual(carried(same, new Map([[0, image('A')], [1, image('B')]]), parse(['請看下圖', '新題'])), [], '刪到只剩一組也不亂接');
+  assert.deepEqual(carried(parse(['景一', '題甲'], ['景二', '題乙']), new Map([[1, image('B')]]), parse(['新景', '新題'], ['景一', '題甲'], ['景二', '題乙改'])), [[2, 'B']], '文字獨特的情境改題目、換位置都接得回');
 });

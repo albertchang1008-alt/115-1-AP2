@@ -13,16 +13,27 @@ import type { ZuvioApi } from './zuvioApi';
 const MAX_FILE = 5 * 1024 * 1024;
 type PickedImage = Omit<SceneUpload, 'scene'>;
 
-/** 改好檔案重新上傳時，情境文字沒變的圖片留著，不必重加。 */
-function carryImages(before: ImportResult['questions'], images: Map<number, PickedImage>, after: ImportResult['questions']) {
-  const left = new Map(images);
+/**
+ * 改好檔案重新上傳時，把圖片接回原本的情境，不必重加。
+ * 只接對得準的：情境文字在新舊檔都只出現一次，或（例如好幾組都寫「請看下圖」時）連同組題目都一字不差。
+ * 對不準就不接，由老師重加，避免圖片配到別組題目。
+ */
+export function carryImages(before: ImportResult['questions'], images: Map<number, PickedImage>, after: ImportResult['questions']) {
+  const groups = (qs: ImportResult['questions']) => {
+    const byScene = new Map<number, { passage: string; full: string }>();
+    for (const q of qs) {
+      if (q.scene === undefined) continue;
+      byScene.set(q.scene, { passage: q.passage, full: (byScene.get(q.scene)?.full ?? q.passage) + '\n\n' + q.text });
+    }
+    return [...byScene].map(([scene, g]) => ({ scene, ...g }));
+  };
+  const old = groups(before), next = groups(after);
   const out = new Map<number, PickedImage>();
-  for (const q of after) {
-    if (q.scene === undefined || out.has(q.scene)) continue;
-    const old = before.find((b) => b.scene !== undefined && left.has(b.scene) && b.passage === q.passage);
-    if (!old) continue;
-    out.set(q.scene, left.get(old.scene!)!);
-    left.delete(old.scene!);
+  for (const g of next) {
+    const match = (['passage', 'full'] as const).map((k) => [old.filter((o) => o[k] === g[k]), next.filter((n) => n[k] === g[k])])
+      .find(([a, b]) => a.length === 1 && b.length === 1)?.[0][0];
+    const image = match && images.get(match.scene);
+    if (image) out.set(g.scene, image);
   }
   return out;
 }
