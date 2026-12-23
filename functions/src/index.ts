@@ -59,6 +59,7 @@ import {
   aggregate,
   youtubeId,
   forClass,
+  isExamOnlyClass,
   CURRENT_COMPLETION_FORMULA_VERSION,
   UnitVisibility,
   unitVisibility,
@@ -284,7 +285,9 @@ export const publishCourse = onCall('publishCourse', options, async (req) => {
   const course = c.draft as Course;
   if (!course.classIds.length || !course.units.length) fail('發布前請建立班級與單元');
   for (const cl of course.classIds) {
-    if (!forClass(course, cl).units.length) fail(`班級 ${cl} 尚未勾選單元`);
+    if (forClass(course, cl).units.length) continue;
+    if (!isExamOnlyClass(course, cl)) fail(`班級 ${cl} 勾選的單元都還沒開放`);
+    if (!courseFeaturesFromRecord(c).zuvioExams) fail(`班級 ${cl} 尚未勾選單元`);
   }
   const usedUnits = course.units.filter((u) => course.classIds.some((cl) => forClass(course, cl).units.some((x) => x.id === u.id)));
   for (const u of usedUnits) {

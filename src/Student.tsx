@@ -66,6 +66,7 @@ import {
   isReviewUnit,
   isOverdue,
   drawReviewQuestions,
+  isExamOnlyClass,
   isRequiredActivity,
   summarizeUnit,
   UnitProgressSummary,
@@ -164,6 +165,7 @@ export default function Student({
   const currentUnits = course.units.filter((u) => unitVisibility(u) === 'current');
   const archivedUnits = course.units.filter((u) => unitVisibility(u) === 'archived');
   const currentChapters = orderedChapters(course).filter(({ units }) => units.some((u) => unitVisibility(u) === 'current'));
+  const examOnly = !!course.enrollmentClassId && isExamOnlyClass(course, course.enrollmentClassId);
   const archivedChapters = orderedChapters(course).filter(({ units }) => units.length > 0 && units.every((u) => unitVisibility(u) === 'archived'));
   const chapterProgress = currentChapters.map(({ name, chapter, units }) => ({ name, chapter, units, summary: summarizeUnit({ ...chapter, id: name, bankVersion: '', categories: units, activityOwnerKey: `chapter:${name}` } as any, progress) }));
   const requiredProgress = chapterProgress.filter((x) => x.chapter.required);
@@ -468,7 +470,7 @@ export default function Student({
         <><MakeupInbox courseId={course.id} />
         <QuizEntry api={api} courseId={course.id} classId={course.enrollmentClassId} moodEnabled={featureEnabled(course, 'zuvioMood')} prescriptionEnabled={featureEnabled(course, 'prescription')} />
         {featureEnabled(course, 'prescription') && <RxHomeCard key={JSON.stringify([uid, course.id])} api={api} courseId={course.id} />}</>}
-      {!unit && <><div className="prefs-bar student-guide-prefs"><ThemePicker /><FontSizePicker /><a className="button" href="./guide/index.html" target="_blank" rel="noopener">？使用說明</a></div>{!preview && <FirstUseTips courseId={course.id} uid={uid} />}</>}
+      {!unit && <><div className="prefs-bar student-guide-prefs"><ThemePicker /><FontSizePicker /><a className="button" href="./guide/index.html" target="_blank" rel="noopener">？使用說明</a></div>{!preview && !examOnly && <FirstUseTips courseId={course.id} uid={uid} />}</>}
       <div className="student-top">
         <span className="eyebrow">LEARNING SPACE</span>
         <span>
@@ -500,18 +502,18 @@ export default function Student({
       {course.studentNotice && <div className="notice">{course.studentNotice}</div>}
       {!unit ? (
         <>
-          <section className="todo-strip" aria-label="學習待辦">
+          {!examOnly && <section className="todo-strip" aria-label="學習待辦">
             {!!overdueItems.length && <button className="todo-overdue" onClick={() => setOutstandingAll(true)}>已逾期 {overdueItems.length} 項</button>}
             {!!soonItems.length && <button className="todo-soon" onClick={() => setOutstandingAll(true)}>7 天內到期 {soonItems.length} 項</button>}
             <span>必做單元完成 {requiredProgress.filter((x) => x.summary.state === 'done').length} / {requiredProgress.filter((x) => x.summary.state !== 'locked').length}</span>
             <button onClick={() => setOutstandingAll((x) => !x)}>查看全部待辦</button>
-          </section>
+          </section>}
           {outstandingAll && <section className="panel todo-list"><h2>待辦</h2>{todoItems.length ? <ul>{todoItems.map((item) => <li key={`${item.chapter.name}_${item.kind}_${item.id}`}><button onClick={() => route(itemRoute(item.chapter.units[0].id, item))}>{item.chapter.chapter.title}｜{item.kind === 'category' ? '還沒達標：' : '還沒完成：'}{item.title}</button></li>)}</ul> : <p>目前沒有待辦</p>}</section>}
           {currentUnits.some((u) => Object.keys(wrongEntries(progress, u.id, u.bankVersion, u)).length) && <section className="panel"><h2>建議複習｜錯題</h2>{currentUnits.filter((u) => Object.keys(wrongEntries(progress, u.id, u.bankVersion, u)).length).map((u) => <button key={u.id} onClick={() => route(`/unit/${encodeURIComponent(u.id)}/wrongcards`)}>{u.title}　{Object.keys(wrongEntries(progress, u.id, u.bankVersion, u)).length} 題</button>)}</section>}
           {currentUnits.some((u) => !isReviewUnit(u)) && <MixedScopeCard key={`${course.id}:${uid}`} course={course} progress={progress} uid={uid} onStart={(m,n,ids)=>{setMixedIds(ids);route(`/mixed?n=${n}&mode=${m}`);}} />}
           {requiredProgress.length ? <section><h2>必做單元</h2><div className="progress-unit-list">{requiredProgress.map((row, i) => <ProgressUnitCard key={row.name} index={i + 1} row={row} progress={progress} route={route} studentName={preview ? '預覽學生' : course.studentName || ''} />)}</div></section> : null}
           {optionalProgress.length ? <section><h2>選看單元・不計完成度</h2><div className="progress-unit-list optional-units">{optionalProgress.map((row, i) => <ProgressUnitCard key={row.name} index={i + 1} row={row} progress={progress} route={route} studentName={preview ? '預覽學生' : course.studentName || ''} />)}</div></section> : null}
-          {!currentUnits.length && <section className="panel empty"><h2>老師尚未開放新的單元</h2></section>}
+          {!currentUnits.length && <section className="panel empty"><h2>{examOnly ? '這個班級只有考試，沒有教材' : '老師尚未開放新的單元'}</h2>{examOnly && <p style={{ fontSize: 'calc(18px * max(1, var(--font-scale, 1)))' }}>考試會出現在這一頁最上方。</p>}</section>}
           {!!archivedChapters.length && <details className="panel" open={archiveOpen} onToggle={(e) => setArchiveOpen((e.target as HTMLDetailsElement).open)}><summary>已考完的單元（{archivedChapters.length}）</summary><div className="unitgrid">{archivedChapters.map(({ name, chapter, units }, i) => { const state = chapterCompletion(course, name, progress); return <button className="unitcard" key={name} onClick={() => route(itemRoute(units[0].id))}><span className="unitnumber">{String(i + 1).padStart(2, '0')}</span><div><span className={'badge ' + (state.done ? 'green' : '')}>{state.done ? '已完成' : '尚未完成'}</span><h3>{chapter.title}</h3><p>{units[0]?.archiveLabel || '其他'}</p></div></button>; })}</div></details>}
         </>
       ) : chapter ? (() => {

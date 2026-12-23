@@ -25,6 +25,13 @@
 .zuvio .z-qs p { margin: 4px 0; }
 .zuvio .z-qmeta { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 .zuvio .z-tag { background: #f1f3f5; color: #4b5563; border-radius: 999px; padding: 0 10px; font-size: 13px; }
+.zuvio .z-text { color: #183047; white-space: pre-line; overflow-wrap: anywhere; }
+.zuvio .z-source button { min-height: 44px; }
+.zuvio .z-qs .muted { white-space: pre-line; }
+.zuvio .z-file { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.zuvio .z-file input { max-width: 100%; }
+.zuvio .z-err ul, .zuvio .z-warn ul { margin: 6px 0 0; padding-inline-start: 22px; }
+.zuvio .z-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .zuvio .z-opts li { margin: 2px 0; }
 .zuvio .z-ans { color: #0b6b3a; font-weight: 600; }
 .zuvio .z-warn { background: #fff4e0; color: #8a4b00; border-radius: 8px; padding: 8px 12px; }
