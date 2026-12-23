@@ -117,9 +117,35 @@
 | `quiz:auto-open`、`:browser`、`quiz:import-auto-open`、`quiz:exam-only-home:browser` | 8／8、通過、3／3、通過 |
 | `assignment-verify.mjs` | 10／10 |
 | `attendance-ui-check.mjs` | `failures: []`、`pageErrors: []` |
-| 單一指令 `npm run check` | 在本報告所在的最終提交上執行；數字與結果見 Hydrogen 重驗交辦檔與 `logs/npm-check.log` |
+| 單一指令 `npm run check` | **第一次失敗（exit 1）**；失敗項目重跑後通過，見下一段。最終提交還沒有一次單一指令全過 |
 
 新增的測試檔沒有寫死 `/Users` 或 `/private/tmp`。測試替身 `reflection-memory.cjs` 補了 `create`。
+
+### 第一次 `npm run check` 失敗與重跑（2026-12-23）
+在 `fb6f5bcb` 執行，exit 1、4,366 秒：475 項中 453 過、17 失敗、5 取消。停在 `npm test`，後面的建置、後端測試、閱讀規範沒有跑到。
+
+已證實：
+- Mac 在 16:59:21 闔蓋睡眠（`pmset -g log`：Clamshell Sleep，使用電池），到 18:55:18 才真正醒來，中間只有數次約 45 秒的短暫喚醒。測試在 16:59 開始、18:11 結束，幾乎整段都在睡眠中。
+- 三個「通過」的測試耗時 300、903、2,750 秒，與其中三段睡眠 299、904、2,750 秒相符。
+- 11 項失敗是 `page.addStyleTag: Event`。`src/style.css` 第一行 `@import` Google Fonts，測試直接注入這份 CSS。只擋字型網址就能重現同一句錯誤；拿掉 `@import` 後，擋著也正常。
+
+推測（與證據相符，沒有單獨重現）：
+- 11 項發生當下，是睡眠造成網路中斷，所以字型載入失敗。
+- 其餘 6 項失敗是等待畫面逾時（`answer-review`、`auto-update`、`update-banner-browser` 各 1 項，`material-urinary-events` 3 項），5 項取消是泌尿教材測試超過 30 分鐘上限；都是睡眠使計時中斷。
+
+重跑（同一提交 `fb6f5bcb`，接電源、蓋子開著、`caffeinate -is`，沒有改程式，各跑 1 次）：
+| 項目 | 結果 |
+|---|---|
+| 失敗與取消所在的 12 個測試檔 | exit 0，87／87，273 秒 |
+| `npm run build` | exit 0，12 秒 |
+| `npm --prefix functions test` | exit 0，204／204 |
+| `npm run readability:check` | exit 0，17／17，4,864 畫面，0 問題，0 略過，1,072 秒 |
+
+- **最終提交尚未有一次單一指令 `npm run check` 全過**；以上是分段結果，由 Hydrogen 的完整驗收負責補上。
+- `caffeinate` 擋不住用電池時闔蓋的睡眠；跑完整檢查要接電源、蓋子開著。
+- 測試依賴外網字型是既有情況，不是 1.20.0 造成，這次沒有改。
+- 截圖 `shots/01`～`05` 已逐張看過，與裁定一致。
+- 紀錄在 `logs/`：`npm-check.log`（第一次）、`failed-files-rerun.log`、`build-rerun.log`、`functions-test-rerun.log`、`readability-check-rerun.log`。
 
 ### 已知情況與未測
 - 完成度看板仍會列出「只剩作業」的選看單元，因為沒有必做項目而顯示完成；不計入應完成數。沒有內容的單元原本就是這樣顯示，這次沒改。
