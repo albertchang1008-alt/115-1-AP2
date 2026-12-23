@@ -6,7 +6,7 @@ import { cloudZuvioApi, sampleZuvioApi, type ZuvioApi, type ExamSummary, type Cl
 import { MOOD_STATES, type CareListEntry } from '../shared/zuvioExt';
 import { PlatformQuizTeacher, QuizClassDirectory, quizStatusLabels, type ListedQuiz } from './PlatformQuizTeacher';
 import { quizClassDirectory } from './teacherClassDirectories';
-import { formatQuizDurationText, parseTeacherQuizHash, teacherQuizHash, type QuizAnswerMode, type TeacherQuizOrigin } from '../shared/platformQuiz';
+import { formatOpensAt, formatQuizDurationText, parseTeacherQuizHash, teacherQuizHash, type QuizAnswerMode, type TeacherQuizOrigin } from '../shared/platformQuiz';
 import { isTestClass } from '../shared/answerIntegrity';
 import type { API } from './service';
 import { warmCallables } from './warmCallables';
@@ -848,6 +848,7 @@ function ExamDetail({ api, notify, examId, back, classScope, sittingScope, class
                 {platform
                   ? <>
                       <span>{quizStatusLabels[s.platformState || 'prepared']}</span>
+                      {s.opensAt && s.platformState === 'announced' && `・${formatOpensAt(s.opensAt)} 自動開放`}
                       {s.startsAt && !['prepared', 'announced'].includes(s.platformState || '') && `・${new Date(s.startsAt).toLocaleString('zh-TW', { hour12: false })}`}
                     </>
                   : <>
