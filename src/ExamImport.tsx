@@ -83,7 +83,6 @@ export function ExamImport({ api, classes, notify, done, download, examId }: {
       autoTitle.current = suggested;
       const n = next.questions.length;
       setScore(n && 100 % n === 0 ? 100 / n : 1);
-      setShuffleQuestions(!next.questions.some((q) => q.passage));
     } catch (e) {
       setResult({ questions: [], errors: [(e as Error).message], warnings: [] });
     } finally { setBusy(false); }
@@ -165,7 +164,7 @@ export function ExamImport({ api, classes, notify, done, download, examId }: {
             <label className="z-check"><input type="checkbox" checked={shuffleQuestions} onChange={(e) => setShuffleQuestions(e.target.checked)} />每位學生題目順序不同</label>
             <label className="z-check"><input type="checkbox" checked={shuffleOptions} onChange={(e) => setShuffleOptions(e.target.checked)} />每位學生選項順序不同</label>
           </div>
-          {shuffleQuestions && questions.some((q) => q.passage) && <p className="muted">打亂後，共用同一段情境的題目可能不會連在一起。</p>}
+          {shuffleQuestions && questions.some((q) => q.passage) && <p className="muted">情境題組固定在原卷的位置，只打亂沒有情境的題目。</p>}
           <div className="z-row"><span>使用班級：</span>{classes.map((c) => (
             <label key={c} className="z-check"><input type="checkbox" checked={classIds.includes(c)}
               onChange={(e) => setClassIds(e.target.checked ? [...classIds, c] : classIds.filter((x) => x !== c))} />{c}</label>

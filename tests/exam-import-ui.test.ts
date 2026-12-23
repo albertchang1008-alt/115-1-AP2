@@ -92,7 +92,9 @@ test('匯入 CSV 題目：範本下載、錯誤訊息、預覽、建立、重送
     await page.getByText('讀到 4 題，格式都正確。').waitFor();
     assert.equal(await page.getByLabel('考卷名稱').inputValue(), '合成小考', '換檔案時名稱跟著換');
     assert.equal(await page.getByLabel('每題配分（整數）').inputValue(), '25');
-    assert.equal(await page.getByLabel('每位學生題目順序不同').isChecked(), false, '有情境時預設照順序');
+    assert.equal(await page.getByLabel('每位學生題目順序不同').isChecked(), true, '預設打亂沒有情境的題目');
+    await page.getByText('情境題組固定在原卷的位置，只打亂沒有情境的題目。').waitFor();
+    await page.getByLabel('每位學生題目順序不同').uncheck();
     assert.equal(await page.locator('.z-qs > li').count(), 4);
     assert.equal(await page.locator('.z-ans').count(), 4);
     assert.equal(await page.getByRole('button', { name: '建立考卷' }).isDisabled(), true, '沒選班級不能建立');

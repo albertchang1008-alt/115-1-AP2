@@ -53,7 +53,8 @@ function StudentPreview({ title, questions, load, shuffled }: { title: string; q
     questions: questions.map(({ id, text, options, scene }) => ({ id, text, options, ...(scene ? { scene } : {}) })),
   };
   return <>
-    <p className="muted">和學生手機的作答畫面相同，不顯示正確答案。在這裡點選不會留下紀錄，時間也不會倒數。{shuffled && '這裡照檔案順序，學生實際看到的順序會打亂。'}</p>
+    <p className="muted">和學生手機的作答畫面相同，不顯示正確答案。在這裡點選不會留下紀錄，時間也不會倒數。{shuffled && (questions.some((q) => splitScene(q.text).passage)
+      ? '這裡照檔案順序；情境題組位置固定，沒有情境的題目每位學生順序不同。' : '這裡照檔案順序，每位學生實際看到的順序不同。')}</p>
     <div className="z-phone">
       <QuizStudentCard screen="answering" view={view} seconds={questions.length * 30} answers={answers} loadImage={load}
         choose={(id, option) => { setNote(''); setAnswers((old) => ({ ...old, [id]: option })); }}

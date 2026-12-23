@@ -12,6 +12,7 @@ import {
   MOOD_WINDOW, SCHEDULE_MAX_DAYS, formatOpensAt, openBySchedule, quizSignalKey, quizSittingId, resultVisible, scheduleDue, summarizeQuizLeaves, type QuizControl, type QuizLeaveEvent, type QuizMonitor, type QuizQuestion,
   type QuizStudentView,
 } from '../../shared/platformQuiz';
+import { splitScene } from '../../shared/scene';
 import { readSceneImage } from './bankReader';
 import { featureAccess } from './features';
 import {
@@ -67,8 +68,14 @@ function studentKey(value: unknown): value is string {
     !/[\/\\.\x00-\x1f]/.test(value) && !['__proto__', 'constructor', 'prototype'].includes(value);
 }
 
+/** 情境題（含只有一題的）留在檔案裡的位置，題組才不會被拆開；其他題目在剩下的位置之間打亂。 */
+function shuffledItems(items: Paper['items']) {
+  const free = shuffle(items.filter((item) => !splitScene(item.text).passage), Math.random);
+  return items.map((item) => (splitScene(item.text).passage ? item : free.shift()!));
+}
+
 function frozenOrder(paper: Paper): Order {
-  return (paper.keepQuestionOrder ? paper.items : shuffle(paper.items, Math.random)).map((item) => ({
+  return (paper.keepQuestionOrder ? paper.items : shuffledItems(paper.items)).map((item) => ({
     id: item.questionId,
     options: paper.keepOptionOrder ? item.options.map((option) => option.id)
       : optionOrderFor({ ...item, id: item.questionId }, true, Math.random),

@@ -33,7 +33,7 @@ export function sceneGroups<T extends SceneQuestion>(questions: T[]) {
   return out;
 }
 
-/** 學生畫面的情境標題。題目順序打亂時同組題目可能不相鄰，改為逐一列出題號。 */
+/** 學生畫面的情境標題。1.20.0 以前打亂過的作答，同組題目可能不相鄰，改為逐一列出題號。 */
 export function sceneLabel(questions: SceneQuestion[], index: number) {
   const key = questions[index] && sceneKey(questions[index]);
   if (!key) return '情境';
