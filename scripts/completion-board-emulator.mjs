@@ -118,7 +118,9 @@ async function raw(cid, cl) {
 }
 async function expected(cid, cl) {
   const { published, rows } = await raw(cid, cl);
-  const { overdue: _overdue, ...s } = classCompletionSummary(withoutArchivedChapters(published), cl, rows, Date.now());
+  // 新順序：先套班級範圍，再拿掉該班已全部考完的單元。
+  const view = withoutArchivedChapters(completionBoardCourse(published, cl));
+  const { overdue: _overdue, ...s } = classCompletionSummary(view, cl, rows, Date.now());
   return s;
 }
 async function same(cid, label, opened) {
@@ -282,6 +284,23 @@ const cases = {
     await assert.rejects(open(cid, { rebuild: true }), /指定班級/);
     await assert.rejects(open(cid, { classId: 'X' }), /班級不存在/);
   },
+  async '混合單元依班級範圍判斷已考完；重複帳號會標示'() {
+    const cid = 'scope';
+    await seed(cid, { A: 2, B: 2 });
+    const c = (await root(cid).get()).data().published;
+    c.classUnits = { B: ['u1', 'u3'] };
+    c.units[0].visibility = 'archived';
+    await root(cid).update({ published: c });
+    await actions.達標(cid, 'B', 0);
+    let r = await same(cid, '混合單元');
+    assert.ok(r.classes[0].summary.rates.甲);
+    assert.equal(r.classes[1].summary.rates.甲, undefined);
+    assert.deepEqual(r.classes.map((x) => x.duplicateAccounts), [0, 0]);
+    await db.doc(`enrollments/${cid}__dup`).set({ courseId: cid, classId: 'B', studentId: 'B900', email: mail(cid, 'B', 0), name: '合成學生', enabled: true });
+    await touchRoster(cid);
+    r = await same(cid, '重複帳號');
+    assert.deepEqual([r.classes[1].duplicateAccounts, r.classes[1].summary.count], [1, 3]);
+  },
   async '計算途中交卷不漏算：界線早於該次交卷，與計算花多久無關'() {
     const cid = 'midway';
     await seed(cid, { A: 3 });
@@ -435,6 +454,47 @@ const cases = {
     const one = await measure(() => actions.影片完成(cid, 'N1', 0));
     report['學生完成一項活動'] = { reads: one.reads, writes: one.writes };
     assert.equal(one.writes, 1, '更新時間不得增加寫入');
+    // Codex 補審 D2 追加情境。
+    await touchRoster(cid); await open(cid); await age(cid, classes, 3600000); await open(cid);
+    await run('getCompletionBoard', teacher, { courseId: cid });
+    const days = [];
+    for (let day = 0; day < 7; day++) { // N2 七天沒有進度，N1 每天 5 人更新
+      await age(cid, classes, 86400000 - 3600000 * 4);
+      for (let i = 0; i < 5; i++) await actions.影片完成(cid, 'N1', i);
+      days.push((await measure(() => open(cid))).reads);
+    }
+    report['一班閒置、別班連續七天各 5 人更新（每天讀取）'] = days;
+    console.log('days', days.join(','));
+    assert.ok(Math.max(...days.slice(0, 6)) <= 35, '閒置班不得累積重讀：' + days);
+    const triple = [];
+    await age(cid, classes, 3600000); await open(cid);
+    for (let i = 0; i < 5; i++) await actions.未達標(cid, 'N1', 0); // 同一人多次、狀態不變
+    for (let i = 0; i < 3; i++) triple.push((await measure(() => open(cid))).reads);
+    report['同一人更新 5 次後連開三次'] = triple;
+    assert.ok(Math.max(...triple) <= 20, String(triple));
+    await age(cid, classes, 3600000);
+    for (let i = 0; i < 30; i++) await actions.影片完成(cid, 'test', 0);
+    await row('test 班大量練習、正式班無更新（含四班推進界線）', 25);
+    await age(cid, classes, 3600000); await open(cid); // 重疊過後第一次推進界線
+    await row('其後再打開', 20, undefined, (m) => assert.equal(m.writes, 0));
+    // 一班連續失敗：別班照常推進，失敗班的界線停住，只多讀期間有變動的學生。
+    await age(cid, classes, 3600000); await open(cid);
+    const doc = db.doc, log = console.error, stuck = [];
+    console.error = () => {};
+    try {
+      for (let n = 0; n < 4; n++) {
+        await age(cid, classes, 3600000);
+        for (let i = 0; i < 5; i++) await actions.影片完成(cid, 'N1', n * 5 + i);
+        db.doc = function (p) { return p === `courses/${cid}/statsPrivate/roster_N2` ? { get: async () => { throw Error('synthetic'); } } : doc.call(db, p); };
+        const m = await measure(() => open(cid));
+        db.doc = doc;
+        assert.equal(m.value.classes.find((x) => x.classId === 'N2').status, 'stale');
+        stuck.push(m.reads);
+      }
+    } finally { db.doc = doc; console.error = log; }
+    report['一班連續失敗四次、別班每次 5 人更新'] = stuck;
+    assert.ok(Math.max(...stuck) <= 25, '失敗班不得拖高別班讀取：' + stuck);
+    await row('失敗班恢復（補讀期間 20 人）', 45);
     const r = await same(cid, '量測後');
     const olds = await Promise.all(classes.map(async (cl) => classCompletionSummary(withoutArchivedChapters((await raw(cid, cl)).published), cl, (await raw(cid, cl)).rows, Date.now())));
     const all = allClassCompletionSummary(olds);

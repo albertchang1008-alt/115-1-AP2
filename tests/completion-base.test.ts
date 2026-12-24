@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { boardChapters, boardCodes, boardConditions, boardSummary, boardTotal, type BoardStates } from '../shared/completionBase';
+import { boardChapters, boardCodes, boardConditions, boardSummary, boardTotal, duplicateAccounts, type BoardStates } from '../shared/completionBase';
 import { chapterCellState, classCompletionSummary, completionBoardCourse, withoutArchivedChapters } from '../shared/completionBoard';
 import { withoutTiming } from '../shared/timingStats';
 import { withoutDisabledActivities } from '../shared/features';
@@ -28,9 +28,29 @@ test('底的摘要與原本逐份進度計算逐欄相同；已考完單元在�
   for (const course of [fixtureCourse, { ...fixtureCourse, units: fixtureCourse.units.map((u, i) => (i ? u : { ...u, visibility: 'archived' as const })) }])
     for (const cl of fixtureCourse.classIds) {
       const rows = fixtureRows[cl], mine = boardSummary(course, cl, build(course, cl, rows.map((r) => r.progress)));
-      const { overdue: _overdue, ...expected } = classCompletionSummary(withoutArchivedChapters(course), cl, rows, now);
+      const { overdue: _overdue, ...expected } = classCompletionSummary(withoutArchivedChapters(completionBoardCourse(course, cl)), cl, rows, now);
       assert.deepEqual(mine, expected);
     }
+});
+test('混合單元：先套班級範圍再判斷已考完；只剩已考完分類的班不計入目前完成率（與舊看板不同）', () => {
+  for (const legacy of [false, true]) {
+    const c = change((x) => {
+      x.units[0].visibility = 'archived';
+      x.classUnits = { A: ['u1', 'u2', 'u3'], B: ['u1', 'u3'] };
+      if (legacy) { delete x.chapters; delete x.chapterOrder; }
+    });
+    const people = [{ units: { u1: { best: 100, attempts: 1 }, u3: { best: 100, attempts: 1 } }, activities: {} } as Progress];
+    const a = boardSummary(c, 'A', build(c, 'A', people)), b = boardSummary(c, 'B', build(c, 'B', people));
+    assert.ok(a.rates.甲, '仍有目前分類的班維持整章');
+    assert.equal(b.rates.甲, undefined);
+    assert.deepEqual([b.requiredTotal, b.doneSum], [1, 1]);
+    assert.equal(boardSummary(c, 'B', build(c, 'B', people), 'all').rates.甲.total, 1);
+    const old = classCompletionSummary(withoutArchivedChapters(c), 'B', people.map(person), now);
+    assert.equal(old.requiredTotal, 2, '舊看板仍計入');
+  }
+});
+test('重複帳號只標示、不刪列；未登入不算重複', () => {
+  assert.equal(duplicateAccounts([['1', 'x'], ['2', 'x'], ['3', ''], ['4', '']].map(([k, u]) => ({ k, u, s: '' }))), 1);
 });
 test('狀態代碼：閃卡、未達標、只做活動算進行中；達標看期限；空進度與缺欄位算未開始', () => {
   const c = base(), view = completionBoardCourse(c, 'A'), names = boardChapters(c, 'A');

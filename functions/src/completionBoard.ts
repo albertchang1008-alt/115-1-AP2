@@ -14,6 +14,7 @@ import {
   boardConditions,
   boardSummary,
   boardTotal,
+  duplicateAccounts,
   type BoardRow,
   type BoardStates,
 } from '../../shared/completionBase';
@@ -277,7 +278,13 @@ export function createCompletionBoardHandlers(
       const results = await computeBoards(db, rosterQuery, cid, c, targets, { write: true, rebuild });
       const classes = results.map((r) => {
         const summary = r.base ? boardSummary(r.published, r.classId, r.base) : null;
-        return { classId: r.classId, status: r.status, updatedAt: r.updatedAt, summary };
+        return {
+          classId: r.classId,
+          status: r.status,
+          updatedAt: r.updatedAt,
+          summary,
+          duplicateAccounts: r.base ? duplicateAccounts(r.base.rows) : 0,
+        };
       });
       const summaries = classes.flatMap((x) => (x.summary ? [x.summary] : []));
       return {

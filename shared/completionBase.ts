@@ -84,17 +84,18 @@ export interface BoardSummary {
   requiredTotal: number | null;
   rates: Record<string, ChapterRate>;
 }
-/** scope current：拿掉已考完的單元（看板）；all：全部已發布單元（AI 工具查詢沿用原範圍）。 */
+/**
+ * scope current：拿掉已考完的單元（看板）；all：全部已發布單元（AI 工具查詢沿用原範圍）。
+ * 先套班級範圍，再判斷是否已考完：該班只剩已考完分類的單元，不算進目前完成率（舊看板順序相反）。
+ */
 export function boardSummary(
   published: Course,
   classId: string,
   base: BoardStates,
   scope: 'current' | 'all' = 'current',
 ): BoardSummary {
-  const course = completionBoardCourse(
-    scope === 'current' ? withoutArchivedChapters(published) : published,
-    classId,
-  );
+  const view = completionBoardCourse(published, classId),
+    course = scope === 'current' ? withoutArchivedChapters(view) : view;
   const index = new Map(base.chapters.map((name, i) => [name, i]));
   const chapters = orderedChapters(course).map(({ name, chapter }) => {
     const at = index.get(name);
@@ -131,6 +132,11 @@ export function boardSummary(
     ),
   };
 }
+/** 對到同一個帳號的多出列數；這些列都保留在名冊人數內，只標示供教師更正名冊。 */
+export const duplicateAccounts = (rows: BoardRow[]) => {
+  const used = rows.filter((row) => row.u).map((row) => row.u);
+  return used.length - new Set(used).size;
+};
 /** 以人數與機會數加總，不平均各班百分比；沒有應完成單元的班級只計人數，不進平均的分母。 */
 export function boardTotal(summaries: BoardSummary[]): BoardSummary {
   const applicable = summaries.filter((s) => s.requiredTotal),
