@@ -475,6 +475,35 @@ const cases = {
       assert.deepEqual([r.results[0].status, r.results[0].saved, now.revision, now.rows], ['ok', true, before.revision + 1, r.results[0].base.rows]);
     } finally { db.runTransaction = runTx; }
     await same(cid, '逾時後再開');
+    // 存回途中出錯，但底剛好與這次結果相同：只有連線類錯誤可以認定已存成，撤權等明確拒絕不行。
+    const failAfterSaved = async (fail) => {
+      const c = (await root(cid).get()).data(), prior = await stored(cid, 'A'), errors = console.error; let caught;
+      db.runTransaction = async function (...a) {
+        db.runTransaction = runTx;
+        assert.equal(await runTx.apply(db, a), true, '底先存成相同內容');
+        try { return await fail(a); } catch (e) { caught = e; throw e; }
+      };
+      console.error = () => {};
+      try {
+        const { results: [r] } = await computeBoards(db, () => db.collection('enrollments').where('courseId', '==', cid), cid, c, () => ['A'], { write: true, uid: 'teacher' });
+        assert.equal((await stored(cid, 'A')).revision, prior.revision + 1, '底確實已是相同內容');
+        return { r, caught };
+      } finally { db.runTransaction = runTx; console.error = errors; }
+    };
+    // 撤權由真正的存回交易拒絕；隨後恢復權限，最後一次權限確認才不會蓋掉要驗的結果。
+    await submit(cid, 'A', 0, 'u1'); await actions.達標(cid, 'A', 0); await age(cid, ['A'], 3600000); await submit(cid, 'A', 1, 'u1');
+    const revoked = await failAfterSaved(async (a) => {
+      await root(cid).update({ teacherIds: ['other'] });
+      try { return await runTx.apply(db, a); } finally { await root(cid).update({ teacherIds: ['teacher'] }); }
+    });
+    assert.equal(revoked.caught?.code, 'permission-denied');
+    assert.deepEqual([revoked.r.status, revoked.r.saved, revoked.r.error?.code], ['stale', false, 'permission-denied'], '撤權時底剛好相同，也不得當成存回成功');
+    for (const code of [1, 4, 13, 14]) {
+      await board(cid, 'A').update({ lastFullAt: 0 }); // 強制整班重算，每輪都會存回
+      const lost = await failAfterSaved(async () => { throw Object.assign(Error('合成連線中斷'), { code }); });
+      assert.deepEqual([lost.r.status, lost.r.saved], ['ok', true], `連線類錯誤 ${code} 讀底確認已存成`);
+    }
+    await same(cid, '存回錯誤後再開');
     // 單純撤權，名冊與課程都沒改：拒絕，而且不寫入。
     await actions.達標(cid, 'A', 0); await actions.反思(cid, 'A', 0);
     const kept = await stored(cid, 'A');

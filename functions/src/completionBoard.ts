@@ -36,6 +36,13 @@ const sameRows = (a: BoardRow[], b: BoardRow[]) =>
 const DEADLINE_MS = 45000;
 /** 已送出的存回交易無法收回，另外多等這段時間確認結果，不直接當成失敗。 */
 const COMMIT_GRACE_MS = 10000;
+/**
+ * 存回結果不明：我方等待逾時，或 gRPC 的 CANCELLED(1)、DEADLINE_EXCEEDED(4)、INTERNAL(13，串流中斷)、UNAVAILABLE(14)。
+ * 只有這些才需要讀底確認；權限不足等明確的拒絕一律照原樣拋出。
+ */
+const UNCERTAIN_COMMIT = new Set<unknown>([1, 4, 13, 14]);
+const uncertainCommit = (e: unknown) =>
+  (e as Error)?.message === 'deadline' || UNCERTAIN_COMMIT.has((e as { code?: unknown })?.code);
 /** 讀底與名冊的上限；留時間給其他班完成計算與存回。 */
 const PREPARE_MS = 25000;
 
@@ -335,7 +342,7 @@ async function computeRound(
     if (bytes > WARN_BYTES) console.warn('completionBoard size', cid, x.cl, bytes);
     return { result, next };
   };
-  /** 計算逾時就不會開始存回；已送出的存回多等一段時間，仍沒有回音時讀底確認是否存成。 */
+  /** 計算逾時就不會開始存回；已送出的存回多等一段時間，逾時或連線中斷才讀底確認是否存成。 */
   const finish = async (x: Prepared, changes: ReturnType<typeof changesFor>): Promise<BoardResult> => {
     const { result, next } = await within(compute(x, changes), until);
     if (!next) return result;
@@ -344,6 +351,7 @@ async function computeRound(
     try {
       saved = await within(commit(x, next), until + COMMIT_GRACE_MS);
     } catch (e) {
+      if (!uncertainCommit(e)) throw e;
       const stored = (await boardRef(db, cid, x.cl).get()).data() as BoardBase | undefined;
       if (stored?.revision !== x.revision + 1 || stored.computedAt !== next.computedAt || !sameRows(stored.rows, next.rows)) throw e;
       saved = true;
