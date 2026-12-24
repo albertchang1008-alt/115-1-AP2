@@ -3,6 +3,7 @@ import { HttpsError } from 'firebase-functions/v2/https';
 import { onCall } from './callable';
 import { safeCode } from '../../shared/model';
 import type { ZExamView } from '../../shared/zuvio';
+import { importUnitTitle } from '../../shared/examImport';
 import { itemAnalysisMatrix } from '../../shared/zuvioExt';
 import {
   absentAllDay, applySittingResults, emptySummary, removeSitting, type ClassSummary, type ExportPayload, type ExportResult, type ExportSitting,
@@ -137,7 +138,7 @@ export function createExamCenterHandlers(db: Firestore, options: any, deps: Deps
       if (!snap.exists) fail('找不到考卷');
       const e = snap.data()!;
       const { view } = await deps.buildView(courseId, e, new Set());
-      const items = view.items.map((it) => ({ questionId: it.questionId, answer: it.answer, unit: String(unitTitle.get(it.unitId) || it.unitId) }));
+      const items = view.items.map((it) => ({ questionId: it.questionId, answer: it.answer, unit: String(unitTitle.get(it.unitId) || importUnitTitle(it.unitId)) }));
       for (const sittingId of sittingIds) {
         const s = (e.sittings || []).find((x: any) => x.id === sittingId);
         if (!s || !(s.classIds || []).includes(classId)) fail('場次不屬於這個班級');

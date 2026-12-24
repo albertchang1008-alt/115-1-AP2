@@ -1,4 +1,5 @@
 import { classifyAttemptIntegrity } from '../shared/answerIntegrity';
+import { withoutDisabledActivities } from '../shared/features';
 import { courseRevision, assertExpectedRevision } from '../shared/courseDraft';
 import { initializeApp } from 'firebase/app';
 import {
@@ -365,7 +366,7 @@ export function memoryApi(initial = sampleCourse(), bank: Question[] = sampleQue
           result = { rows: roster.filter((r) => r.classId === d.classId), next: null };
           break;
         case 'getCompletion':
-          result = { course: published, rows: roster.filter((r) => r.classId === d.classId).map((r) => ({ ...r, progress: emptyProgress() })), next: null };
+          result = { course: withoutDisabledActivities(published, draft.features), rows: roster.filter((r) => r.classId === d.classId).map((r) => ({ ...r, progress: emptyProgress() })), next: null };
           break;
         case 'updateReports':
           for (const a of attempts.filter((a) => !a.processed)) {
@@ -395,7 +396,7 @@ export function memoryApi(initial = sampleCourse(), bank: Question[] = sampleQue
             id: d.snapshotId,
             createdAt: Date.now(),
             status: 'complete',
-            course: published,
+            course: withoutDisabledActivities(published, draft.features),
             completionFormulaVersion: 2,
             rows: roster.map((r) => ({ ...r, progress: emptyProgress() })),
           });

@@ -1,7 +1,7 @@
 import type { MoodCode } from './zuvioExt';
 
 export type QuizState = 'prepared' | 'announced' | 'open' | 'closing' | 'released';
-export type QuizSignal = { sittingId: string; state: QuizState; deadline: number };
+export type QuizSignal = { sittingId: string; state: QuizState; deadline: number; opensAt?: number };
 export type QuizAnswerMode = 'zuvio' | 'platform';
 export const quizSittingId = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 export const quizSignalKey = (courseId: string, classId: string) => courseId + '_' + classId;
@@ -30,6 +30,54 @@ export interface QuizControl {
   releasedAtByRound: Record<string, number>;
   closedAt: number;
   withdrawnAt?: number;
+  /** 預定開放時間（毫秒）。只有排定自動開放的正式場才有；手動開放的場次沒有這個欄位。 */
+  opensAt?: number;
+  /** 由排定場次開放：公告後才加入名冊的學生也能作答。 */
+  rosterLive?: boolean;
+  /** 開放後尚待背景補做的事（名冊補入、考前練習快取）。 */
+  followUp?: boolean;
+}
+
+/** 預定開放時間最多可排到幾天後。 */
+export const SCHEDULE_MAX_DAYS = 60;
+
+export function scheduleDue(quiz: Pick<QuizControl, 'state' | 'round' | 'opensAt'>, now: number) {
+  return quiz.state === 'announced' && quiz.round === 0 && !!quiz.opensAt && quiz.opensAt <= now;
+}
+
+/**
+ * 時間已到的排定場次視為開放。起算點一律是預定時間，不是觸發的時刻，
+ * 因此由學生、教師畫面或排程觸發，截止時間都相同。未到時間或非排定場次原樣傳回。
+ */
+export function openBySchedule(quiz: QuizControl, now: number): QuizControl {
+  if (!scheduleDue(quiz, now)) return quiz;
+  const openedAt = quiz.opensAt!;
+  const deadline = openedAt + quiz.baseSeconds * 1000;
+  return { ...quiz, state: 'open', ctl: quiz.ctl + 1, openedAt, deadline, finalDeadline: deadline, rosterLive: true, followUp: true };
+}
+
+const taipeiParts = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+});
+/** <input type="datetime-local"> 的值，一律為台灣時間；讀回請用 parseCourseTime。 */
+export function taipeiInputValue(at: number) {
+  const p = Object.fromEntries(taipeiParts.formatToParts(at).map(({ type, value }) => [type, value]));
+  return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}`;
+}
+/** 倒數文字：一小時內用 mm:ss，更久則用小時或天。 */
+export function formatCountdown(totalSeconds: number) {
+  const s = Math.max(0, Math.ceil(totalSeconds));
+  const pad = (n: number) => String(n).padStart(2, '0');
+  if (s >= 86400) return `${Math.floor(s / 86400)} 天 ${Math.floor(s % 86400 / 3600)} 小時`;
+  if (s >= 3600) return `${Math.floor(s / 3600)} 小時 ${pad(Math.floor(s % 3600 / 60))} 分`;
+  return pad(Math.floor(s / 60)) + ':' + pad(s % 60);
+}
+/** 例：12/29（二）10:10 */
+export function formatOpensAt(at: number) {
+  const [date, time] = taipeiInputValue(at).split('T');
+  const [, month, day] = date.split('-').map(Number);
+  const weekday = '日一二三四五六'[new Date(date + 'T00:00:00Z').getUTCDay()];
+  return `${month}/${day}（${weekday}）${time}`;
 }
 
 /** 情緒快篩補填期限：該輪公布後 30 分鐘。 */
@@ -104,6 +152,8 @@ export interface QuizStudentView {
   deadline: number;
   count: number;
   canStart: boolean;
+  /** 預定開放時間；手動開放的場次沒有。 */
+  opensAt?: number;
   session?: { state: 'active' | 'submitted' | 'expired'; seq: number; answers: Record<string, string> };
   questions?: QuizQuestion[];
   moodRequired?: boolean;

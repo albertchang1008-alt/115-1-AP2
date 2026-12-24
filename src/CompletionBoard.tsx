@@ -39,6 +39,7 @@ import {
   statusMatrix,
   withoutArchivedChapters,
 } from '../shared/completionBoard';
+import { withoutDisabledActivities } from '../shared/features';
 import type { API } from './service';
 
 interface ClassCache {
@@ -362,7 +363,7 @@ export default function CompletionBoard({
 }) {
   const [cache, setCache] = useState<Record<string, ClassCache>>({}),
     [cl, setCl] = useState<string | null>(null);
-  const [published, setPublished] = useState(course),
+  const [published, setPublished] = useState(() => withoutDisabledActivities(course, course.features)),
     [busy, setBusy] = useState(false),
     [loading, setLoading] = useState('');
   const [search, setSearch] = useState(''),
@@ -401,7 +402,7 @@ export default function CompletionBoard({
     active.current = false;
     setCache({});
     setCl(null);
-    setPublished(course);
+    setPublished(withoutDisabledActivities(course, course.features));
     setBusy(false);
     setLoading('');
     setStudent(null);

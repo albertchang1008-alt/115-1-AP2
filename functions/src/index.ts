@@ -16,6 +16,7 @@ import { createTeachingHandlers } from './teaching';
 import { createAssessmentHandlers, assertPracticeBank, storeAssessmentSources } from './assessments';
 import { createZuvioHandlers } from './zuvioExams';
 import { createPrescriptionHandlers } from './prescription';
+import { completionCourse } from './features';
 import { createAssignmentHandlers, AssignmentBucket } from './assignments';
 import { appendWrongCarry, wrongCarryDrop, CarryResult } from '../../shared/wrongCarry';
 import { parseRosterSheet, parseBankSheet, looksLikeBankSheet } from '../../shared/sheets';
@@ -59,6 +60,7 @@ import {
   aggregate,
   youtubeId,
   forClass,
+  isExamOnlyClass,
   CURRENT_COMPLETION_FORMULA_VERSION,
   UnitVisibility,
   unitVisibility,
@@ -284,7 +286,9 @@ export const publishCourse = onCall('publishCourse', options, async (req) => {
   const course = c.draft as Course;
   if (!course.classIds.length || !course.units.length) fail('發布前請建立班級與單元');
   for (const cl of course.classIds) {
-    if (!forClass(course, cl).units.length) fail(`班級 ${cl} 尚未勾選單元`);
+    if (forClass(course, cl).units.length) continue;
+    if (!isExamOnlyClass(course, cl)) fail(`班級 ${cl} 勾選的單元都還沒開放`);
+    if (!courseFeaturesFromRecord(c).zuvioExams) fail(`班級 ${cl} 尚未勾選單元`);
   }
   const usedUnits = course.units.filter((u) => course.classIds.some((cl) => forClass(course, cl).units.some((x) => x.id === u.id)));
   for (const u of usedUnits) {
@@ -1130,7 +1134,7 @@ export const getCompletion = onCall('getCompletion', options, async (req) => {
       };
     }),
   );
-  return { course: c.published, rows, next: roster.size === 50 ? roster.docs.at(-1)!.data().studentId : null };
+  return { course: completionCourse(c), rows, next: roster.size === 50 ? roster.docs.at(-1)!.data().studentId : null };
 });
 export const createSnapshot = onCall('createSnapshot', options, async (req) => {
   const { c, p } = await access(req, req.data.courseId, true);
@@ -1143,7 +1147,7 @@ export const createSnapshot = onCall('createSnapshot', options, async (req) => {
       classId: req.data.classId,
       createdBy: p.uid,
       createdAt: Date.now(),
-      course: forClass(c.published || c.draft, req.data.classId),
+      course: forClass(completionCourse(c), req.data.classId),
       completionFormulaVersion: CURRENT_COMPLETION_FORMULA_VERSION,
       status: 'preparing',
     });

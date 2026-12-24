@@ -12,10 +12,12 @@ export interface ZQuestion {
 }
 export interface ZPoolEntry { unitId: string; unitTitle: string; group: string; version: string; question: ZQuestion }
 export interface ZItem { questionId: string; unitId: string; version: string; optionOrder: string[] }
-export interface ZExamView { title: string; score: number; items: (ZItem & { text: string; options: { id: string; text: string }[]; answer: string })[] }
+export interface ZExamView { title: string; score: number; items: (ZItem & { text: string; options: { id: string; text: string }[]; answer: string })[]; keepQuestionOrder?: boolean; keepOptionOrder?: boolean }
 
 export const CSV_FORMAT = 1;
 const NO_SHUFFLE = /以上|皆是|皆非|皆正確|皆錯誤/;
+/** 是非題固定「對」在前，打亂只會讓學生看錯。 */
+const isTrueFalse = (q: Pick<ZQuestion, 'options'>) => q.options.length === 2 && q.options[0].text === '對' && q.options[1].text === '錯';
 const FORMULA = /^[=+\-@\t\r]/;
 
 /** 出題排除：圖片題、正式前後測保留題、無法安全輸出（公式開頭）的題目 */
@@ -37,7 +39,7 @@ export function shuffle<T>(list: T[], rand: () => number) {
 }
 export function optionOrderFor(q: ZQuestion, doShuffle: boolean, rand: () => number) {
   const ids = q.options.map((o) => o.id);
-  return doShuffle && !q.options.some((o) => NO_SHUFFLE.test(o.text)) ? shuffle(ids, rand) : ids;
+  return doShuffle && !isTrueFalse(q) && !q.options.some((o) => NO_SHUFFLE.test(o.text)) ? shuffle(ids, rand) : ids;
 }
 
 /** 抽題：各次單元題數＋各單元「整單元隨機」；優先少出過；不重複 */

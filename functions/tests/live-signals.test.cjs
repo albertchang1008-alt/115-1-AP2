@@ -267,3 +267,28 @@ test('saveCourse does not bump course signal when stored features omit defaults 
     db.restore();
   }
 });
+
+test('publishCourse：整班不勾單元＝只考試的班級可發布；未開放單元與未開小考功能仍擋下', async () => {
+  const db = memoryDb();
+  try {
+    const courseId = 'C_EXAM_ONLY';
+    seedCourse(db, courseId);
+    db.data.set(`banks/${courseId}_u1_v1`, { version: 'v1', count: 1, chunks: ['0'] });
+    const root = `courses/${courseId}`;
+    const publish = () => handlers.publishCourse.run({ auth: teacherAuth, data: { courseId } });
+    const set = (features, draft) => {
+      const c = db.data.get(root);
+      db.data.set(root, { ...c, features: { ...c.features, ...features }, draft: { ...c.draft, ...draft } });
+    };
+    const { classIds, units } = db.data.get(root).draft;
+    const classes = [...classIds, '純考試'];
+    set({ zuvioExams: true }, { classIds: classes, classUnits: { 純考試: [] } });
+    await publish();
+    assert.deepEqual(db.data.get(root).published.classUnits.純考試, []);
+    set({ zuvioExams: false }, {});
+    await assert.rejects(publish(), /尚未勾選單元/);
+    const hidden = { ...units[0], id: 'u-hidden', visibility: 'hidden' };
+    set({ zuvioExams: true }, { units: [...units, hidden], classUnits: { 純考試: ['u-hidden'] } });
+    await assert.rejects(publish(), /都還沒開放/);
+  } finally { db.restore?.(); }
+});
