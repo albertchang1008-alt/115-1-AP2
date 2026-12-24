@@ -149,22 +149,45 @@ export function matrixChapters(course: Course) {
     (a, b) => Number(b.chapter.required) - Number(a.chapter.required),
   );
 }
+/** 匯出用的欄名：與固定欄位或別的單元同名時附上單元代碼，不讓後面的欄蓋掉前面的。 */
+export function uniqueColumns(items: { name: string; label: string }[], reserved: readonly string[]) {
+  const used = new Set(reserved),
+    counts = new Map<string, number>();
+  for (const { label } of items) counts.set(label, (counts.get(label) || 0) + 1);
+  return new Map(
+    items.map(({ name, label }) => {
+      const base = counts.get(label)! > 1 || used.has(label) ? `${label}（${name}）` : label;
+      let column = base;
+      for (let i = 2; used.has(column); i++) column = `${base}-${i}`;
+      used.add(column);
+      return [name, column];
+    }),
+  );
+}
+const matrixColumns = ['姓名', '學號', '班級', '已完成', '應完成'];
 export function matrixCsv(
   course: Course,
   classId: string,
   rows: CompletionStudent[],
   now = Date.now(),
+  /** 之後還會加上的欄名，單元欄不得與其相同。 */
+  reserved: readonly string[] = [],
 ): Record<string, string | number>[] {
-  const visible = completionBoardCourse(course, classId);
+  const visible = completionBoardCourse(course, classId),
+    chapters = matrixChapters(visible),
+    columns = uniqueColumns(
+      chapters.map(({ name, chapter }) => ({ name, label: (chapter.title || name) + (chapter.required ? '' : '（選看）') })),
+      [...matrixColumns, ...reserved],
+    );
   return rows.map((r) => ({
     姓名: r.name,
     學號: r.studentId,
-    班級: classId,
+    班級: course.classNames?.[classId] || classId,
     已完成: completion(visible, r.progress).done,
     應完成: completion(visible, r.progress).total,
     ...Object.fromEntries(
-      matrixChapters(visible).map(({ name, chapter }) => [
-        chapter.title || name,
+      chapters.map(({ name }) => [
+        columns.get(name)!,
         chapterCellLabel(chapterCellState(visible, name, r.progress, now)),
       ]),
     ),

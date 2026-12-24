@@ -13,13 +13,15 @@ const CACHE_MS = { course: 7 * 86400000, legacy: 86400000 };
 const MAX_ATTEMPTS = 3;
 const millis = (t: any): number => (typeof t?.toMillis === 'function' ? t.toMillis() : Number(t) || 0);
 
+/** 共用查詢往前多查的時間。推進界線時也要扣掉這段，否則同一批變動會一直被重讀。 */
+const ACCOUNT_SHARED_MS = 60000;
 /** 查某時間以後對應有變的帳號。各班界線通常只差幾秒，往前多查一分鐘即可共用；較早的班級另查一次。 */
 export function accountChangesReader(db: Firestore) {
   const queries: { from: number; result: Promise<FirebaseFirestore.QuerySnapshot> }[] = [];
   return async (from: number) => {
     const shared = queries.find((q) => q.from <= from);
     if (shared) return { snap: await shared.result, reads: 0 };
-    const start = from - 60000,
+    const start = from - ACCOUNT_SHARED_MS,
       result = db
         .collection('profiles')
         .where('accountChangedAt', '>=', Timestamp.fromMillis(start))
@@ -50,6 +52,17 @@ async function accountsByEmail(db: Firestore, emails: string[]) {
     }
   }
   return { byEmail: new Map([...best].map(([email, x]) => [email, x.uid])), reads };
+}
+/** 信箱查不到帳號時沿用名冊自帶的帳號；但該帳號已改用別的信箱就不沿用，以免算到別人的成績。 */
+async function ownAccounts(db: Firestore, wanted: { email: string; own: string }[]) {
+  const list = wanted.filter((x) => x.own),
+    out = new Map<string, string>();
+  const docs = list.length ? await db.getAll(...list.map((x) => db.doc('profiles/' + x.own))) : [];
+  docs.forEach((d, i) => {
+    const email = d.data()?.email;
+    if (!email || email === list[i].email) out.set(list[i].email, list[i].own);
+  });
+  return { own: out, reads: docs.length };
 }
 const withAccount = (rows: IntegrityStudent[]) =>
   [
@@ -154,10 +167,11 @@ export async function statsRoster(
       let rows = old,
         emailToUid = (cached.emailToUid || {}) as Record<string, string>;
       if (lookup.size) {
-        const found = await accountsByEmail(db, [...lookup]);
-        reads += found.reads;
+        const found = await accountsByEmail(db, [...lookup]),
+          kept = await ownAccounts(db, emails.flatMap((email, i) => (lookup.has(email) && !found.byEmail.has(email) ? [{ email, own: own[i] || '' }] : [])));
+        reads += found.reads + kept.reads;
         rows = old.map((r, i) =>
-          lookup.has(emails[i]) ? { ...r, uid: found.byEmail.get(emails[i]) || own[i] || '' } : r,
+          lookup.has(emails[i]) ? { ...r, uid: found.byEmail.get(emails[i]) || kept.own.get(emails[i]) || '' } : r,
         );
         emailToUid = { ...emailToUid };
         rows.forEach((r, i) => {
@@ -165,11 +179,10 @@ export async function statsRoster(
         });
       }
       const changed = rows.some((r, i) => r.uid !== old[i].uid),
-        // 查到的變動都過了重疊時間才推進界線，之後不再重讀；仍在重疊時間內先不寫。
-        advance = changes.docs.some((d) => {
-          const at = millis(d.data().accountChangedAt);
-          return at >= from && at < accountsAt - ACCOUNT_OVERLAP_MS;
-        });
+        // 界線推進後，下次查詢就看不到的變動才值得寫一次；還會再查到的先不寫。
+        advance = changes.docs.some(
+          (d) => millis(d.data().accountChangedAt) < accountsAt - ACCOUNT_OVERLAP_MS - ACCOUNT_SHARED_MS,
+        );
       let saved = revision;
       if (writeCache && (changed || advance)) {
         const ok = await save({
@@ -203,10 +216,12 @@ export async function statsRoster(
       .filter((r: any) => r.enabled === true && !r.test),
     emails = members.map((r: any) => String(r.email || '')) as string[],
     ownUids = members.map((r: any) => String(r.uid || '')) as string[],
-    found = await accountsByEmail(db, [...new Set(emails.filter(Boolean))]);
-  reads += list.size + found.reads;
+    found = await accountsByEmail(db, [...new Set(emails.filter(Boolean))]),
+    kept = await ownAccounts(db, emails.flatMap((email, i) => (email && !found.byEmail.has(email) ? [{ email, own: ownUids[i] }] : [])));
+  reads += list.size + found.reads + kept.reads;
   const rows: IntegrityStudent[] = members.map((r: any, i: number) => ({
-    uid: found.byEmail.get(emails[i]) || ownUids[i],
+    // 沒有信箱的舊名冊列只能用自帶的帳號。
+    uid: emails[i] ? found.byEmail.get(emails[i]) || kept.own.get(emails[i]) || '' : ownUids[i],
     name: String(r.name || r.studentId || '未命名'),
     studentId: String(r.studentId || ''),
     classId: cl,
@@ -250,11 +265,13 @@ export async function statsRoster(
 /** 名冊身分（學號＋信箱）的指紋：新增、停用、轉班、換信箱都會改變，首次登入不會。 */
 const rosterKey = (rows: IntegrityStudent[], emails: string[]) =>
   statsHash(rows.map((r, i) => JSON.stringify([r.studentId, emails[i] || ''])).sort());
-export async function progressRows(db: Firestore, cid: string, students: IntegrityStudent[]) {
+/** time.at 會記下最早一次讀取的時間。 */
+export async function progressRows(db: Firestore, cid: string, students: IntegrityStudent[], time?: { at: number }) {
   const out = new Map<string, any>();
   for (let i = 0; i < students.length; i += 50) {
     const g = students.slice(i, i + 50),
       ps = await Promise.all(g.map((s) => db.doc(`courses/${cid}/progress/${s.uid}`).get()));
+    if (time) time.at = Math.min(time.at, ...ps.map((p) => p.readTime.toMillis()));
     ps.forEach((p, j) => out.set(g[j].uid, p.data() || { units: {}, activities: {} }));
   }
   return out;

@@ -174,6 +174,11 @@ export async function verifyCompletionBoard(out = '') {
       assert.equal(
         await page.locator('.completion-detail').evaluate((el) => el.scrollWidth > el.clientWidth), false, '1280 寬的學生明細看得到「紀錄」欄');
     await layout('學生明細', true);
+    // 遮名時按「查看」也不出現姓名與學號。
+    await matrix.getByRole('button', { name: '查看', exact: true }).first().click();
+    await page.getByRole('heading', { name: '陳O宥', exact: true }).waitFor();
+    assert.equal(/陳盈宥|110510001/.test(await page.evaluate(() => document.body.outerHTML)), false, '個人視窗跟著遮名');
+    await button('關閉').click();
     await page.getByLabel('顯示姓名', { exact: true }).check();
 
     // 「完成 x／y」固定，不隨狀態篩選改變。
@@ -304,7 +309,13 @@ export async function verifyCompletionBoard(out = '') {
     let detailReads = await calls('getCompletion');
     await page.getByLabel('切換班級', { exact: true }).selectOption('護二甲');
     await matrix.waitFor();
-    assert.equal(await calls('getCompletion'), detailReads, '剛讀過且數字沒變就不重讀');
+    await page.waitForFunction((k) => window.completionTest.calls.filter((x) => x.name === 'getCompletion').length === k, ++detailReads);
+    // 換了人但人數與完成率都相同：再次進入要看到新名單。
+    await page.evaluate(() => window.completionTest.swap('護二甲', 7));
+    await page.getByLabel('切換班級', { exact: true }).selectOption('護二乙');
+    await page.getByLabel('切換班級', { exact: true }).selectOption('護二甲');
+    await matrix.getByText('＊＊＊777', { exact: true }).waitFor();
+    detailReads = await calls('getCompletion');
     await page.evaluate(() => window.completionTest.submit('護二甲', 5));
     const boards = await calls('getCompletionBoard');
     await button('各班比較').click();
@@ -359,6 +370,21 @@ export async function verifyCompletionBoard(out = '') {
     await button('查看 test 班').click();
     await page.getByRole('table', { name: 'test學生單元矩陣' }).waitFor();
     assert(await page.getByText('test 班不納入作答提醒', { exact: false }).isVisible());
+    // 權限被收回：清掉畫面與已載入的名單，不能再進入或匯出。
+    await button('各班比較').click();
+    await page.getByText('已更新到最新進度', { exact: false }).waitFor();
+    await enter('護二乙');
+    await page.getByRole('table', { name: '護二乙學生單元矩陣' }).waitFor();
+    await page.evaluate(() => window.completionTest.setFail('functions/permission-denied'));
+    await button('立即重算本班').click();
+    await page.getByRole('alert').filter({ hasText: '測試：讀取失敗' }).first().waitFor();
+    assert.equal(await page.locator('.completion-detail').count(), 0);
+    assert.equal(await page.getByRole('button', { name: '匯出 CSV' }).filter({ visible: true }).and(page.locator(':enabled')).count(), 0, '不能再匯出');
+    await page.evaluate(() => window.completionTest.setFail(false));
+    await button('重新整理').click();
+    await page.getByText('已更新到最新進度', { exact: false }).waitFor();
+    await button('查看 test 班').click();
+    await page.getByRole('table', { name: 'test學生單元矩陣' }).waitFor();
     await layout('test班');
     assert.deepEqual(errors, []);
     await page.close();

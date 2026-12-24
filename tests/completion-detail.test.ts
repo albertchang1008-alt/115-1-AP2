@@ -115,3 +115,15 @@ test('作答提醒：全班中位數、同帳號只算一次、停用與未登�
   ]);
   assert.deepEqual(raw.rows.map((x) => x.reasons), [['fast'], ['uniform'], ['fast', 'uniform'].slice(0, 0)]);
 });
+
+test('只留下首次完成時間的歷史算進行中並標示不一致；已考完的分類有標示；換鍵不遺失首次完成', () => {
+  const cell = state(make(), 'activity:m', { activityHistory: { 'chapter:甲_m': { opens: 0, completions: 0, firstCompletedAt: 30 } } as any });
+  assert.deepEqual([cell.state, cell.firstDoneAt, cell.mismatch], ['inProgress', 30, true]);
+  const mixed = make();
+  mixed.units[1] = { ...mixed.units[1], bankVersion: 'v1', visibility: 'archived' };
+  assert.deepEqual(boardItems(currentClassCourse(mixed, 'A'))[0].items.filter((x) => x.kind === 'quiz').map((x) => x.title), ['u1', 'u2（已考完）']);
+  const legacy = make({ chapters: undefined, units: [unit('u1', '甲', { activities: [act('m', 'html', { tracking: 'interactive' })] })] });
+  const moved = state(legacy, 'activity:m', { activities: { u1_m: { position: 0, completed: true, updatedAt: 5 } } as any,
+    activityHistory: { u1_m: { opens: 1, completions: 1, firstCompletedAt: 5 }, 'chapter:甲_m': { opens: 1, completions: 0, lastAt: 9 } } as any });
+  assert.deepEqual([moved.state, moved.firstDoneAt, moved.at], ['done', 5, 9]);
+});

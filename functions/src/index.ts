@@ -1,8 +1,8 @@
-import { statsRoster } from './statsRoster';
+import { statsHash, statsRoster } from './statsRoster';
 import { drainReports } from './reportDrain';
 import { createAggregationHandlers, readPages } from './statsAggregation';
 import { withoutTiming } from '../../shared/timingStats';
-import { createCompletionBoardHandlers } from './completionBoard';
+import { createCompletionBoardHandlers, versionOf } from './completionBoard';
 import { createUsageHandler, millis } from './usageStats';
 import { classifyAttemptIntegrity, validateLeaveMetrics } from '../../shared/answerIntegrity';
 import { createIntegrityHandlers } from './answerIntegrity';
@@ -129,7 +129,7 @@ function visibleProgress(progress: Progress, course: Course) {
     ? [...chapterPrefixes].some((prefix) => key.startsWith(prefix))
     : ids.has(key.split('_')[0]);
   progress = withoutTiming(progress);
-  return { ...progress, units: Object.fromEntries(Object.entries(progress.units || {}).filter(([id]) => ids.has(id))), activities: Object.fromEntries(Object.entries(progress.activities || {}).filter(([key]) => activityVisible(key))), attempted: Object.fromEntries(Object.entries(progress.attempted || {}).filter(([id]) => ids.has(id))) } as Progress;
+  return { ...progress, ...(progress.activityHistory ? { activityHistory: Object.fromEntries(Object.entries(progress.activityHistory).filter(([key]) => activityVisible(key))) } : {}), units: Object.fromEntries(Object.entries(progress.units || {}).filter(([id]) => ids.has(id))), activities: Object.fromEntries(Object.entries(progress.activities || {}).filter(([key]) => activityVisible(key))), attempted: Object.fromEntries(Object.entries(progress.attempted || {}).filter(([id]) => ids.has(id))) } as Progress;
 }
 function validateDraft(course: Course) {
   try { size(course); validateCourseDraft(course); } catch (error) { fail((error as Error).message); }
@@ -212,10 +212,14 @@ async function access(
 }
 export const bootstrap = onCall('bootstrap', options, async (req) => {
   const p = await identity(req);
-  const profileRef = db.doc(`profiles/${p.uid}`), known = (await profileRef.get()).data();
-  // 第一次登入或換信箱才更新對應時間；名冊快取靠它找出帳號有變的學生。
-  const accountChangedAt = known && known.email === p.email ? known.accountChangedAt : FieldValue.serverTimestamp();
-  await profileRef.set({ ...p, ...(accountChangedAt ? { accountChangedAt } : {}) });
+  const profileRef = db.doc(`profiles/${p.uid}`);
+  // 讀和寫放在同一個交易，兩個視窗同時登入時，較舊的信箱不會蓋掉較新的。
+  await db.runTransaction(async (tx) => {
+    const known = (await tx.get(profileRef)).data();
+    // 第一次登入或換信箱才更新對應時間；名冊快取靠它找出帳號有變的學生。
+    const accountChangedAt = known && known.email === p.email ? known.accountChangedAt : FieldValue.serverTimestamp();
+    tx.set(profileRef, { ...p, ...(accountChangedAt ? { accountChangedAt } : {}) });
+  });
   if (p.teacher) {
     const snap = await db.collection('courses').where('teacherIds', 'array-contains', p.uid).limit(100).get();
     return { profile: p, courses: snap.docs.map((d) => ({ ...d.data().draft, features: courseFeaturesFromRecord(d.data()), id: d.id, revision:courseRevision(d.data()), archived: !!d.data().archived, publishedAt: d.data().published?.publishedAt || 0 })), testEmails: await testStudents(), version: VERSION };
@@ -1118,32 +1122,47 @@ export const dailyReports = onSchedule(
   },
 );
 export const getCompletion = onCall('getCompletion', options, async (req) => {
-  const { c } = await access(req, req.data.courseId, true);
-  if (!c.published) fail('請先發布課程再查看完成度');
-  if (!c.published.classIds.includes(req.data.classId)) fail('班級不存在');
-  const roster = await rosterQuery(req.data.courseId, c)
-    .where('classId', '==', req.data.classId)
-    .orderBy('studentId')
-    .startAfter(req.data.after || '')
-    .limit(50)
-    .get();
-  const mapping=await statsRoster(db,rosterQuery,req.data.courseId,c,req.data.classId);
-  const byEmail=new Map<string,string>(Object.entries(mapping.emailToUid||{}));
-  const rows = await Promise.all(
-    roster.docs.map(async (d) => {
-      const uid = byEmail.get(d.data().email);
+  const courseId = req.data.courseId, classId = req.data.classId;
+  let { p, c } = await access(req, courseId, true);
+  const syncedAt = async (course: any) => course.rosterVersion === 2 ? 0 : Number((await db.doc('sync/status').get()).data()?.lastRosterSyncedAt) || 0;
+  let version = versionOf(c, await syncedAt(c));
+  for (let attempt = 1; ; attempt++) {
+    if (!c.published) fail('請先發布課程再查看完成度');
+    if (!c.published.classIds.includes(classId)) fail('班級不存在');
+    const roster = await rosterQuery(courseId, c)
+      .where('classId', '==', classId)
+      .orderBy('studentId')
+      .startAfter(req.data.after || '')
+      .limit(50)
+      .get();
+    const mapping = await statsRoster(db, rosterQuery, courseId, c, classId);
+    const byEmail = new Map<string, string>(Object.entries(mapping.emailToUid || {}));
+    const rows = await Promise.all(
+      roster.docs.map(async (d) => {
+        const uid = byEmail.get(d.data().email);
+        return {
+          ...d.data(),
+          uid: uid || null,
+          progress: normalizeProgress(uid ? (await db.doc(`courses/${courseId}/progress/${uid}`).get()).data() as Progress : undefined),
+        };
+      }),
+    );
+    // 回傳前再確認一次：教師仍有權限，且這一頁的名冊、帳號與課程是同一版。
+    const fresh = (await db.doc(`courses/${code(courseId)}`).get()).data();
+    if (!fresh?.teacherIds?.includes(p.uid)) throw new HttpsError('permission-denied', '未獲授權管理此課程');
+    const now = versionOf(fresh, await syncedAt(fresh));
+    if (now === version)
       return {
-        ...d.data(),
-        uid: uid || null,
-        progress: uid
-          ? (await db.doc(`courses/${req.data.courseId}/progress/${uid}`).get()).data() ||
-            emptyProgress()
-          : emptyProgress(),
+        course: completionCourse(c),
+        // 前端比對各頁的版本；轉班、換信箱或帳號改變都會不同，不同就整班重新載入。
+        rosterKey: statsHash([version, Object.entries(mapping.emailToUid || {}).sort(([a], [b]) => (a < b ? -1 : 1))]),
+        rows,
+        next: roster.size === 50 ? roster.docs.at(-1)!.data().studentId : null,
       };
-    }),
-  );
-  // rosterKey：前端比對各頁名冊是否同一版，途中有異動就整班重新載入。
-  return { course: completionCourse(c), rosterKey: mapping.rosterKey, rows, next: roster.size === 50 ? roster.docs.at(-1)!.data().studentId : null };
+    if (attempt >= 3) throw new HttpsError('aborted', '名冊或課程正在變動，請稍後重新讀取');
+    c = fresh;
+    version = now;
+  }
 });
 export const createSnapshot = onCall('createSnapshot', options, async (req) => {
   const { c, p } = await access(req, req.data.courseId, true);

@@ -180,6 +180,10 @@ export function boardTotal(summaries: BoardSummary[]): BoardSummary {
   const requiredNames = new Set(
     summaries.flatMap((s) => Object.keys(s.rates).filter((name) => s.rates[name].required)),
   );
+  // 期限看所有適用的班級，不受完成率只算必做班影響。
+  const dues = new Map<string, Set<string>>();
+  for (const s of summaries)
+    for (const [name, rate] of Object.entries(s.rates)) dues.set(name, (dues.get(name) || new Set()).add(rate.dueAt));
   for (const summary of summaries)
     for (const [name, rate] of Object.entries(summary.rates)) {
       if (requiredNames.has(name) && !rate.required) continue;
@@ -191,7 +195,7 @@ export function boardTotal(summaries: BoardSummary[]): BoardSummary {
         total,
         percent: total ? (done / total) * 100 : null,
         required: rate.required,
-        dueAt: !old || old.dueAt === rate.dueAt ? rate.dueAt : '各班不同',
+        dueAt: dues.get(name)!.size > 1 ? '各班不同' : rate.dueAt,
       };
     }
   return {
@@ -211,7 +215,8 @@ export function boardTotal(summaries: BoardSummary[]): BoardSummary {
  * marks：r 必做、o 選看、R／O 同前但沒有可完成的項目、- 不適用；done、due 依 marks 中適用的單元排列。
  */
 export interface BoardPayload {
-  chapters: [name: string, title: string][];
+  /** 標題與名稱相同時省略標題。 */
+  chapters: [name: string, title?: string][];
   dues: string[];
   classes: (Omit<BoardResponse['classes'][number], 'summary'> & {
     summary: null | { count: number; allDone: number; doneSum: number; eligible: number; marks: string; done: number[]; due: number[] };
@@ -226,7 +231,7 @@ export function packBoard(board: Omit<BoardResponse, 'total'>, withTotal: boolea
     dueIndex = (due: string) => (dues.includes(due) ? dues.indexOf(due) : dues.push(due) - 1);
   return {
     ...board,
-    chapters: chapters.map(({ name, title }) => [name, title]),
+    chapters: chapters.map(({ name, title }) => (title === name ? [name] : [name, title])),
     dues,
     classes: board.classes.map((x) => {
       const s = x.summary,
@@ -285,7 +290,7 @@ export function unpackBoard({ chapters, dues, classes, withTotal, incomplete, te
   });
   const summaries = full.flatMap((x) => (x.summary ? [x.summary] : []));
   return {
-    chapters: chapters.map(([name, title]) => ({ name, title })),
+    chapters: chapters.map(([name, title = name]) => ({ name, title })),
     classes: full,
     total: withTotal && summaries.length ? boardTotal(summaries) : null,
     incomplete,

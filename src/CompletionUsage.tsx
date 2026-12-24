@@ -64,6 +64,7 @@ export function UsageCell({ usage, student, name, open }: { usage: UsageState; s
     ? <button className="completion-link completion-usage" aria-label={`${name}：近 7 天使用 ${days} 天，查看使用紀錄`} onClick={open}>{text}</button>
     : <span className="completion-usage">{text}</span>;
 }
+export const usageColumns = (usage: ClassUsage | undefined) => Object.keys(usageCsv(usage, {} as CompletionStudent));
 /** 近 7 天使用欄的匯出文字；沒有資料時不寫 0。 */
 export function usageCsv(usage: ClassUsage | undefined, s: CompletionStudent): Record<string, string | number> {
   const known = usage && usage.startedAt !== null,

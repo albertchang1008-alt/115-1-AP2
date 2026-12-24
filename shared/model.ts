@@ -511,7 +511,10 @@ export function activityRecord(course: Course, name: string, activityId: string,
   const current = p.activities?.[key];
   const legacy = legacyKey ? p.activities?.[legacyKey] : undefined;
   const record = current?.completed ? current : legacy?.completed ? legacy : current ?? legacy;
-  const history = p.activityHistory?.[key] ?? (legacyKey ? p.activityHistory?.[legacyKey] : undefined);
+  const own = p.activityHistory?.[key], old = legacyKey ? p.activityHistory?.[legacyKey] : undefined;
+  // 新舊兩個鍵都有歷史時，首次完成時間取較早的，不因換鍵而遺失。
+  const firsts = [own?.firstCompletedAt, old?.firstCompletedAt].filter((t): t is number => !!t);
+  const history = own && old && firsts.length ? { ...own, firstCompletedAt: Math.min(...firsts) } : own ?? old;
   return { record, history, legacyUnitId: legacyUnit?.id };
 }
 /** Keep the first-unit fallback for courses that still use legacy activity keys. */

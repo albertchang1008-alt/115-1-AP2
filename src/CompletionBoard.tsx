@@ -6,7 +6,7 @@ import {
   Course,
   Unit,
   completion,
-  emptyProgress,
+  normalizeProgress,
   forClass,
   parseCourseTime,
 } from '../shared/model';
@@ -30,12 +30,13 @@ import {
   readBoardPreferences,
   saveBoardPreferences,
   statusMatrix,
+  uniqueColumns,
 } from '../shared/completionBoard';
 import { rowsSummary, unpackBoard, type BoardPayload, type BoardResponse, type BoardSummary } from '../shared/completionBase';
 import { answerReminders, reminderText, type Reminder } from '../shared/completionDetail';
 import { integrityReasonText } from '../shared/answerIntegrity';
 import { CompletionActivity } from './CompletionActivity';
-import { StudentUsagePanel, UsageCell, UsageHeading, UsageShares, UsageTotal, usageCsv, type UsageState } from './CompletionUsage';
+import { StudentUsagePanel, UsageCell, UsageHeading, UsageShares, UsageTotal, usageColumns, usageCsv, type UsageState } from './CompletionUsage';
 import type { ClassUsage } from '../shared/studentUsage';
 import type { API } from './service';
 
@@ -85,7 +86,7 @@ async function loadPages(
     published = page.course;
     rosterKey = page.rosterKey;
     rows.push(
-      ...page.rows.map((r) => ({ ...r, classId, progress: r.progress || emptyProgress() })),
+      ...page.rows.map((r) => ({ ...r, classId, progress: normalizeProgress(r.progress) })),
     );
     onPage(rows.length);
     after = page.next || '';
@@ -374,8 +375,6 @@ function BoardDialog({
     </div>
   );
 }
-/** 重複進入同一班時沿用已載入資料的時間；各班比較的數字變了就重新讀取。 */
-const DETAIL_FRESH_MS = 5 * 60000;
 const averageText = (s: BoardSummary | null | undefined) =>
   s?.averageDone == null
     ? '—'
@@ -436,6 +435,27 @@ export default function CompletionBoard({
   // 換課程、換班或離開後，較晚回來的舊回應一律丟棄。
   const boardRequest = useRef(0),
     classRequest = useRef(0);
+  /** 權限被收回或登入失效：畫面上和記憶體裡的學生資料全部清掉。其他錯誤保留上次結果。 */
+  function denied(e: unknown) {
+    if (!/permission-denied|unauthenticated/.test(String((e as { code?: string })?.code))) return false;
+    boardRequest.current++;
+    classRequest.current++;
+    usageRequest.current.latest = {};
+    setBoard(null);
+    setCache({});
+    setUsages({});
+    setCl(null);
+    setCell(null);
+    setStudent(null);
+    setReminderOf(null);
+    setUsageFor(null);
+    setDueOf(null);
+    setBusy(false);
+    setBoardBusy(false);
+    setLoading('');
+    setBoardError((e as Error).message);
+    return true;
+  }
   async function loadBoard() {
     const ticket = ++boardRequest.current;
     setBoardBusy(true);
@@ -444,7 +464,7 @@ export default function CompletionBoard({
       const result = unpackBoard(await api.call<BoardPayload>('getCompletionBoard', { courseId: course.id }));
       if (ticket === boardRequest.current) setBoard(result);
     } catch (e) {
-      if (ticket === boardRequest.current) setBoardError((e as Error).message);
+      if (ticket === boardRequest.current && !denied(e)) setBoardError((e as Error).message);
     } finally {
       if (ticket === boardRequest.current) setBoardBusy(false);
     }
@@ -460,7 +480,7 @@ export default function CompletionBoard({
       const data = await api.call<ClassUsage>('getClassPlatformUsage', { courseId: course.id, classId });
       if (current()) setUsages((old) => ({ ...old, [classId]: { data } }));
     } catch (e) {
-      if (current()) setUsages((old) => ({ ...old, [classId]: { error: (e as Error).message } }));
+      if (current() && !denied(e)) setUsages((old) => ({ ...old, [classId]: { error: (e as Error).message } }));
     }
   }
   async function loadClass(classId: string, rebuild = false) {
@@ -490,7 +510,7 @@ export default function CompletionBoard({
       });
       if (current()) setCache((old) => ({ ...old, [classId]: result }));
     } catch (e) {
-      if (current()) setError((e as Error).message);
+      if (current() && !denied(e)) setError((e as Error).message);
     } finally {
       if (current()) {
         setBusy(false);
@@ -534,12 +554,9 @@ export default function CompletionBoard({
     setStudent(null);
     setReminderOf(null);
     setUsageFor(null);
-    const old = cache[classId],
-      latest = board?.classes.find((x) => x.classId === classId)?.summary;
-    const same =
-      !latest ||
-      (old && JSON.stringify(rowsSummary(old.course, classId, boardStudents(old.rows))) === JSON.stringify(latest));
-    if (!old || Date.now() - old.loadedAt > DETAIL_FRESH_MS || !same) void loadClass(classId);
+// 完成率相同不代表名單相同，每次進入都重新讀取，也不先顯示舊名單。
+    setCache({});
+    void loadClass(classId);
   }
   function back() {
     classRequest.current++;
@@ -566,13 +583,17 @@ export default function CompletionBoard({
         ? `名冊有 ${x.duplicateAccounts} 筆重複帳號`
         : '';
   const comparisonCsv = () => {
+    const names = uniqueColumns(
+      columns.map(({ name, title }) => ({ name, label: title + (optional(name) ? '（選看）' : '') })),
+      ['班級', '人數', '全部完成', '平均完成', '資料時間'],
+    );
     const row = (label: string, s: BoardSummary | null, at: string) => ({
       班級: label,
       人數: s?.count ?? '無法取得',
       全部完成: allDoneText(s),
       平均完成: averageText(s),
       ...Object.fromEntries(
-        columns.map(({ name, title }) => [title + (optional(name) ? '（選看）' : ''), rateText(s?.rates[name]) + (!optional(name) && s?.rates[name]?.required === false ? '（選看）' : '')]),
+        columns.map(({ name }) => [names.get(name)!, rateText(s?.rates[name]) + (!optional(name) && s?.rates[name]?.required === false ? '（選看）' : '')]),
       ),
       資料時間: at,
     });
@@ -900,8 +921,10 @@ export default function CompletionBoard({
           </button>
           <button
             // 匯出全班目前單元，不受搜尋、排序與狀態篩選影響。
+            title="匯出包含完整姓名及學號"
+            disabled={busy}
             onClick={() =>
-              downloadCsv(`${className(cl)}完成度.csv`, matrixCsv(detail.boardCourse, cl, detail.students, now).map((r, i) => ({
+              downloadCsv(`${className(cl)}完成度.csv`, matrixCsv(detail.boardCourse, cl, detail.students, now, usageColumns(usage.data)).map((r, i) => ({
                 ...r,
                 ...usageCsv(usage.data, detail.students[i]),
               })))
@@ -1178,7 +1201,14 @@ export default function CompletionBoard({
           </ul>
         </BoardDialog>
       )}
-      {student && detail && renderStudentDetail(detail.visible, student, () => setStudent(null))}
+      {student &&
+        detail &&
+        // 個人視窗跟著遮名設定；帳號仍保留供查詢。
+        renderStudentDetail(
+          detail.visible,
+          { ...student, name: displayName(student.name), studentId: displayId(student.studentId) },
+          () => setStudent(null),
+        )}
     </div>
   );
 }

@@ -85,9 +85,9 @@ export function addTiming(
   }
   return t;
 }
-/** 回傳學生端前的共同出口：去掉教師統計用欄位。 */
+/** 回傳學生端前的共同出口：去掉教師統計與視窗切換線索。 */
 export function withoutTiming(progress: Progress): Progress {
-  const { completionUpdatedAt: _updatedAt, ...p } = progress;
+  const { completionUpdatedAt: _updatedAt, windowSwitches: _switches, windowSwitchedAt: _switchedAt, ...p } = progress as Progress & { windowSwitches?: unknown; windowSwitchedAt?: unknown };
   return {
     ...p,
     units: Object.fromEntries(

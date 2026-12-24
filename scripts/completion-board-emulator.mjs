@@ -448,8 +448,7 @@ const cases = {
     };
     let older;
     try { older = await open(cid); } finally { Query.prototype.get = get; }
-    assert.deepEqual([older.classes[0].summary.doneSum, newer.classes[0].summary.doneSum], [0, 1]);
-    assert.ok(older.classes[0].updatedAt < newer.classes[0].updatedAt, '資料時間要反映讀取先後');
+    assert.deepEqual([older.classes[0].summary.doneSum, newer.classes[0].summary.doneSum], [1, 1], '底已換版就重做，不回傳較舊的數字');
     await same(cid, '之後');
     // 逾時：回報失敗後等背景工作結束，底與界線都沒有動。
     await submit(cid, 'A', 1, 'u3'); await actions.影片完成(cid, 'A', 1);
@@ -457,12 +456,31 @@ const cases = {
     Query.prototype.get = async function (...a) { const s = await get.apply(this, a); if (this._queryOptions?.collectionId === 'progress') await new Promise((r) => setTimeout(r, 900)); return s; };
     try {
       const c = (await root(cid).get()).data(), rosterQuery = () => db.collection('enrollments').where('courseId', '==', cid);
+      const runTx = db.runTransaction; let started = 0;
+      db.runTransaction = function (...a) { started++; return runTx.apply(db, a); };
       const r = await computeBoards(db, rosterQuery, cid, c, () => ['A'], { write: true, uid: 'teacher' }, Date.now() + 500);
       assert.equal(r.results[0].status, 'stale');
       await new Promise((r) => setTimeout(r, 1200));
+      db.runTransaction = runTx;
+      assert.equal(started, 0, '逾時後不再開始存回');
     } finally { Query.prototype.get = get; console.error = log; }
     assert.deepEqual(await stored(cid, 'A'), before);
+    // 已送出的存回在期限後才回音：回報的結果要與實際存下的一致。
+    const runTx = db.runTransaction;
+    db.runTransaction = async function (...a) { const r = await runTx.apply(db, a); await new Promise((ok) => setTimeout(ok, 1500)); return r; };
+    try {
+      const c = (await root(cid).get()).data();
+      const r = await computeBoards(db, () => db.collection('enrollments').where('courseId', '==', cid), cid, c, () => ['A'], { write: true, uid: 'teacher' }, Date.now() + 1200);
+      const now = await stored(cid, 'A');
+      assert.deepEqual([r.results[0].status, r.results[0].saved, now.revision, now.rows], ['ok', true, before.revision + 1, r.results[0].base.rows]);
+    } finally { db.runTransaction = runTx; }
     await same(cid, '逾時後再開');
+    // 單純撤權，名冊與課程都沒改：拒絕，而且不寫入。
+    await actions.達標(cid, 'A', 0); await actions.反思(cid, 'A', 0);
+    const kept = await stored(cid, 'A');
+    await assert.rejects(during(() => root(cid).update({ teacherIds: ['other'] }), () => open(cid)), { code: 'permission-denied' });
+    assert.deepEqual(await stored(cid, 'A'), kept, '被撤權的教師不得存回');
+    await root(cid).update({ teacherIds: ['teacher', 'other'] });
     // 撤權：重試前重新確認，不回傳任何資料。
     await actions.達標(cid, 'A', 1); await actions.反思(cid, 'A', 1);
     await assert.rejects(during(async () => { await root(cid).update({ teacherIds: ['other'] }); await enroll(cid, 'A', 7); await touchRoster(cid); }, () => open(cid)), { code: 'permission-denied' });
@@ -471,6 +489,119 @@ const cases = {
     const p = Query.prototype.get; fired = false;
     Query.prototype.get = async function (...a) { const s = await p.apply(this, a); if (!fired) { fired = true; await root(cid).update({ teacherIds: ['other'] }); } return s; };
     try { await assert.rejects(run('getCompletionSummary', teacher, { courseId: cid, classId: 'A' }), { code: 'permission-denied' }); } finally { Query.prototype.get = p; }
+  },
+  async '帳號並行登入、跨班換信箱、名冊自帶舊帳號：同一帳號不會算給兩個人'() {
+    const cid = 'moving', as = (uid, cl, i) => run('bootstrap', { ...student(cid, cl, i), uid }, {});
+    await seed(cid, { A: 2, B: 1 }, { loggedIn: () => false });
+    await progressRef(cid, 'one').set({ units: { u3: { best: 100, attempts: 1 } }, activities: { 'chapter:乙_video': { completed: true } } });
+    await as('one', 'A', 0);
+    await same(cid, '起點');
+    // 舊登入已讀到舊信箱、還沒寫入時，同一帳號以新信箱登入。
+    const get = Transaction.prototype.get; let second;
+    Transaction.prototype.get = async function (...a) {
+      const s = await get.apply(this, a);
+      if (!second && a[0]?.path === 'profiles/one') { second = as('one', 'A', 1); await new Promise((ok) => setTimeout(ok, 200)); }
+      return s;
+    };
+    try { await as('one', 'A', 0); await second; } finally { Transaction.prototype.get = get; }
+    await same(cid, '並行登入後');
+    assert.equal((await open(cid)).total.doneSum, 1);
+    // A 班讀完名冊後、B 班重建名冊前，帳號改用 B 班信箱；再換回來。
+    const q = Query.prototype.get;
+    for (const [cl, i, slow] of [['B', 0, 'B'], ['A', 0, 'A']]) {
+      await db.doc(`courses/${cid}/statsPrivate/roster_${slow}`).update({ stamp: '' });
+      let fired = false;
+      Query.prototype.get = async function (...a) {
+        if (!fired && this._queryOptions?.collectionId === 'enrollments') { fired = true; await new Promise((ok) => setTimeout(ok, 300)); await as('one', cl, i); }
+        return q.apply(this, a);
+      };
+      let r;
+      try { r = await open(cid); } finally { Query.prototype.get = q; }
+      assert.ok(fired);
+      assert.deepEqual([r.incomplete, r.total.doneSum], [false, 1], `換到 ${cl} 班`);
+      await same(cid, '換班級信箱', r);
+    }
+    // 名冊自帶帳號：信箱沒人登入才沿用；該帳號已改用別的信箱就不沿用。
+    await enroll(cid, 'B', 0, { uid: 'one' }); await touchRoster(cid);
+    assert.deepEqual((await open(cid)).classes.map((x) => x.summary.doneSum), [1, 0], '首次建名冊');
+    await as('one', 'B', 0); await open(cid); await as('one', 'A', 1);
+    assert.deepEqual((await open(cid)).classes.map((x) => x.summary.doneSum), [1, 0], '沿用快取');
+    assert.deepEqual((await open(cid, { classId: 'B', rebuild: true })).classes[0].summary.doneSum, 0);
+    await enroll(cid, 'B', 0, { uid: 'never-logged-in' }); await touchRoster(cid); await open(cid);
+    assert.equal((await stored(cid, 'B')).rows[0].u, 'never-logged-in');
+  },
+  async 'AI 工具查到一半別人先存回：重算，不把舊數字當最新'() {
+    const cid = 'mcprace';
+    await seed(cid, { A: 2 });
+    await open(cid); await age(cid, ['A'], 3600000);
+    const get = Query.prototype.get; let fired = false;
+    Query.prototype.get = async function (...a) {
+      const s = await get.apply(this, a);
+      if (!fired && this._queryOptions?.collectionId === 'progress') { fired = true; await actions.影片完成(cid, 'A', 0); await submit(cid, 'A', 0, 'u3'); await open(cid); }
+      return s;
+    };
+    try { assert.equal((await run('getCompletionSummary', teacher, { courseId: cid, classId: 'A' })).completedRequiredChapters, 1); } finally { Query.prototype.get = get; }
+  },
+  async '學生明細分頁：查詢途中轉班、分頁間換帳號、途中撤權'() {
+    const cid = 'paging', pageOf = (after = '') => run('getCompletion', teacher, { courseId: cid, classId: 'A', after });
+    await seed(cid, { A: 51, B: 0 });
+    const get = Query.prototype.get; let fired = false;
+    Query.prototype.get = async function (...a) {
+      const s = await get.apply(this, a);
+      if (!fired && this._queryOptions?.collectionId === 'enrollments') { fired = true; await enroll(cid, 'A', 0, { classId: 'B' }); await touchRoster(cid); }
+      return s;
+    };
+    let first;
+    try { first = await pageOf(); } finally { Query.prototype.get = get; }
+    const second = await pageOf(first.next);
+    assert.equal(first.rows.length + second.rows.length, 50, '轉出的學生不列入');
+    assert.ok(first.rows.every((r) => r.studentId !== 'A000'));
+    assert.equal(first.rosterKey, (await pageOf()).rosterKey);
+    await login(cid, 'A', 1, 'replaced');
+    assert.notEqual((await pageOf(first.next)).rosterKey, first.rosterKey, '換帳號要能辨識');
+    await db.doc(`courses/${cid}/progress/${uidOf(cid, 'A', 2)}`).set({ activityHistory: { x: { opens: 1, completions: 0 } } });
+    assert.deepEqual((await pageOf()).rows.find((r) => r.studentId === 'A002').progress.units, {}, '缺欄位的進度要補齊');
+    const read = DocumentReference.prototype.get; fired = false;
+    DocumentReference.prototype.get = async function (...a) {
+      const s = await read.apply(this, a);
+      if (!fired && this.path.includes('/progress/')) { fired = true; await root(cid).update({ teacherIds: ['other'] }); }
+      return s;
+    };
+    try { await assert.rejects(pageOf(), { code: 'permission-denied' }); } finally { DocumentReference.prototype.get = read; }
+  },
+  async '只補算作答時間：其他進度欄位都不動；學生端不帶視窗線索與看不到的活動歷史'() {
+    const cid = 'onlytiming';
+    await seed(cid, { A: 1 });
+    await submit(cid, 'A', 0, 'u1');
+    const ref = progressRef(cid, uidOf(cid, 'A', 0));
+    await ref.update({ classId: '原班', activityUpdatedAt: 99, windowSwitches: { x: 1 }, windowSwitchedAt: 5, 'units.u1.timing': FieldValue.delete(),
+      activities: { 'chapter:甲_material': { completed: true } }, activityHistory: { 'chapter:甲_material': { opens: 1, completions: 1 }, 'chapter:不可見_x': { opens: 1, completions: 0 } } });
+    const before = (await ref.get()).data(), args = { courseId: cid, classId: 'A', only: 'timing' }, plan = await run('rebuildStats', teacher, args);
+    await run('rebuildStats', teacher, { ...args, dryRun: false, confirm: true, planHash: plan.planHash, cursor: 0 });
+    const after = (await ref.get()).data();
+    assert.equal(after.units.u1.timing.attempts, 1);
+    delete after.units.u1.timing;
+    assert.deepEqual(after, before);
+    const mine = await run('getProgress', student(cid, 'A', 0), { courseId: cid });
+    assert.deepEqual(Object.keys(mine.activityHistory), ['chapter:甲_material']);
+    assert.ok(!('windowSwitches' in mine) && !('windowSwitchedAt' in mine));
+  },
+  async '七天效期：滿 168 小時前沿用，滿了整班重算；名冊快取單獨過期也正確'() {
+    const cid = 'week', H = 3600000, times = async () => [(await stored(cid, 'A')).lastFullAt, (await db.doc(`courses/${cid}/statsPrivate/roster_A`).get()).data().builtAt];
+    await seed(cid, { A: 2 });
+    await open(cid);
+    await age(cid, ['A'], 167 * H);
+    const before = await times();
+    await same(cid, '167 小時');
+    assert.deepEqual(await times(), before);
+    await db.doc(`courses/${cid}/statsPrivate/roster_A`).update({ expiresAt: 1 });
+    await actions.達標(cid, 'A', 0);
+    await same(cid, '只有名冊快取過期');
+    assert.ok((await times())[1] > before[1] && (await times())[0] === before[0]);
+    await age(cid, ['A'], 2 * H);
+    const old = (await times())[0];
+    await same(cid, '169 小時');
+    assert.ok((await times())[0] > old + 100 * H, '滿七天整班重算');
   },
   async 'AI 工具維持 5,000 人名冊上限，超過時回報原本的錯誤'() {
     const cid = 'large';
@@ -730,6 +861,13 @@ const cases = {
     await db.doc('sync/status').set({ lastRosterSyncedAt: Date.now() }, { merge: true });
     await age(cid, classes, 30 * 3600000);
     await row('隔天、別的課程剛同步過名冊', 20, undefined, (m) => assert.equal(m.writes, 0));
+    // 無關課程的 25 個帳號：重疊時間過後推進一次，之後不再重讀。
+    for (let i = 0; i < 25; i++) await db.doc('profiles/unrelated-' + i).set({ email: `x${i}@unrelated.test`, accountChangedAt: FieldValue.serverTimestamp() });
+    const noise = [];
+    for (const ms of [20000, 140000, 200000, 86400000 / 2]) { await age(cid, classes, ms); noise.push((await measure(() => open(cid))).reads); }
+    report['25 個無關帳號變動後（20 秒、160 秒、6 分鐘、半天）'] = noise;
+    console.log('無關帳號', noise.join(','));
+    assert.ok(noise.at(-1) <= 20, '不得一直重讀：' + noise);
     for (let i = 0; i < 20; i++) await actions.影片完成(cid, i < 8 ? 'N1' : i < 14 ? 'N2' : 'N3', i);
     await row('20 人有新進度', 45);
     await row('剛更新完馬上再打開（重疊 2 分鐘內）', 45, undefined, (m) => assert.equal(m.writes, 0));

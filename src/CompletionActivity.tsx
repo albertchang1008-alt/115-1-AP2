@@ -128,6 +128,7 @@ export function CompletionActivity({
         </label>
         <span className="completion-actions">
           <button
+            title="匯出包含完整姓名及學號"
             disabled={!rows.length}
             onClick={() =>
               downloadCsv(`${className}-${chapter.title}-${item.title}-${scope}.csv`.replace(/[\\/:*?"<>|]/g, '_'), csv())

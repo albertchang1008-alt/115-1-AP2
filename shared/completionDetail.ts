@@ -5,6 +5,7 @@ import {
   isRequiredActivity,
   orderedChapters,
   parseCourseTime,
+  unitVisibility,
   type Activity,
   type Course,
   type Unit,
@@ -79,7 +80,7 @@ export function boardItems(course: Course): { name: string; title: string; items
             (unit): BoardItem => ({
               key: 'unit:' + unit.id,
               chapter: name,
-              title: unit.title,
+              title: unit.title + (unitVisibility(unit) === 'archived' ? '（已考完）' : ''),
               kind: 'quiz',
               required: chapter.required,
               unit,
@@ -128,7 +129,9 @@ export function itemCell(course: Course, item: BoardItem, student: CompletionStu
     });
   }
   const { record, history } = activityRecord(course, item.chapter, item.activity!.id, p),
-    started = !!record || !!history?.opens || !!history?.completions;
+    // 沒有次數、只留下首次完成時間的舊紀錄，也是開過的證據。
+    finished = !!history?.completions || !!history?.firstCompletedAt,
+    started = !!record || !!history?.opens || finished;
   const state = record?.completed ? 'done' : started ? 'inProgress' : 'notStarted';
   return finish(
     item.kind === 'material'
@@ -137,7 +140,7 @@ export function itemCell(course: Course, item: BoardItem, student: CompletionStu
           at: history?.lastAt || undefined,
           firstDoneAt: history?.firstCompletedAt || undefined,
           ...(history?.estimated ? { estimated: true } : {}),
-          ...(!record?.completed && history?.completions ? { mismatch: true } : {}),
+          ...(!record?.completed && finished ? { mismatch: true } : {}),
         }
       : { state, at: record?.updatedAt || undefined },
   );

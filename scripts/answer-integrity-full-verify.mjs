@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import assert from 'node:assert/strict';
@@ -16,7 +17,7 @@ const require = createRequire(new URL('../functions/package.json', import.meta.u
 const out = path.resolve(
   process.argv.includes('--out')
     ? process.argv[process.argv.indexOf('--out') + 1]
-    : '/tmp/answer-integrity-full',
+    : path.join(process.env.RUNNER_TEMP || os.tmpdir(), 'answer-integrity-full'),
 );
 fs.mkdirSync(out, { recursive: true });
 const courseId = 'integrity-full-demo',

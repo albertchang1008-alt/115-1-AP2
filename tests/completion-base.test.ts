@@ -164,3 +164,22 @@ test('55 人、120 個單元的底遠低於單份上限；學生端回傳不含�
   assert.ok(Buffer.byteLength(JSON.stringify(build(c, 'A', Array.from({ length: 55 }, emptyProgress)))) < 32 * 1024);
   assert.equal('completionUpdatedAt' in withoutTiming({ ...emptyProgress(), completionUpdatedAt: { seconds: 1 } }), false);
 });
+
+test('合法的長單元名稱，四班 120 個單元仍不超過 32 KiB；標題不同時完整還原', () => {
+  const names = Array.from({ length: 120 }, (_, i) => '長'.repeat(42) + i);
+  const c: Course = { ...base(), classIds: ['A', 'B', 'C', 'D'], units: names.map((n, i) => unit('u' + i, n)), chapterOrder: names, chapterOverrides: {}, classUnits: {},
+    chapters: Object.fromEntries(names.map((n) => [n, { ...chapter(n), dueAt: '2026-12-31T23:59' }])) };
+  const classes = c.classIds.map((id) => ({ classId: id, status: 'ok' as const, updatedAt: 1, duplicateAccounts: 0, summary: boardSummary(c, id, build(c, id, [emptyProgress()])) }));
+  const chapters = names.map((name, i) => ({ name, title: i ? name : '另一個標題' }));
+  const payload = packBoard({ chapters, classes, incomplete: false, testClasses: [] }, true), size = Buffer.byteLength(JSON.stringify(payload));
+  assert.ok(size <= 32 * 1024, String(size));
+  assert.deepEqual(unpackBoard(JSON.parse(JSON.stringify(payload))).chapters, chapters);
+});
+test('有的班必做、有的班選看：完成率只算必做班，期限仍看所有班', () => {
+  const rate = (required: boolean, dueAt: string) => ({ done: 1, total: 1, percent: 100, required, dueAt });
+  const s = (classId: string, r: ReturnType<typeof rate>) => ({ classId, count: 1, allDone: 1, doneSum: 1, totalSum: 1, averageDone: 1, requiredTotal: 1, rates: { 甲: r } });
+  for (const list of [[s('A', rate(true, '')), s('B', rate(false, '2027-01-01T00:00'))], [s('B', rate(false, '2027-01-01T00:00')), s('A', rate(true, ''))]]) {
+    const x = boardTotal(list).rates.甲;
+    assert.deepEqual([x.total, x.required, x.dueAt], [1, true, '各班不同']);
+  }
+});

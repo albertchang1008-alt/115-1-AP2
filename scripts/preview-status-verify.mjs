@@ -2,6 +2,7 @@ import {buildSync} from 'esbuild';
 import {chromium} from 'playwright';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 export async function verifyPreviewStatus({out}={}){
  if(out)await fs.mkdir(out,{recursive:true});
@@ -71,4 +72,4 @@ export async function verifyPreviewStatus({out}={}){
  }}finally{await browser.close();}
  if(out)await fs.writeFile(path.join(out,'browser-verification.json'),JSON.stringify(reports,null,2)+'\n');return reports;
 }
-if(process.argv.includes('--shots'))console.log(JSON.stringify(await verifyPreviewStatus({out:process.env.PREVIEW_STATUS_EVIDENCE||'/private/tmp/preview-status-ui-evidence'}),null,2));
+if(process.argv.includes('--shots'))console.log(JSON.stringify(await verifyPreviewStatus({out:process.env.PREVIEW_STATUS_EVIDENCE||path.join(process.env.RUNNER_TEMP||os.tmpdir(),'preview-status-ui-evidence')}),null,2));

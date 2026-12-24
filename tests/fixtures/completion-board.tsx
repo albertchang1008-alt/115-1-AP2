@@ -48,7 +48,7 @@ const calls: { name: string; data: any }[] = [],
   notices: string[] = [],
   pending: (() => void)[] = [];
 let started: number | null = 30,
-  fail = false,
+  fail: boolean | string = false,
   paused = false,
   stale = '',
   missing = '',
@@ -58,7 +58,7 @@ const api: API = {
   async call(name, data) {
     calls.push({ name, data });
     if (paused) await new Promise<void>((resolve) => pending.push(resolve));
-    if (fail) throw Error('測試：讀取失敗');
+    if (fail) throw Object.assign(Error('測試：讀取失敗'), typeof fail === 'string' ? { code: fail } : {});
     if (name === 'getCompletionBoard') {
       const ids: string[] = data.classId ? [data.classId] : course.classIds.filter((id) => id !== 'test');
       const classes = ids.map((classId) => ({
@@ -139,9 +139,13 @@ const root = createRoot(document.getElementById('root')!);
   setStarted(value: number | null) { started = value; },
   setStale(value: string) { stale = value; },
   setMissing(value: string) { missing = value; },
-  setFail(value: boolean) { fail = value; },
+  setFail(value: boolean | string) { fail = value; },
   setPaused(value: boolean) { paused = value; },
   resolve() { pending.shift()?.(); },
+  /** 換成另一位學生，進度相同。 */
+  swap(classId: string, i: number) {
+    rows[classId][i] = { ...rows[classId][i], studentId: '110510777', email: 'swap@example.test' };
+  },
   /** 有學生新交卷：各班比較與已載入的明細會不同。 */
   submit(classId: string, i: number) {
     rows[classId][i] = { ...rows[classId][i], progress: structuredClone(rows[classId][0].progress) };

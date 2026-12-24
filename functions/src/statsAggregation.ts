@@ -1,7 +1,7 @@
 import { HttpsError } from 'firebase-functions/v2/https';
 import { onCall } from './callable';
 import { onSchedule } from 'firebase-functions/v2/scheduler';
-import type { Firestore } from 'firebase-admin/firestore';
+import { FieldPath, type Firestore } from 'firebase-admin/firestore';
 import {
   forClass,
   orderedChapters,
@@ -233,6 +233,15 @@ export function createAggregationHandlers(
             );
           if (nowSignature !== signature)
             throw new HttpsError('aborted', '補算期間新增作答，請重試同一cursor');
+          if (timingOnly) {
+            // 只更新作答時間：活動時間、班級與其他進度欄位都不動。沒有任何紀錄的分類不必補。
+            const patch = Object.entries(timings).flatMap(([id, timing]): unknown[] =>
+              p.units?.[id] ? [new FieldPath('units', id, 'timing'), timing]
+              : timing.attempts ? [new FieldPath('units', id), { best: -1, attempts: 0, updatedAt: 0, timing }] : []);
+            if (current.exists && patch.length)
+              tx.update(ref, patch[0] as FieldPath, patch[1], ...patch.slice(2));
+            return;
+          }
           const us = { ...(p.units || {}) };
           for (const [id, timing] of Object.entries(timings))
             us[id] = { ...(us[id] || { best: -1, attempts: 0, updatedAt: 0 }), timing };

@@ -26,12 +26,16 @@ export const BOARD_FULL_MS = 7 * 86400000;
 const WARN_BYTES = 512 * 1024;
 const MAX_CHANGES = 5000;
 const MAX_ATTEMPTS = 3;
+/** 確認帳號對應時往前多看的時間，吸收伺服器時間落差。 */
+const ACCOUNT_CHECK_MS = 10000;
 /** 純讀查詢（AI 工具）沿用原本的名冊上限；要存快取的看板用較小的預設值。 */
 const READ_ONLY_ROSTER = 5000;
 const sameRows = (a: BoardRow[], b: BoardRow[]) =>
   a.length === b.length && a.every((r, i) => r.k === b[i].k && r.u === b[i].u && r.s === b[i].s);
 /** 前端呼叫 70 秒逾時；單班最多等 45 秒，不拖累其他班。 */
 const DEADLINE_MS = 45000;
+/** 已送出的存回交易無法收回，另外多等這段時間確認結果，不直接當成失敗。 */
+const COMMIT_GRACE_MS = 10000;
 /** 讀底與名冊的上限；留時間給其他班完成計算與存回。 */
 const PREPARE_MS = 25000;
 
@@ -60,6 +64,8 @@ export interface BoardResult {
   /** 存回時發現別人已先更新，需要重做。 */
   conflict?: boolean;
   error?: unknown;
+  /** 這次採用的信箱與帳號對應，供回傳前確認沒有變動。 */
+  accounts?: Record<string, string>;
 }
 /** 一次請求的全部班級。 */
 export interface BoardRun {
@@ -104,7 +110,7 @@ async function within<T>(work: Promise<T>, until: number): Promise<T> {
 }
 
 /** 影響回應的全部課程內容與名冊版本；計算前後相同，各班才算同一版。 */
-const versionOf = (c: any, syncedAt: number) =>
+export const versionOf = (c: any, syncedAt: number) =>
   statsHash([completionCourse(c), rosterVersionOf(c, syncedAt)]);
 
 /**
@@ -123,32 +129,54 @@ export async function computeBoards(
   const done = new Map<string, BoardResult>(),
     readSync = (course: any) =>
       course.rosterVersion === 2 ? undefined : db.doc('sync/status').get();
+  /** 帳號在各班讀名冊之間換班級信箱時，各班可能採用不同時間的對應；找出需要重做的班。 */
+  const movedAccounts = async (since: Timestamp) => {
+    const from = Timestamp.fromMillis(since.toMillis() - ACCOUNT_CHECK_MS),
+      snap = await db.collection('profiles').where('accountChangedAt', '>=', from).limit(MAX_CHANGES + 1).get(),
+      latest = new Map(snap.docs.map((d) => [d.id, String(d.data().email || '')])),
+      owner = new Map([...latest].map(([uid, email]) => [email, uid])),
+      seen = new Map<string, string>(),
+      out = new Set<string>();
+    for (const [cl, r] of done)
+      for (const [email, uid] of Object.entries(r.accounts || {})) {
+        if ((owner.has(email) && !uid) || (uid && latest.has(uid) && latest.get(uid) !== email)) out.add(cl);
+        const other = uid && seen.get(uid);
+        if (other && other !== cl) out.add(cl).add(other);
+        if (uid) seen.set(uid, cl);
+      }
+    return { classes: [...out], unknown: snap.size > MAX_CHANGES };
+  };
   let course = c,
     sync = readSync(c),
     targets = pick(completionCourse(c));
   sync?.catch(() => undefined);
+  let since = Timestamp.now();
   for (let attempt = 1; ; attempt++) {
     for (const r of await computeRound(db, rosterQuery, cid, course, targets, options, until, sync))
       done.set(r.classId, r);
     const fresh = (await db.doc(`courses/${cid}`).get()).data();
     if (!fresh?.published || !fresh.teacherIds?.includes(options.uid))
       throw new HttpsError('permission-denied', '未獲授權管理此課程');
+    const moved = await movedAccounts(since);
     const freshSync = readSync(fresh);
     freshSync?.catch(() => undefined);
     const syncedAt = async (x: typeof sync) => (x ? syncedAtOf(await x) : 0),
       changed = versionOf(fresh, await syncedAt(freshSync)) !== versionOf(course, await syncedAt(sync)),
       all = pick(completionCourse(fresh)),
-      conflicts = all.filter((cl) => done.get(cl)?.conflict);
+      conflicts = all.filter((cl) => done.get(cl)?.conflict || moved.classes.includes(cl));
     if ((!changed && !conflicts.length) || attempt >= MAX_ATTEMPTS || Date.now() >= until) {
       // 顯示範圍一律用計算時的課程；沒有算到的班級不列。
       const published = completionCourse(course);
       return {
         results: pick(published).flatMap((cl) => done.get(cl) || []),
         published,
-        consistent: !changed,
+        consistent: !changed && !moved.unknown && !moved.classes.length,
       };
     }
-    if (changed) done.clear();
+    if (changed) {
+      done.clear();
+      since = Timestamp.now();
+    }
     targets = changed ? all : conflicts;
     course = fresh;
     sync = freshSync;
@@ -199,10 +227,11 @@ async function computeRound(
   };
   type Prepared = Awaited<ReturnType<typeof prepare>>;
 
+  const noChanges = () => ({ found: new Map<string, { at: number; progress: Progress }>(), at: undefined as number | undefined });
   /** 全課程只查一次：下界取各班界線中最早的；多讀到的資料比底新，重複套用不影響結果。 */
   const changesFor = async (list: Prepared[]) => {
-    const out = new Map<string, { at: number; progress: Progress }>();
-    if (!list.length) return out;
+    const { found: out } = noChanges();
+    if (!list.length) return noChanges();
     const from = Math.min(...list.map((x) => x.base!.watermark.toMillis())) - BOARD_OVERLAP_MS;
     const snap = await db
       .collection(`courses/${cid}/progress`)
@@ -216,7 +245,7 @@ async function computeRound(
         at: d.data().completionUpdatedAt.toMillis(),
         progress: d.data() as Progress,
       });
-    return out;
+    return { found: out, at: snap.readTime.toMillis() as number | undefined };
   };
 
   const commit = (x: Prepared, next: Omit<BoardBase, 'revision'>) =>
@@ -229,8 +258,10 @@ async function computeRound(
       ]);
       // 已經逾時並回報失敗的計算，不得再存回或推進界線。
       if (Date.now() >= until) throw Error('deadline');
-      const now = course.data(),
-        synced = sync ? syncedAtOf(sync) : 0,
+      const now = course.data();
+      // 途中被移除的教師不得存回。
+      if (!now?.teacherIds?.includes(options.uid)) throw new HttpsError('permission-denied', '未獲授權管理此課程');
+      const synced = sync ? syncedAtOf(sync) : 0,
         before = syncStatus ? syncedAtOf(await syncStatus) : 0;
       if (
         !now?.published?.classIds?.includes(x.cl) ||
@@ -244,10 +275,11 @@ async function computeRound(
       return true;
     });
 
-  const finish = async (x: Prepared, changes: Promise<Awaited<ReturnType<typeof changesFor>>>): Promise<BoardResult> => {
+  type Computed = { result: BoardResult; next?: Omit<BoardBase, 'revision'> };
+  const compute = async (x: Prepared, changes: Promise<Awaited<ReturnType<typeof changesFor>>>): Promise<Computed> => {
     const course = completionBoardCourse(published, x.cl),
       chapters = x.full ? boardChapters(published, x.cl) : x.base!.chapters,
-      changed = x.full ? new Map() as Awaited<typeof changes> : await changes,
+      { found: changed, at: changedAt } = x.full ? noChanges() : await changes,
       old = new Map((x.full ? [] : x.base!.rows).map((r) => [r.k, r]));
     // 整班重算、首次登入或帳號對應改變的學生都直接讀進度，不依賴 completionUpdatedAt。
     const missing = new Map(
@@ -255,7 +287,8 @@ async function computeRound(
           .filter((s) => s.uid && old.get(s.studentId)?.u !== s.uid && !changed.has(s.uid))
           .map((s) => [s.uid, s] as const),
       ),
-      read = await progressRows(db, cid, [...missing.values()]);
+      dataTime = { at: Infinity },
+      read = await progressRows(db, cid, [...missing.values()], dataTime);
     const rows = x.roster.rows
       .map((s): BoardRow => {
         const before = old.get(s.studentId),
@@ -265,8 +298,8 @@ async function computeRound(
           : { k: s.studentId, u: s.uid, s: boardCodes(course, chapters, progress) };
       })
       .sort((a, b) => (a.k < b.k ? -1 : a.k > b.k ? 1 : a.u < b.u ? -1 : a.u > b.u ? 1 : 0));
-    // 資料時間以讀底的時間為準：較早開始、較晚回來的計算不會看起來比較新。
-    const now = x.readAt.toMillis();
+    // 資料時間是實際查到進度的時間；較早查到的結果即使較晚回來，也不會看起來比較新。
+    const now = changedAt ?? (Number.isFinite(dataTime.at) ? dataTime.at : x.readAt.toMillis());
     // 狀態沒變但又查到同一批進度時，推進界線才不會每次重讀；仍在重疊時間內就先不寫。
     const from = (x.base?.watermark.toMillis() || 0) - BOARD_OVERLAP_MS,
       to = x.readAt.toMillis() - BOARD_OVERLAP_MS;
@@ -280,9 +313,13 @@ async function computeRound(
       base: { chapters, rows },
       eligible: chapters.filter((name) => chapterCompletion(course, name, emptyProgress()).eligible),
       rosterCount: x.roster.rosterCount,
+      accounts: x.roster.emailToUid,
     };
-    if (!options.write || (!x.full && !advance && sameRows(rows, x.base!.rows)))
-      return result;
+    if (!options.write || (!x.full && !advance && sameRows(rows, x.base!.rows))) {
+      // 不寫入也要確認用的底還是最新：期間有人存回就重做，不回傳較舊的數字。
+      const latest = Number((await boardRef(db, cid, x.cl).get()).data()?.revision) || 0;
+      return { result: latest === x.revision ? result : conflicted(x.cl) };
+    }
     const next = {
       schema: BOARD_SCHEMA,
       classId: x.cl,
@@ -296,10 +333,25 @@ async function computeRound(
     };
     const bytes = Buffer.byteLength(JSON.stringify(next));
     if (bytes > WARN_BYTES) console.warn('completionBoard size', cid, x.cl, bytes);
-    if (await commit(x, next)) return { ...result, saved: true };
-    // 期間有人先存回、發布或改名冊：這份結果作廢，由外層用最新的課程與底重做。
-    return { ...failed(x.cl, Error('conflict'), true), conflict: true };
+    return { result, next };
   };
+  /** 計算逾時就不會開始存回；已送出的存回多等一段時間，仍沒有回音時讀底確認是否存成。 */
+  const finish = async (x: Prepared, changes: ReturnType<typeof changesFor>): Promise<BoardResult> => {
+    const { result, next } = await within(compute(x, changes), until);
+    if (!next) return result;
+    if (Date.now() >= until) throw Error('deadline');
+    let saved: boolean;
+    try {
+      saved = await within(commit(x, next), until + COMMIT_GRACE_MS);
+    } catch (e) {
+      const stored = (await boardRef(db, cid, x.cl).get()).data() as BoardBase | undefined;
+      if (stored?.revision !== x.revision + 1 || stored.computedAt !== next.computedAt || !sameRows(stored.rows, next.rows)) throw e;
+      saved = true;
+    }
+    return saved ? { ...result, saved } : conflicted(x.cl);
+  };
+  /** 期間有人先存回、發布或改名冊：這份結果作廢，由外層用最新的課程與底重做。 */
+  const conflicted = (cl: string): BoardResult => ({ ...failed(cl, Error('conflict'), true), conflict: true });
 
   const failed = (cl: string, error: unknown, quiet = false): BoardResult => {
     if (!quiet) console.error('completionBoard failed', cid, cl, (error as Error)?.message);
@@ -318,7 +370,7 @@ async function computeRound(
     prepared.map(async (p, i) => {
       if (p.status === 'rejected') return failed(classIds[i], p.reason);
       try {
-        return await within(finish(p.value, changes), until);
+        return await finish(p.value, changes);
       } catch (e) {
         return failed(classIds[i], e);
       }
