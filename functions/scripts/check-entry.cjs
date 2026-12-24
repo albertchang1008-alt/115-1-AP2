@@ -5,6 +5,7 @@ process.env.FIREBASE_CONFIG = JSON.stringify({
 const handlers = require('../lib/functions/src/index.js');
 const expected = [
   'getAnswerIntegrityStats', 'recordPracticeLeaves', 'getClassUsageStats', 'getCompletionBoard', 'getCompletionDaily', 'rebuildStats', 'dailyStats',
+  'recordPlatformOpen', 'getClassPlatformUsage', 'getStudentPlatformUsage',
   'listManagedCourses', 'getCourseDraft', 'getCompletionSummary', 'patchCourseDraft',
   'updateClassroomQuestions', 'getClassroomConfig', 'saveClassroomConfig', 'controlClassroomInteraction', 'getClassroomInteraction', 'studentClassroomHistory', 'submitClassroomInteraction', 'classroomInteractionReport', 'classroomInteractionRecords',
   'getTeachingDeck', 'saveTeachingDeck', 'getClassroomCourse',

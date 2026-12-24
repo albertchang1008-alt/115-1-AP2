@@ -383,6 +383,9 @@ export function memoryApi(initial = sampleCourse(), bank: Question[] = sampleQue
           }, !only);
           break;
         }
+        case 'getClassPlatformUsage':
+          result = { now: Date.now(), startedAt: null, students: {} };
+          break;
         case 'updateReports':
           for (const a of attempts.filter((a) => !a.processed)) {
             const key = a.unitId + '_' + a.version;

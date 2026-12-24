@@ -169,6 +169,10 @@ export async function verifyCompletionBoard(out = '') {
     assert.deepEqual(totals.slice(0, 5), comparison[1].slice(2), '全班列與各班比較相同');
     assert.equal(await matrix.getByText('停用', { exact: false }).count(), 0, '停用學生不列出');
     assert.equal(await matrix.getByText('尚無帳號', { exact: false }).count(), 1);
+    await matrix.locator('.completion-usage').first().waitFor();
+    if (wide)
+      assert.equal(
+        await page.locator('.completion-detail').evaluate((el) => el.scrollWidth > el.clientWidth), false, '1280 寬的學生明細看得到「紀錄」欄');
     await layout('學生明細', true);
     await page.getByLabel('顯示姓名', { exact: true }).check();
 
@@ -198,10 +202,10 @@ export async function verifyCompletionBoard(out = '') {
     for (const n of statusBoxes) await page.getByLabel(n, { exact: true }).check();
 
     // 作答提醒：單位、只看有提醒、明細。
-    assert.equal(totals[5].trim(), '2 人');
+    assert.deepEqual(totals.slice(5, 7).map((x) => x.trim()), ['4 人來過', '2 人']);
     await page.getByLabel('只看有提醒', { exact: true }).check();
     assert.equal(await matrix.locator('tbody tr').count(), 3);
-    assert.equal(await matrix.locator('tbody tr').first().locator('td').nth(5).textContent(), '2 人', '提醒人數以全班計算');
+    assert.equal(await matrix.locator('tbody tr').first().locator('td').nth(6).textContent(), '2 人', '提醒人數以全班計算');
     await page.getByLabel('只看有提醒', { exact: true }).uncheck();
     assert.equal(await button('未列成績 2 次').count(), 1);
     await button('偏快 1 類').click();
@@ -213,6 +217,30 @@ export async function verifyCompletionBoard(out = '') {
     assert(await page.getByText('1 位學生的歷史時間尚待補算', { exact: false }).isVisible());
 
     // 格子明細：展開才讀細目。
+    // 近 7 天使用：天數與最後一次、設備比例、逐日紀錄；讀不到與尚未開始都不寫 0。
+    await page.getByRole('heading', { name: '近七天主要設備人數比例', exact: true }).waitFor();
+    assert.equal(await page.getByText('有紀錄 4 人／全班 7 人', { exact: false }).count(), 1);
+    assert.equal(
+      (await page.locator('.completion-shares li strong').allTextContents()).reduce((n, x) => n + parseInt(x), 0), 100, '比例合計 100%');
+    assert.equal(await matrix.locator('.completion-away').count(), 3, '記錄滿七天仍沒來過才標紅');
+    assert.equal(await matrix.getByText('12 天前', { exact: true }).count(), 1);
+    assert.deepEqual(Object.entries(full.rows[0]).filter(([k]) => k.includes('使用') || k.includes('設備')).map(([k, v]) => [k, k === '最後一次使用' ? !!v : v]),
+      [['近7天使用天數', '5'], ['最後一次使用', true], ['近7天主要設備', '手機']]);
+    await matrix.locator('button.completion-usage').first().click();
+    await dialog.getByText('常用設備（近 7 天）：手機（iOS、LINE 內建瀏覽器）', { exact: true }).waitFor();
+    assert.equal(await dialog.locator('.completion-usage-days li').count(), 7);
+    for (const text of ['作答 12 題', '只開啟', '3 次']) assert(await dialog.getByText(text, { exact: true }).first().isVisible(), text);
+    await layout('使用紀錄', true);
+    for (let i = 0; i < 3; i++) await button('往前一週').click();
+    assert.equal(await dialog.getByText('尚未開始記錄', { exact: true }).count(), 7, '起算前不寫 0 次');
+    const once = await calls('getStudentPlatformUsage');
+    await button('往前一週').click();
+    await page.waitForFunction(() => window.completionTest.calls.filter((x) => x.name === 'getStudentPlatformUsage').length === 2);
+    assert.equal(once, 1, '同四週內不重讀');
+    await page.waitForFunction(() => [...document.querySelectorAll('button')].find((b) => b.textContent === '往前一週')?.disabled === false);
+    await button('往後一週').click();
+    await page.keyboard.press('Escape');
+
     const cell = button('林同學2 血液：逾期未完成');
     await cell.click();
     await dialog.waitFor();
@@ -297,9 +325,23 @@ export async function verifyCompletionBoard(out = '') {
     await page.waitForFunction(() => ![...document.querySelectorAll('button')].find((b) => b.textContent.includes('立即重算本班')).disabled);
     await page.evaluate(() => window.completionTest.setFail(true));
     await button('立即重算本班').click();
-    await page.getByRole('alert').filter({ hasText: '測試：讀取失敗' }).waitFor();
+    await page.getByRole('alert').filter({ hasText: '下方是上次讀到的資料' }).waitFor();
+    await page.getByRole('alert').filter({ hasText: '近 7 天使用讀取失敗' }).waitFor();
     assert.equal(await matrix.locator('tbody tr').count(), 8);
     await page.evaluate(() => window.completionTest.setFail(false));
+
+    // 尚未開始與剛開始記錄：不當成 0 天沒來。
+    await page.waitForFunction(() => ![...document.querySelectorAll('button')].find((b) => b.textContent.includes('立即重算本班')).disabled);
+    await page.evaluate(() => window.completionTest.setStarted(null));
+    await button('重新讀取使用紀錄').click();
+    await page.getByText('使用紀錄尚未開始', { exact: false }).waitFor();
+    assert.equal(await matrix.getByText('0 天', { exact: true }).count(), 0);
+    await page.evaluate(() => window.completionTest.setStarted(2));
+    await button('立即重算本班').click();
+    await page.getByRole('heading', { name: '近七天主要設備人數比例', exact: true }).waitFor();
+    assert.equal(await matrix.locator('.completion-away').count(), 0, '記錄未滿七天不標紅');
+    assert.equal(await matrix.locator('thead').getByText('起算', { exact: false }).count(), 1);
+    await page.evaluate(() => window.completionTest.setStarted(30));
 
     // 較晚回來的舊回應不得蓋掉後來選的班。
     await button('各班比較').click();

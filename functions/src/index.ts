@@ -28,6 +28,7 @@ import { quizSittingId as quizSittingIdPattern } from '../../shared/platformQuiz
 import { createActivityHistoryHandlers } from './activityHistory';
 import { bumpLiveSignal, liveSignalRef, writeSignalInTx } from './liveSignals';
 import { positiveCache } from './learningAccessCache';
+import { createStudentUsageHandlers } from './studentUsage';
 import { initializeApp } from 'firebase-admin/app';
 import { getFirestore, FieldValue, FieldPath, Timestamp } from 'firebase-admin/firestore';
 import { getStorage } from 'firebase-admin/storage';
@@ -165,7 +166,8 @@ async function identity(req: any) {
     throw new HttpsError('permission-denied', '請使用已驗證的 Google 帳號');
   // 2026-09-15 起不再限制信箱網域（見 shared/model.ts 的 allowedEmail 註解）；
   // 這裡只是基本格式檢查，真正能不能進課程由 access() 比對班級名冊決定。
-  if (!allowedEmail(email, await testStudents()))
+  // 一般信箱不必查測試帳號名單，少一次讀取。
+  if (!allowedEmail(email) && !allowedEmail(email, await testStudents()))
     throw new HttpsError('permission-denied', '信箱格式無效');
   const test = !allowedEmail(email);
   return { uid: req.auth.uid, email, teacher: false, name: t.name || '', studentId: '', classId: '', enabled: true, test } as any;
@@ -1648,6 +1650,10 @@ export const { getStudentUnitAttempts, getActivitySessions, backfillActivityHist
 export const getClassUsageStats = createUsageHandler(db, access, rosterQuery, options);
 
 export const { getCompletionBoard } = createCompletionBoardHandlers(db, access, rosterQuery, options);
+
+export const { recordPlatformOpen, getClassPlatformUsage, getStudentPlatformUsage } = createStudentUsageHandlers(
+  db, (req, courseId, teacher, cached) => access(req, courseId, teacher, cached ? learningAccessCache : undefined), rosterQuery, options,
+);
 
 export const { getCompletionDaily, rebuildStats, dailyStats } = createAggregationHandlers(db, access, rosterQuery, options);
 

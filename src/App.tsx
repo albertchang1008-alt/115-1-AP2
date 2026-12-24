@@ -28,6 +28,7 @@ import CompletionBoard from './CompletionBoard';
 import { StatsMaintenance } from './StatsMaintenance';
 import { ZuvioTab } from './ZuvioExams';
 import { attendanceClassDirectory, onTeacherIdle, quizClassDirectory } from './teacherClassDirectories';
+import { usePlatformOpen } from './platformOpen';
 import { startClassroomWarmup } from './warmCallables';
 import { firestoreSignals, watchLiveSignal, type LiveSignalTransport } from './liveSignals';
 import type { MoodSignal, VersionSignal } from '../shared/liveSignals';
@@ -238,6 +239,14 @@ export default function App({
   const currentCourseId = course?.id;
   const attendPath = location.hash.replace(/^#/, '').split('?')[0] === '/attend';
   const attendRoute = !api.preview && !!parseAttendHash(location.hash);
+  // 直接點簽到、小考或處方籤連結進來的學生，記在連結的那門課。
+  const linkedCourseId = api.preview ? undefined
+    : (parseAttendHash(location.hash) || parseQuizHash(location.hash) || parseRxHash(location.hash))?.courseId;
+  usePlatformOpen(
+    api,
+    profile && !profile.teacher ? profile.uid : undefined,
+    linkedCourseId ? courses.find((c) => c.id === linkedCourseId)?.id : currentCourseId,
+  );
   const teacherDashboardActive = Boolean(profile?.teacher && !api.preview && !preview && !attendRoute && !attendPath);
   useEffect(() => {
     if (!teacherDashboardActive) return;

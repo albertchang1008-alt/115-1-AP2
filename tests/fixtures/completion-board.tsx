@@ -5,6 +5,7 @@ import type { Course, Progress } from '../../shared/model';
 import { orderedChapters } from '../../shared/model';
 import { boardStudents, type CompletionStudent } from '../../shared/completionBoard';
 import { packBoard, rowsSummary } from '../../shared/completionBase';
+import { recentDays } from '../../shared/studentUsage';
 import { emptyTiming } from '../../shared/timingStats';
 import { fixtureCourse, fixtureNow, fixtureRows } from './completion-board-data';
 
@@ -46,7 +47,8 @@ rows.test = [{ ...rows.護二甲[0], name: '測試帳號', studentId: 'T001', em
 const calls: { name: string; data: any }[] = [],
   notices: string[] = [],
   pending: (() => void)[] = [];
-let fail = false,
+let started: number | null = 30,
+  fail = false,
   paused = false,
   stale = '',
   missing = '',
@@ -74,6 +76,23 @@ const api: API = {
       }, !data.classId) as any;
     }
     if (name === 'getCompletion') return { course, rosterKey: 'r', rows: rows[data.classId], next: null } as any;
+    if (name === 'getClassPlatformUsage') {
+      const now = Date.now(), day = 86400000;
+      const one = (days: number, lastAt: number, devices: Record<string, number>) => ({ days, opens: days * 2, lastAt, devices });
+      const samples = [
+        one(5, now, { phone_ios_safari: 9 }), one(2, now - day, { phone_ios_line: 3, desktop_windows_edge: 1 }),
+        one(0, now - 12 * day, {}), one(6, now, { tablet_ipados_safari: 4 }), one(1, now - 2 * day, { phone_android_chrome: 1, desktop_windows_edge: 1 }),
+      ];
+      const list = rows[data.classId].filter((r) => r.uid && r.enabled !== false);
+      return { now, startedAt: started && now - started * day, students: started ? Object.fromEntries(samples.slice(0, list.length).map((x, i) => [list[i].uid, x])) : {} } as any;
+    }
+    if (name === 'getStudentPlatformUsage') {
+      const last = data.until ? Date.parse(data.until + 'T00:00:00+08:00') : Date.now(), dates = recentDays(last, 28);
+      const opens = [2, 0, 1, 3, 0, 1, 1], answered = [12, 0, 0, 30, 0, 0, 5];
+      return { startedAt: Date.now() - 20 * 86400000, devices: { phone_ios_line: 4, desktop_windows_edge: 1 }, truncated: false,
+        earlier: data.until ? null : recentDays(last, 29)[0],
+        days: dates.map((date, i) => ({ date, opens: !data.until && i >= 7 ? opens[i % 7] : null, answered: answered[i % 7] })) } as any;
+    }
     if (name === 'getAnswerIntegrityStats') return { scope: 'student', units: [] } as any;
     if (name === 'getHistory') return { rows: [], next: null } as any;
     if (name === 'getStudentUnitAttempts')
@@ -117,6 +136,7 @@ const root = createRoot(document.getElementById('root')!);
       </div>,
     );
   },
+  setStarted(value: number | null) { started = value; },
   setStale(value: string) { stale = value; },
   setMissing(value: string) { missing = value; },
   setFail(value: boolean) { fail = value; },

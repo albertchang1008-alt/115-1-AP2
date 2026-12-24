@@ -2060,12 +2060,29 @@ body { padding-bottom: 60px; }
 .completion-classhead h1 { margin: 0; min-width: 0; overflow-wrap: anywhere; font-size: calc(28px * var(--font-scale, 1)); }
 .completion-actions { display: inline-flex; flex-wrap: wrap; gap: 12px; margin-left: auto; }
 .completion-reminder { flex-direction: column; gap: 0; }
+.completion-usage { display: inline-flex; flex-direction: column; align-items: center; gap: 0; }
+.completion-usage { padding: 4px 0; text-decoration: none; }
+.completion-usage small { font-weight: 400; color: #475569; }
+button.completion-usage strong { text-decoration: underline; text-underline-offset: 3px; }
+/* 近 7 天使用與作答提醒加入後，1280 寬四個單元仍要看得到最後的「紀錄」欄。 */
+.completion-detail th:not(.completion-identity), .completion-detail td { min-width: 76px; padding: 12px 8px; }
+.completion-away { color: #b91c1c; }
+.completion-shares { margin: 18px 0; padding: 14px 16px; border-radius: 12px; background: var(--soft, #f3f8fb); }
+.completion-shares h3 { margin: 0 0 8px; }
+.completion-shares ul { display: flex; flex-wrap: wrap; gap: 6px 24px; margin: 0 0 8px; padding: 0; list-style: none; }
+.completion-shares p { margin: 0; }
+.completion-usage-days { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 8px; margin: 0 0 14px; padding: 0; list-style: none; }
+.completion-usage-days li { display: flex; flex-direction: column; gap: 4px; padding: 10px 4px; border-top: 2px solid var(--line); text-align: center; overflow-wrap: anywhere; }
+.completion-usage-days small { min-height: 1.5em; color: #475569; }
 .completion-counts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 0 0 16px; }
 .completion-counts > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; padding: 12px 16px; border-radius: 12px; background: var(--soft, #f3f8fb); }
 .completion-counts dd { margin: 0; font-size: calc(24px * var(--font-scale, 1)); font-weight: 700; }
 .completion-toolbar select { max-width: 100%; min-width: 0; }
 .stats-maintenance > section, .stats-maintenance > details { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
 @media (max-width: 767px) {
+  .completion-usage-days { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .completion-usage-days li { flex-direction: row; justify-content: space-between; align-items: baseline; gap: 10px; border-top-width: 1px; text-align: left; }
+  .completion-usage-days li > * { flex: 1 1 0; }
   .completion-compare { display: none; }
   .completion-cards { display: block; }
   .completion-actions { margin-left: 0; }

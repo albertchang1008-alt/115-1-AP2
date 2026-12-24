@@ -35,6 +35,8 @@ import { rowsSummary, unpackBoard, type BoardPayload, type BoardResponse, type B
 import { answerReminders, reminderText, type Reminder } from '../shared/completionDetail';
 import { integrityReasonText } from '../shared/answerIntegrity';
 import { CompletionActivity } from './CompletionActivity';
+import { StudentUsagePanel, UsageCell, UsageHeading, UsageShares, UsageTotal, usageCsv, type UsageState } from './CompletionUsage';
+import type { ClassUsage } from '../shared/studentUsage';
 import type { API } from './service';
 
 interface ClassCache {
@@ -401,6 +403,9 @@ export default function CompletionBoard({
     [busy, setBusy] = useState(false),
     [loading, setLoading] = useState(''),
     [error, setError] = useState('');
+  // 使用紀錄與成績進度分開讀取，讀不到時不影響明細。
+  const [usages, setUsages] = useState<Record<string, UsageState>>({}),
+    usageRequest = useRef({ n: 0, latest: {} as Record<string, number> });
   const [view, setView] = useState<'units' | 'activity'>('units'),
     [search, setSearch] = useState(''),
     [sort, setSort] = useState('studentId'),
@@ -409,6 +414,7 @@ export default function CompletionBoard({
   const [student, setStudent] = useState<CompletionStudent | null>(null),
     [cell, setCell] = useState<{ student: CompletionStudent; name: string } | null>(null),
     [reminderOf, setReminderOf] = useState<CompletionStudent | null>(null),
+    [usageFor, setUsageFor] = useState<CompletionStudent | null>(null),
     [dueOf, setDueOf] = useState<string | null>(null);
   const [statuses, setStatuses] = useState<ChapterCellStatus[]>(
       () => readBoardPreferences(() => window.localStorage).statuses,
@@ -443,6 +449,20 @@ export default function CompletionBoard({
       if (ticket === boardRequest.current) setBoardBusy(false);
     }
   }
+  async function loadUsage(classId: string) {
+    // 各班分開記號：切到別班時，原班的結果回來仍可存下；換課程才全部作廢。
+    const requests = usageRequest.current,
+      ticket = ++requests.n,
+      current = () => requests.latest[classId] === ticket;
+    requests.latest[classId] = ticket;
+    setUsages((old) => ({ ...old, [classId]: { data: old[classId]?.data, loading: true } }));
+    try {
+      const data = await api.call<ClassUsage>('getClassPlatformUsage', { courseId: course.id, classId });
+      if (current()) setUsages((old) => ({ ...old, [classId]: { data } }));
+    } catch (e) {
+      if (current()) setUsages((old) => ({ ...old, [classId]: { error: (e as Error).message } }));
+    }
+  }
   async function loadClass(classId: string, rebuild = false) {
     const ticket = ++classRequest.current,
       current = () => ticket === classRequest.current;
@@ -451,6 +471,8 @@ export default function CompletionBoard({
     setCell(null);
     setStudent(null);
     setReminderOf(null);
+    setUsageFor(null);
+    void loadUsage(classId);
     try {
       if (rebuild) {
         setLoading('重算本班完成度…');
@@ -479,6 +501,8 @@ export default function CompletionBoard({
   useEffect(() => {
     setBoard(null);
     setCache({});
+    setUsages({});
+    setUsageFor(null);
     setCl(null);
     setBusy(false);
     setLoading('');
@@ -492,6 +516,7 @@ export default function CompletionBoard({
     return () => {
       boardRequest.current++;
       classRequest.current++;
+      usageRequest.current.latest = {};
     };
   }, [course.id]);
 
@@ -508,6 +533,7 @@ export default function CompletionBoard({
     setCell(null);
     setStudent(null);
     setReminderOf(null);
+    setUsageFor(null);
     const old = cache[classId],
       latest = board?.classes.find((x) => x.classId === classId)?.summary;
     const same =
@@ -609,6 +635,7 @@ export default function CompletionBoard({
         ? b.overdue - a.overdue || byId
         : byId;
   });
+  const usage: UsageState = (cl && usages[cl]) || {};
   const classIds = [...(board?.classes.map((x) => x.classId) || []), ...(board?.testClasses || [])];
 
   function cellDetail(student: CompletionStudent, name: string) {
@@ -874,7 +901,10 @@ export default function CompletionBoard({
           <button
             // 匯出全班目前單元，不受搜尋、排序與狀態篩選影響。
             onClick={() =>
-              downloadCsv(`${className(cl)}完成度.csv`, matrixCsv(detail.boardCourse, cl, detail.students, now))
+              downloadCsv(`${className(cl)}完成度.csv`, matrixCsv(detail.boardCourse, cl, detail.students, now).map((r, i) => ({
+                ...r,
+                ...usageCsv(usage.data, detail.students[i]),
+              })))
             }
           >
             <Download size={16} />
@@ -903,7 +933,7 @@ export default function CompletionBoard({
         <span className="muted">● 逾：逾期完成</span>
         {!allStatuses && <span>空白：依篩選隱藏</span>}
       </p>
-      <div className="tablewrap completion-tablewrap">
+      <div className="tablewrap completion-tablewrap completion-detail">
         <table aria-label={`${cl}學生單元矩陣`}>
           <thead>
             <tr>
@@ -918,6 +948,9 @@ export default function CompletionBoard({
                   </small>
                 </th>
               ))}
+              <th>
+                <UsageHeading usage={usage} />
+              </th>
               <th>作答提醒</th>
               <th>紀錄</th>
             </tr>
@@ -929,6 +962,9 @@ export default function CompletionBoard({
               {chapters.map(({ name }) => (
                 <td key={name}>{rateText(detail.summary.rates[name])}</td>
               ))}
+              <td>
+                <UsageTotal usage={usage} students={detail.students} />
+              </td>
               <td>{detail.reminders.people ? `${detail.reminders.people} 人` : '—'}</td>
               <td>—</td>
             </tr>
@@ -968,6 +1004,9 @@ export default function CompletionBoard({
                     );
                   })}
                   <td>
+                    <UsageCell usage={usage} student={r} name={displayName(r.name)} open={() => setUsageFor(r)} />
+                  </td>
+                  <td>
                     {texts.length ? (
                       <button className="completion-link completion-reminder" onClick={() => setReminderOf(r)}>
                         {texts.map((t) => (
@@ -992,6 +1031,12 @@ export default function CompletionBoard({
       {!filtered.length && (
         <p>{detail.students.length ? '沒有符合篩選條件的學生。' : '此班名冊沒有學生。'}</p>
       )}
+      <UsageShares
+        usage={usage}
+        students={detail.students}
+        test={(board?.testClasses || []).includes(cl)}
+        retry={() => void loadUsage(cl)}
+      />
       <p className="muted">
         讀取時間：{fullTime(selected!.loadedAt)}。顯示 {filtered.length}／{detail.students.length} 人
         {!allStatuses && `，狀態篩選：${statusText}`}。完成與全班完成率以全班目前單元計算，不隨搜尋或篩選改變。
@@ -1108,6 +1153,11 @@ export default function CompletionBoard({
               </section>
             ))}
           </div>
+        </BoardDialog>
+      )}
+      {usageFor?.uid && cl && (
+        <BoardDialog title={`${displayName(usageFor.name)} 的使用紀錄`} close={() => setUsageFor(null)}>
+          <StudentUsagePanel api={api} courseId={course.id} classId={cl} uid={usageFor.uid} />
         </BoardDialog>
       )}
       {dueOf && board && (

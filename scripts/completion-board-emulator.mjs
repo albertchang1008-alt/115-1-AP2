@@ -9,7 +9,7 @@ if (!/^(localhost|127\.0\.0\.1):\d+$/.test(process.env.FIRESTORE_EMULATOR_HOST |
   throw Error('Local demo Emulator only');
 const require = createRequire(new URL('../functions/package.json', import.meta.url));
 const h = require('../functions/lib/functions/src/index.js');
-const { getFirestore, FieldValue, Timestamp, DocumentReference, Query, Transaction } = require('firebase-admin/firestore');
+const { Firestore, getFirestore, FieldValue, Timestamp, DocumentReference, Query, Transaction } = require('firebase-admin/firestore');
 const { classCompletionSummary, withoutArchivedChapters, completionBoardCourse, allClassCompletionSummary } = require('../functions/lib/shared/completionBoard.js');
 const { completion, chapterCompletion, orderedChapters } = require('../functions/lib/shared/model.js');
 const { completionCourse } = require('../functions/lib/functions/src/features.js');
@@ -19,7 +19,7 @@ const db = getFirestore();
 const bundle = (code) => import('data:text/javascript;base64,' + Buffer.from(buildSync({
   stdin: { contents: code, resolveDir: fileURLToPath(new URL('..', import.meta.url)), loader: 'ts' }, bundle: true, write: false, format: 'esm', platform: 'node',
 }).outputFiles[0].contents).toString('base64'));
-const front = await bundle(`export * from './shared/completionDetail'; export { rowsSummary, boardCodes, boardChapters, unpackBoard } from './shared/completionBase'; export { boardStudents, currentClassCourse } from './shared/completionBoard'; export { addTiming } from './shared/timingStats';`);
+const front = await bundle(`export * from './shared/completionDetail'; export { rowsSummary, boardCodes, boardChapters, unpackBoard } from './shared/completionBase'; export { boardStudents, currentClassCourse } from './shared/completionBoard'; export { addTiming } from './shared/timingStats'; export * from './shared/studentUsage';`);
 
 // ---- 讀寫筆數：以 SDK 呼叫計，空查詢算 1 讀，與計費規則相同。 ----
 const io = { reads: 0, writes: 0 };
@@ -32,6 +32,8 @@ const write = (r) => { io.writes++; return r; };
 patch(DocumentReference, 'get', read);
 patch(Query, 'get', read);
 patch(Transaction, 'get', read);
+// 單筆 get 內部也走 getAll，上面已算過，這裡只補計一次讀多份的呼叫。
+patch(Firestore, 'getAll', (p) => p.then((docs) => { if (docs.length > 1) io.reads += docs.length; return docs; }));
 for (const name of ['set', 'update', 'create', 'delete']) { patch(DocumentReference, name, write); patch(Transaction, name, write); }
 const measure = async (fn) => { io.reads = io.writes = 0; const value = await fn(); return { value, ...io }; };
 
@@ -548,6 +550,10 @@ const cases = {
     await assert.rejects(fs.getDocs(fs.collection(client, `courses/${cid}/completionBoard`)), denied);
     await assert.rejects(fs.setDoc(fs.doc(client, `courses/${cid}/completionBoard/A`), { x: 1 }), denied);
     await assert.rejects(fs.getDoc(fs.doc(client, `courses/${cid}/progress/${s.uid}`)), denied);
+    await run('recordPlatformOpen', s, { courseId: cid, eventId: 'event-rules-000001', device: {} });
+    await assert.rejects(fs.getDoc(fs.doc(client, `courses/${cid}/studentUsage/${s.uid}`)), denied);
+    await assert.rejects(fs.getDocs(fs.collection(client, `courses/${cid}/studentUsage`)), denied);
+    await assert.rejects(fs.setDoc(fs.doc(client, `courses/${cid}/studentUsage/${s.uid}`), { days: {} }), denied);
     await deleteApp(app);
   },
   async '作答提醒與 getAnswerIntegrityStats 逐類相同；學生明細與各班比較數字相同；只補算作答時間'() {
@@ -625,6 +631,83 @@ const cases = {
       await same(cid, '第 ' + step + ' 步');
     }
     assert.deepEqual([covered.action.size, covered.who.size], [names.length, 8], '亂數要涵蓋每種寫入、兩班的每位學生');
+  },
+  async '學生開啟紀錄：重送、跨午夜、設備代碼、權限，且不動成績進度'() {
+    const cid = 'usage', DAY = 86400000;
+    await seed(cid, { A: 4, test: 1 });
+    const usage = async (i) => (await db.doc(`courses/${cid}/studentUsage/${uidOf(cid, 'A', i)}`).get()).data();
+    const openAs = (i, eventId, extra = {}) => run('recordPlatformOpen', student(cid, 'A', i), { courseId: cid, eventId, device: { device: 'phone', system: 'ios', browser: 'line' }, ...extra });
+    const classUsage = () => run('getClassPlatformUsage', teacher, { courseId: cid, classId: 'A' });
+    const detail = (i, extra = {}) => run('getStudentPlatformUsage', teacher, { courseId: cid, classId: 'A', uid: uidOf(cid, 'A', i), ...extra });
+    // 尚未開始：回 null，不能當成 0。
+    assert.deepEqual([(await classUsage()).startedAt, (await classUsage()).students], [null, {}]);
+    await actions.達標(cid, 'A', 0);
+    const before = await detail(0);
+    assert.deepEqual([before.startedAt, before.days.length, before.days.at(-1).opens, before.days.at(-1).answered], [null, 28, null, 2]);
+    const progress = JSON.stringify((await progressRef(cid, uidOf(cid, 'A', 0)).get()).data());
+
+    const realNow = Date.now, day0 = Date.parse('2026-12-24T00:00:00+08:00');
+    let now = day0 - 60000; // 台灣 23:59
+    Date.now = () => now;
+    try {
+      assert.deepEqual(await openAs(0, 'event-aaaaaaaaaaaa'), { recorded: true });
+      now = day0 + 60000;
+      assert.deepEqual(await openAs(0, 'event-aaaaaaaaaaaa', { elapsed: 120000 }), { recorded: false }, '跨午夜重送不重複');
+      assert.deepEqual(await openAs(0, 'event-bbbbbbbbbbbb', { elapsed: 120000 }), { recorded: true }, '第一次沒送到，重送仍算原本那天');
+      await Promise.all([openAs(0, 'event-cccccccccccc'), openAs(0, 'event-cccccccccccc')]);
+      assert.deepEqual(await openAs(0, 'event-dddddddddddd', { elapsed: 11 * 60000 }), { recorded: false }, '過期的重送拒收');
+      await openAs(0, 'event-eeeeeeeeeeee', { device: { device: 'phone', system: 'x.y', browser: 'z'.repeat(5000) } });
+      const u = await usage(0);
+      assert.deepEqual(Object.entries(u.days).map(([d, x]) => [d, x.count, x.devices]), [
+        ['2026-12-23', 2, { phone_ios_line: 2 }], ['2026-12-24', 2, { phone_ios_line: 1, phone_unknown_unknown: 1 }],
+      ]);
+      assert.deepEqual(Object.keys(u).sort(), ['classId', 'classifierVersion', 'days', 'firstAt', 'lastAt', 'recentEvents', 'schema', 'uid'], '只存規格列出的欄位');
+      now = day0 + 8 * DAY;
+      await openAs(1, 'event-ffffffffffff');
+      const summary = await classUsage();
+      assert.equal(summary.startedAt, day0 - 60000, '起算日是本課程第一筆');
+      assert.deepEqual([summary.students[uidOf(cid, 'A', 0)].days, summary.students[uidOf(cid, 'A', 1)].days, uidOf(cid, 'A', 2) in summary.students], [0, 1, false]);
+      assert.ok(!JSON.stringify(summary).includes('recentEvents'));
+      const d = await detail(0);
+      const of = (date) => d.days.find((x) => x.date === date);
+      assert.deepEqual([of('2026-12-22').opens, of('2026-12-23').opens, of('2026-12-24').opens, of('2026-12-25').opens], [null, 2, 2, 0]);
+      const old = await detail(0, { until: '2026-12-24' });
+      assert.equal(old.days.at(-1).date, '2026-12-24');
+    } finally { Date.now = realNow; }
+    assert.equal(JSON.stringify((await progressRef(cid, uidOf(cid, 'A', 0)).get()).data()), progress, '不動成績進度與更新時間');
+
+    // 教師預覽不記；未列名冊、他課教師、學生讀教師資料都被拒。
+    assert.deepEqual(await run('recordPlatformOpen', teacher, { courseId: cid, eventId: 'event-gggggggggggg' }), { recorded: false });
+    assert.equal((await db.collection(`courses/${cid}/studentUsage`).get()).size, 2);
+    for (const eventId of [undefined, 'short', 'a/b/c/d/e/f/g/h/i/j', 'x'.repeat(65)]) await assert.rejects(openAs(0, eventId), /格式錯誤/);
+    await assert.rejects(run('recordPlatformOpen', student('nobody', 'A', 0), { courseId: cid, eventId: 'event-hhhhhhhhhhhh' }));
+    for (const auth of [student(cid, 'A', 0), null, { uid: 'other', token: { teacher: true } }]) {
+      await assert.rejects(run('getClassPlatformUsage', auth, { courseId: cid, classId: 'A' }));
+      await assert.rejects(run('getStudentPlatformUsage', auth, { courseId: cid, classId: 'A', uid: uidOf(cid, 'A', 0) }));
+    }
+    await assert.rejects(detail(0, { until: '2999-01-01' }), /日期格式錯誤/);
+    await assert.rejects(detail(0, { uid: '../x' }), /學生格式錯誤/);
+    // 整學期、每天多種設備也遠低於警告線。
+    const full = { schema: 1, classifierVersion: 1, uid: 'x', classId: 'A', firstAt: 1, lastAt: 1, recentEvents: {}, days: Object.fromEntries(Array.from({ length: 180 }, (_, i) => [new Date(day0 - i * DAY).toISOString().slice(0, 10), { count: 30, firstAt: day0, lastAt: day0, devices: { phone_ios_line: 10, tablet_ipados_safari: 10, desktop_windows_edge: 10 } }])) };
+    report.整學期文件大小 = Buffer.byteLength(JSON.stringify(full));
+    assert.ok(report.整學期文件大小 < 64 * 1024);
+  },
+  async '讀寫量：學生打開一次、教師看使用紀錄'() {
+    const cid = 'usagecost';
+    await seed(cid, { N1: 55 });
+    const call = (i, eventId) => run('recordPlatformOpen', student(cid, 'N1', i), { courseId: cid, eventId, device: {} });
+    const row = async (name, reads, writes, work) => {
+      const m = await measure(work);
+      report[name] = { reads: m.reads, writes: m.writes };
+      console.log(name, JSON.stringify(report[name]));
+      assert.ok(m.reads <= reads && m.writes <= writes, `${name}：${m.reads} 讀 ${m.writes} 寫`);
+    };
+    await row('學生打開一次（程式剛啟動）', 3, 1, () => call(0, 'event-cost-0000001'));
+    await row('學生打開一次（程式已在執行）', 3, 1, () => call(0, 'event-cost-0000002'));
+    await row('同一次重送', 3, 0, () => call(0, 'event-cost-0000002'));
+    await run('getClassPlatformUsage', teacher, { courseId: cid, classId: 'N1' });
+    await row('55 人班級近 7 天使用', 62, 1, () => run('getClassPlatformUsage', teacher, { courseId: cid, classId: 'N1' }));
+    await row('點開一位學生', 6, 0, () => run('getStudentPlatformUsage', teacher, { courseId: cid, classId: 'N1', uid: uidOf(cid, 'N1', 0) }));
   },
   async '讀寫量：四班 145 人'() {
     // 回應大小以實際傳輸格式計。
