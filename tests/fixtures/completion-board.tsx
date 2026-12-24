@@ -41,7 +41,7 @@ for (const classId of ['護二甲', '護二乙'])
     if (i === 2) p.units.blood1.timing = timing(classId, 30, { invalidCount: 2, leaveCount: 5, leaveSeconds: 90 });
     if (i === 4) p.units.blood1.timing = undefined; // 歷史時間尚未補算
   });
-rows.護二丙 = [{ ...rows.護二甲[0], name: '周同學', studentId: '110530001', email: 'c@example.test', uid: 'c', classId: '護二丙', progress: { units: {}, activities: {} } }];
+rows.護二丙 = [{ ...rows.護二甲[0], name: '周同學', studentId: '999030001', email: 'c@example.test', uid: 'c', classId: '護二丙', progress: { units: {}, activities: {} } }];
 rows.test = [{ ...rows.護二甲[0], name: '測試帳號', studentId: 'T001', email: 't@example.test', uid: 't', classId: 'test' }];
 
 const calls: { name: string; data: any }[] = [],
@@ -144,7 +144,7 @@ const root = createRoot(document.getElementById('root')!);
   resolve() { pending.shift()?.(); },
   /** 換成另一位學生，進度相同。 */
   swap(classId: string, i: number) {
-    rows[classId][i] = { ...rows[classId][i], studentId: '110510777', email: 'swap@example.test' };
+    rows[classId][i] = { ...rows[classId][i], studentId: '999010777', email: 'swap@example.test' };
   },
   /** 有學生新交卷：各班比較與已載入的明細會不同。 */
   submit(classId: string, i: number) {

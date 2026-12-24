@@ -163,7 +163,7 @@ export async function verifyCompletionBoard(out = '') {
     assert.equal(before, 7, '一開始就列出全班，含還沒開始的學生');
     assert.equal(await page.getByLabel('顯示姓名', { exact: true }).isChecked(), false, '預設遮名');
     const html = await page.evaluate(() => document.body.outerHTML);
-    assert.equal(/同學|陳盈宥/.test(html), false, '遮名時 DOM 沒有完整姓名');
+    assert.equal(/同學|王小明/.test(html), false, '遮名時 DOM 沒有完整姓名');
     assert(html.includes('林OO2') && html.includes('＊＊＊002'));
     const totals = await matrix.locator('tbody tr').first().locator('td').allTextContents();
     assert.deepEqual(totals.slice(0, 5), comparison[1].slice(2), '全班列與各班比較相同');
@@ -177,7 +177,7 @@ export async function verifyCompletionBoard(out = '') {
     // 遮名時按「查看」也不出現姓名與學號。
     await matrix.getByRole('button', { name: '查看', exact: true }).first().click();
     await page.getByRole('heading', { name: '陳O宥', exact: true }).waitFor();
-    assert.equal(/陳盈宥|110510001/.test(await page.evaluate(() => document.body.outerHTML)), false, '個人視窗跟著遮名');
+    assert.equal(/王小明|999010001/.test(await page.evaluate(() => document.body.outerHTML)), false, '個人視窗跟著遮名');
     await button('關閉').click();
     await page.getByLabel('顯示姓名', { exact: true }).check();
 
@@ -199,7 +199,7 @@ export async function verifyCompletionBoard(out = '') {
       '全班平均不隨篩選改變',
     );
     // 匯出不受搜尋、篩選影響。
-    await page.getByLabel('搜尋學生', { exact: true }).fill('陳盈宥');
+    await page.getByLabel('搜尋學生', { exact: true }).fill('王小明');
     const full = await csv(button('匯出 CSV'));
     assert.equal(full.rows.length, 7);
     assert.deepEqual(full.rows.map((r) => `${r.已完成}／${r.應完成}`), full.rows.map((r) => all[r.學號 + (r.學號.endsWith('006') ? '・尚無帳號' : '')]));
@@ -265,7 +265,7 @@ export async function verifyCompletionBoard(out = '') {
     await page.getByLabel('排序', { exact: true }).selectOption('done');
     assert.equal((await fractions())[0].trim(), '0／3');
     await matrix.getByRole('button', { name: '查看', exact: true }).last().click();
-    await page.getByRole('heading', { name: '陳盈宥', exact: true }).waitFor();
+    await page.getByRole('heading', { name: '王小明', exact: true }).waitFor();
     await button('關閉').click();
 
     // ---- 單一活動：切換與匯出都不再讀取 ----

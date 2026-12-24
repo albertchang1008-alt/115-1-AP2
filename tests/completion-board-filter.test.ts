@@ -28,7 +28,7 @@ test('遮名：姓名中間字改O、學號留末3碼', () => {
   assert.equal(projectionName('Amy'), 'AOy');
   assert.equal(projectionName('林'), 'O');
   assert.equal(projectionName('  '), '');
-  assert.equal(maskStudentId('110510045'), '＊＊＊045');
+  assert.equal(maskStudentId('999010045'), '＊＊＊045');
   assert.equal(maskStudentId('12'), '＊＊＊');
 });
 
