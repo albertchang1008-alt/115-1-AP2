@@ -1,0 +1,455 @@
+// 完成度看板 V2 後端驗證：只在本機 Firestore 模擬器上，用合成資料執行真正的後端 handlers。
+// 執行：npm run completion:emulator
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+
+if (!/^(localhost|127\.0\.0\.1):\d+$/.test(process.env.FIRESTORE_EMULATOR_HOST || '') || !/^demo-/.test(process.env.GCLOUD_PROJECT || ''))
+  throw Error('Local demo Emulator only');
+const require = createRequire(new URL('../functions/package.json', import.meta.url));
+const h = require('../functions/lib/functions/src/index.js');
+const { getFirestore, Timestamp, DocumentReference, Query, Transaction } = require('firebase-admin/firestore');
+const { classCompletionSummary, withoutArchivedChapters, completionBoardCourse, allClassCompletionSummary } = require('../functions/lib/shared/completionBoard.js');
+const { completion, chapterCompletion, orderedChapters } = require('../functions/lib/shared/model.js');
+const { completionCourse } = require('../functions/lib/functions/src/features.js');
+const { BOARD_OVERLAP_MS } = require('../functions/lib/functions/src/completionBoard.js');
+const db = getFirestore();
+
+// ---- 讀寫筆數：以 SDK 呼叫計，空查詢算 1 讀，與計費規則相同。 ----
+const io = { reads: 0, writes: 0 };
+const patch = (type, name, count) => {
+  const original = type.prototype[name];
+  type.prototype[name] = function (...args) { return count(original.apply(this, args)); };
+};
+const read = (p) => p.then((s) => { io.reads += s.docs ? Math.max(1, s.docs.length) : 1; return s; });
+const write = (r) => { io.writes++; return r; };
+patch(DocumentReference, 'get', read);
+patch(Query, 'get', read);
+patch(Transaction, 'get', read);
+for (const name of ['set', 'update', 'create', 'delete']) { patch(DocumentReference, name, write); patch(Transaction, name, write); }
+const measure = async (fn) => { io.reads = io.writes = 0; const value = await fn(); return { value, ...io }; };
+
+const teacher = { uid: 'teacher', token: { teacher: true } };
+const mail = (cid, cl, i) => `${cl}-${i}@${cid}.example.test`.toLowerCase();
+const uidOf = (cid, cl, i) => `${cid}-${cl}-${i}`;
+const student = (cid, cl, i) => ({ uid: uidOf(cid, cl, i), token: { email: mail(cid, cl, i), email_verified: true, firebase: { sign_in_provider: 'google.com' } } });
+const act = (id, type, extra = {}) => ({ id, type, title: id, description: '', phase: 'after', url: 'https://example.edu/' + id, required: true, ...extra });
+const chapter = (title, activities = [], extra = {}) => ({ title, description: '', required: true, threshold: 80, opensAt: '', dueAt: '', activities, ...extra });
+const unit = (id, group, extra = {}) => ({ id, title: id, group, description: '', bankVersion: 'v1', activities: [], required: true, threshold: 80, opensAt: '', dueAt: '', visibility: 'current', ...extra });
+const courseOf = (cid, classIds) => ({
+  id: cid, title: '合成課程', term: '', description: '', sheetsUrl: '', classIds,
+  units: [unit('u1', '甲'), unit('u2', '甲'), unit('u3', '乙'), unit('u4', '丙'), unit('u5', '丁'), unit('u6', '舊', { visibility: 'archived' })],
+  chapters: {
+    甲: chapter('甲', [act('material', 'html', { tracking: 'interactive', materialVersion: 'v1' })]),
+    乙: chapter('乙', [act('video', 'youtube')]),
+    丙: chapter('丙', [act('reflect', 'reflection', { reflection: { allowEdit: true, prompts: [{ id: 'q', kind: 'text', text: '合成題目', required: true, maxLength: 50 }] } })]),
+    丁: chapter('丁', [act('work', 'assignment', { assignment: { opensAt: '', dueAt: '2099-01-01T00:00', closesAt: '', maxFiles: 2, allowResubmit: true } })]),
+    舊: chapter('舊'),
+    來源: chapter('來源', [act('moved', 'link')]),
+  },
+  chapterOrder: ['甲', '乙', '丙', '丁', '舊', '來源'],
+});
+const root = (cid) => db.doc('courses/' + cid);
+const progressRef = (cid, uid) => db.doc(`courses/${cid}/progress/${uid}`);
+const board = (cid, cl) => db.doc(`courses/${cid}/completionBoard/${encodeURIComponent(cl)}`);
+const enroll = (cid, cl, i, extra = {}) => db.doc(`enrollments/${cid}__${mail(cid, cl, i)}`).set({
+  courseId: cid, classId: cl, studentId: `${cl}${String(i).padStart(3, '0')}`, email: mail(cid, cl, i), name: '合成學生', enabled: true, ...extra,
+});
+const login = (cid, cl, i) => db.doc('profiles/' + uidOf(cid, cl, i)).set({ email: mail(cid, cl, i) });
+const touchRoster = (cid) => root(cid).update({ rosterUpdatedAt: Date.now() + Math.random() });
+async function seed(cid, sizes, { progress = () => null, loggedIn = () => true } = {}) {
+  const course = courseOf(cid, Object.keys(sizes));
+  await root(cid).set({ teacherIds: ['teacher'], rosterVersion: 2, rosterUpdatedAt: 1, features: { assignments: true }, classIds: course.classIds, draft: course, published: course });
+  for (const u of course.units) {
+    await db.doc(`banks/${cid}_${u.id}_v1`).set({ count: 2, chunks: [], questionOptions: { q0: ['a', 'b'], q1: ['a', 'b'] } });
+    await db.doc(`banks/${cid}_${u.id}_v1/grading/answers`).set({ answers: { q0: 'a', q1: 'a' } });
+  }
+  for (const [cl, size] of Object.entries(sizes)) await Promise.all(Array.from({ length: size }, async (_, i) => {
+    await enroll(cid, cl, i);
+    if (loggedIn(cl, i)) await login(cid, cl, i);
+    const p = progress(cl, i);
+    if (p) await progressRef(cid, uidOf(cid, cl, i)).set(p);
+  }));
+}
+const run = (name, auth, data) => h[name].run({ auth, data });
+const open = (cid, data = {}) => run('getCompletionBoard', teacher, { courseId: cid, ...data });
+let seq = 0;
+const attempt = (cid, unitId, { correct = 2, mode = 'quiz', full = true, ...extra } = {}) => ({
+  id: 'attempt-' + ++seq, courseId: cid, unitId, version: 'v1', mode, full, clientAt: Date.now(), duration: 20, leaveCount: 0, leaveSeconds: 0, score: 0,
+  answers: ['q0', 'q1'].map((questionId, i) => ({ questionId, selected: i < correct ? 'a' : 'b', correct: false, seconds: 10 })), ...extra,
+});
+const submit = (cid, cl, i, unitId, extra) => run('submitAttempt', student(cid, cl, i), { attempt: attempt(cid, unitId, extra) });
+const files = new Map();
+const bucket = {
+  file: (path) => ({ getMetadata: async () => { if (!files.has(path)) throw Error('missing'); return [{ contentType: 'image/jpeg', size: '1000' }]; }, delete: async () => files.delete(path) }),
+  getFiles: async ({ prefix }) => [[...files.keys()].filter((k) => k.startsWith(prefix)).map((name) => ({ name }))],
+};
+const assignments = h.assignmentHandlersFor(() => bucket);
+const { assignmentPath } = require('../functions/lib/shared/assignment.js');
+const actions = {
+  達標: (cid, cl, i) => submit(cid, cl, i, 'u1'),
+  未達標: (cid, cl, i) => submit(cid, cl, i, 'u2', { correct: 1 }),
+  閃卡: (cid, cl, i) => submit(cid, cl, i, 'u3', { mode: 'flashcard', full: false }),
+  未列成績: (cid, cl, i) => submit(cid, cl, i, 'u4', { duration: 700, leaveCount: 9, leaveSeconds: 600 }),
+  綜合練習: (cid, cl, i) => run('submitMixedAttempts', student(cid, cl, i), { attempts: ['u3', 'u5'].map((u) => attempt(cid, u, { full: false })) }),
+  影片完成: (cid, cl, i) => run('saveActivity', student(cid, cl, i), { courseId: cid, unitId: 'u3', chapterName: '乙', activityId: 'video', position: 1, completed: true }),
+  影片改回未完成: (cid, cl, i) => run('saveActivity', student(cid, cl, i), { courseId: cid, unitId: 'u3', chapterName: '乙', activityId: 'video', position: 0.5, completed: false }),
+  教材只開啟: (cid, cl, i) => run('saveLearningEvents', student(cid, cl, i), { courseId: cid, unitId: 'u1', chapterName: '甲', activityId: 'material', materialVersion: 'v1', events: [{ id: 'e' + ++seq, type: 'explore', nodeId: 'n1', sid: 's' + seq }] }),
+  教材完成: (cid, cl, i) => run('saveLearningEvents', student(cid, cl, i), { courseId: cid, unitId: 'u1', chapterName: '甲', activityId: 'material', materialVersion: 'v1', events: [{ id: 'e' + ++seq, type: 'completed', sid: 's' + seq }] }),
+  反思: (cid, cl, i) => run('saveReflection', student(cid, cl, i), { courseId: cid, chapterId: '丙', activityId: 'reflect', answers: { q: '合成回答' } }),
+  作業: (cid, cl, i) => {
+    const fileId = 'file-' + String(++seq).padStart(8, '0');
+    files.set(assignmentPath(cid, 'chapter:丁_work', uidOf(cid, cl, i), fileId), 1);
+    return assignments.submitAssignment.run({ auth: student(cid, cl, i), data: { courseId: cid, chapterId: '丁', activityId: 'work', fileIds: [fileId] } });
+  },
+};
+const updatedAt = async (cid, cl, i) => (await progressRef(cid, uidOf(cid, cl, i)).get()).data()?.completionUpdatedAt;
+
+/** 對照組：不用底、不用快取，直接從名冊、帳號與原始進度以原本的公式重算。 */
+async function raw(cid, cl) {
+  const c = (await root(cid).get()).data(), published = completionCourse(c);
+  const roster = (await db.collection('enrollments').where('courseId', '==', cid).where('classId', '==', cl).get()).docs.map((d) => d.data());
+  const enabled = roster.filter((r) => r.enabled === true);
+  const accounts = new Map((await db.collection('profiles').get()).docs.map((d) => [d.data().email, d.id]));
+  const rows = await Promise.all(enabled.map(async (r) => {
+    const uid = accounts.get(r.email), p = uid && (await progressRef(cid, uid).get()).data();
+    return { ...r, progress: { ...p, units: p?.units || {}, activities: p?.activities || {} } };
+  }));
+  return { published, roster, rows };
+}
+async function expected(cid, cl) {
+  const { published, rows } = await raw(cid, cl);
+  const { overdue: _overdue, ...s } = classCompletionSummary(withoutArchivedChapters(published), cl, rows, Date.now());
+  return s;
+}
+async function same(cid, label, opened) {
+  const r = opened || await open(cid);
+  for (const x of r.classes) {
+    assert.equal(x.status, 'ok', label + x.classId);
+    assert.deepEqual(x.summary, await expected(cid, x.classId), `${label}：${x.classId} 增量與原始重算不同`);
+  }
+  return r;
+}
+const stored = async (cid, cl) => (await board(cid, cl).get()).data();
+/** 把時間往前移，模擬「很久以前算好的底」；進度時間一起移，相對關係不變。 */
+async function age(cid, classes, ms) {
+  const back = (t) => Timestamp.fromMillis(t.toMillis() - ms);
+  for (const cl of classes) { const b = await stored(cid, cl); await board(cid, cl).update({ watermark: back(b.watermark), lastFullAt: b.lastFullAt - ms, computedAt: b.computedAt - ms }); }
+  for (const d of (await db.collection(`courses/${cid}/progress`).get()).docs) if (d.data().completionUpdatedAt) await d.ref.update({ completionUpdatedAt: back(d.data().completionUpdatedAt) });
+}
+/** 在下一次存回交易開始前插入動作，重現計算途中發生的變動。 */
+async function during(action, work) {
+  const original = db.runTransaction;
+  let fired = false;
+  db.runTransaction = async function (...args) {
+    if (!fired) { fired = true; db.runTransaction = original; await action(); }
+    return original.apply(db, args);
+  };
+  try { const r = await work(); assert.ok(fired, '沒有進入存回交易'); return r; } finally { db.runTransaction = original; }
+}
+
+const report = {};
+const cases = {
+  async '每種寫入各做一次，增量與原始重算相同；重送與只開啟教材不更新時間'() {
+    const cid = 'writes';
+    await seed(cid, { A: 3, B: 2 });
+    await same(cid, '第一次');
+    assert.equal((await stored(cid, 'A')).revision, 1);
+    for (const [name, action] of Object.entries(actions)) {
+      const before = await updatedAt(cid, 'A', 0);
+      await action(cid, 'A', 0);
+      const after = await updatedAt(cid, 'A', 0);
+      if (name === '未列成績') assert.deepEqual([(await progressRef(cid, uidOf(cid, 'A', 0)).get()).data().units.u4].map((u) => [u.best, u.attempts]), [[-1, 1]]);
+      if (name === '教材只開啟') assert.deepEqual(after, before, name);
+      else assert.ok(after instanceof Timestamp && (!before || after.toMillis() > before.toMillis()), name);
+      const full = (await stored(cid, 'A')).lastFullAt;
+      await same(cid, name);
+      assert.equal((await stored(cid, 'A')).lastFullAt, full, name + ' 不應整班重算');
+    }
+    const again = attempt(cid, 'u1');
+    await run('submitAttempt', student(cid, 'A', 1), { attempt: again });
+    const t = await updatedAt(cid, 'A', 1);
+    assert.equal((await run('submitAttempt', student(cid, 'A', 1), { attempt: again })).duplicate, true);
+    const mixed = { attempts: [attempt(cid, 'u3', { full: false })] };
+    await run('submitMixedAttempts', student(cid, 'A', 2), structuredClone(mixed));
+    const m = await updatedAt(cid, 'A', 2);
+    await run('submitMixedAttempts', student(cid, 'A', 2), structuredClone(mixed));
+    assert.deepEqual([await updatedAt(cid, 'A', 1), await updatedAt(cid, 'A', 2)], [t, m], '重送不更新時間');
+  },
+  async '合併單元：進度更新時間、條件改變而整班重算，結果正確'() {
+    const cid = 'merge';
+    await seed(cid, { A: 3 }, { progress: (_cl, i) => (i ? null : { units: {}, activities: { 'chapter:來源_moved': { position: 1, completed: true, updatedAt: 1 } } }) });
+    await same(cid, '合併前');
+    const before = await stored(cid, 'A');
+    const data = { courseId: cid, sourceName: '來源', targetName: '乙' };
+    const { confirmationToken } = await run('mergeChapter', teacher, { ...data, preview: true });
+    await run('mergeChapter', teacher, { ...data, confirmationToken });
+    assert.ok(await updatedAt(cid, 'A', 0) instanceof Timestamp);
+    assert.equal(await updatedAt(cid, 'A', 1), undefined);
+    await same(cid, '合併後');
+    const after = await stored(cid, 'A');
+    assert.notEqual(after.fingerprint, before.fingerprint);
+    assert.ok(after.lastFullAt > before.lastFullAt);
+  },
+  async '舊進度缺時間、班級或活動欄位也算得到；三條相容寫入保留欄位且不更新時間'() {
+    const cid = 'legacy';
+    await seed(cid, { A: 5 }, { progress: (_cl, i) => [{ units: { u1: { best: 100, attempts: 1 } } }, { activities: { 'chapter:乙_video': { completed: true } } }, {}, { uid: 'x', classId: '舊班', units: { u3: { best: 90, attempts: 1 } }, activities: {} }, null][i] });
+    const r = await same(cid, '舊資料');
+    assert.equal(r.classes[0].summary.count, 5);
+    await actions.達標(cid, 'A', 0);
+    const t = await updatedAt(cid, 'A', 0);
+    const plan = await run('rebuildStats', teacher, { courseId: cid, classId: 'A' });
+    await run('rebuildStats', teacher, { courseId: cid, classId: 'A', dryRun: false, confirm: true, planHash: plan.planHash, cursor: 0, limit: 5 });
+    await root(cid).update({ 'features.singleWindow': true });
+    await run('windowDisplaced', student(cid, 'A', 0), { courseId: cid, context: { kind: 'material', key: 'chapter:甲_material' } });
+    assert.deepEqual(await updatedAt(cid, 'A', 0), t);
+    assert.ok((await progressRef(cid, uidOf(cid, 'A', 0)).get()).data().windowSwitches);
+    await same(cid, '相容寫入後');
+  },
+  async '未登入、首次登入、停用、轉班、換信箱、test 班'() {
+    const cid = 'roster';
+    await seed(cid, { A: 4, B: 3, test: 2 }, { loggedIn: (_cl, i) => i !== 1 });
+    let r = await same(cid, '有人未登入');
+    assert.deepEqual([r.classes.map((x) => x.classId), r.testClasses, r.total.count], [['A', 'B'], ['test'], 7]);
+    await login(cid, 'A', 1); // 首次登入、尚未作答
+    await same(cid, '首次登入');
+    assert.equal((await stored(cid, 'A')).rows.find((x) => x.k === 'A001').u, uidOf(cid, 'A', 1));
+    await login(cid, 'B', 1); // 首次登入後立即作答
+    await actions.達標(cid, 'B', 1);
+    await same(cid, '首次登入並作答');
+    assert.equal((await stored(cid, 'B')).lastFullAt < Date.now(), true);
+    await actions.影片完成(cid, 'A', 0);
+    await enroll(cid, 'A', 3, { enabled: false }); await touchRoster(cid);
+    r = await same(cid, '停用');
+    assert.equal(r.classes[0].summary.count, 3);
+    const [fa, fb] = [(await stored(cid, 'A')).lastFullAt, (await stored(cid, 'B')).lastFullAt];
+    await enroll(cid, 'A', 0, { classId: 'B' }); await touchRoster(cid); // 進度裡的 classId 仍是 A
+    r = await same(cid, '轉班');
+    assert.deepEqual(r.classes.map((x) => x.summary.count), [2, 4]);
+    assert.ok((await stored(cid, 'A')).lastFullAt > fa && (await stored(cid, 'B')).lastFullAt > fb, '新舊兩班都重算');
+    await actions.未達標(cid, 'A', 0); // 轉班後作答
+    await same(cid, '轉班後作答');
+    await db.doc(`enrollments/${cid}__${mail(cid, 'A', 2)}`).delete(); // 換信箱：新帳號沒有進度
+    await db.doc(`enrollments/${cid}__new@example.test`).set({ courseId: cid, classId: 'A', studentId: 'A002', email: 'new@example.test', name: '', enabled: true });
+    await touchRoster(cid);
+    await same(cid, '換信箱');
+    r = await open(cid, { classId: 'test' });
+    assert.deepEqual([r.classes[0].summary.count, r.total], [2, null]);
+    assert.deepEqual(r.classes[0].summary, await expected(cid, 'test'));
+    // 別班名冊異動只重讀名冊，不重算沒有變動的班。
+    const same0 = (await stored(cid, 'A')).lastFullAt;
+    await enroll(cid, 'B', 9); await touchRoster(cid);
+    await same(cid, '別班新增');
+    assert.equal((await stored(cid, 'A')).lastFullAt, same0);
+  },
+  async '條件改變只重算受影響的班；移到已考完不重算；滿七天、舊格式與手動會重算'() {
+    const cid = 'conditions';
+    await seed(cid, { A: 3, B: 3 });
+    await actions.達標(cid, 'A', 0); await actions.影片完成(cid, 'B', 0);
+    await same(cid, '起點');
+    const full = async () => [(await stored(cid, 'A')).lastFullAt, (await stored(cid, 'B')).lastFullAt];
+    let before = await full();
+    const expect = async (label, a, b) => {
+      const after = await full();
+      assert.deepEqual([after[0] > before[0], after[1] > before[1]], [a, b], label);
+      before = after;
+    };
+    const edit = async (fn) => { const c = (await root(cid).get()).data().published; fn(c); await root(cid).update({ published: c }); };
+    await run('setUnitVisibility', teacher, { courseId: cid, unitIds: ['u3'], visibility: 'archived' });
+    let r = await same(cid, '移到已考完');
+    assert.equal(r.classes[0].summary.rates.乙, undefined);
+    await expect('移到已考完', false, false);
+    // 已考完期間底仍持續追蹤：恢復目前時不必重讀全班。
+    await progressRef(cid, uidOf(cid, 'A', 1)).set({ units: { u3: { best: 100, attempts: 1 } }, activities: { 'chapter:乙_video': { completed: true } }, completionUpdatedAt: Timestamp.now() });
+    await same(cid, '已考完期間有進度');
+    await run('setUnitVisibility', teacher, { courseId: cid, unitIds: ['u3'], visibility: 'current' });
+    r = await same(cid, '恢復目前');
+    assert.deepEqual(r.classes.map((x) => x.summary.rates.乙.done), [1, 0]);
+    await expect('恢復目前', false, false);
+    await edit((c) => { c.chapterOverrides = { B: { 甲: { threshold: 40 } } }; });
+    await same(cid, 'B 個別設定'); await expect('B 個別設定', false, true);
+    await edit((c) => { c.chapters.甲.description = '改說明'; });
+    await same(cid, '改說明'); await expect('改說明', false, false);
+    await edit((c) => { c.chapters.丙.dueAt = '2026-01-01T00:00'; });
+    await same(cid, '改期限'); await expect('改期限', true, true);
+    await root(cid).update({ 'features.assignments': false });
+    r = await same(cid, '關閉作業'); await expect('關閉作業', true, true);
+    await open(cid, { classId: 'A', rebuild: true }); await expect('手動重算本班', true, false);
+    await board(cid, 'B').update({ schema: 0 });
+    await same(cid, '舊格式'); await expect('舊格式', false, true);
+    await board(cid, 'A').update({ lastFullAt: before[0] - 8 * 86400000 });
+    before[0] -= 8 * 86400000;
+    await same(cid, '滿七天'); await expect('滿七天', true, false);
+    await assert.rejects(open(cid, { rebuild: true }), /指定班級/);
+    await assert.rejects(open(cid, { classId: 'X' }), /班級不存在/);
+  },
+  async '計算途中交卷不漏算：界線早於該次交卷，與計算花多久無關'() {
+    const cid = 'midway';
+    await seed(cid, { A: 3 });
+    await during(() => actions.達標(cid, 'A', 0), () => open(cid));
+    let b = await stored(cid, 'A');
+    assert.ok(b.watermark.toMillis() <= (await updatedAt(cid, 'A', 0)).toMillis(), '整班重算');
+    await same(cid, '整班重算途中');
+    await actions.達標(cid, 'A', 1);
+    await during(() => actions.影片完成(cid, 'A', 2), () => open(cid));
+    b = await stored(cid, 'A');
+    assert.ok(b.watermark.toMillis() <= (await updatedAt(cid, 'A', 2)).toMillis(), '增量');
+    await same(cid, '增量途中');
+  },
+  async '兩個視窗反向存回、整班重算與增量並行、途中發布或改名冊，結果都正確'() {
+    const cid = 'race';
+    await seed(cid, { A: 4 });
+    await same(cid, '起點');
+    await actions.達標(cid, 'A', 0);
+    // 舊視窗先算、後存；新視窗在中間交卷並存回。
+    await same(cid, '反向存回', await during(async () => { await actions.未達標(cid, 'A', 1); await open(cid); }, () => open(cid)));
+    await same(cid, '反向存回後');
+    await same(cid, '重算遇到增量', await during(async () => { await actions.影片完成(cid, 'A', 2); await open(cid); }, () => open(cid, { classId: 'A', rebuild: true })));
+    await actions.反思(cid, 'A', 3);
+    await same(cid, '增量遇到重算', await during(async () => { await actions.達標(cid, 'A', 3); await open(cid, { classId: 'A', rebuild: true }); }, () => open(cid)));
+    await actions.閃卡(cid, 'A', 0);
+    await same(cid, '途中改門檻', await during(async () => { const c = (await root(cid).get()).data().published; c.chapters.甲.threshold = 40; await root(cid).update({ published: c }); }, () => open(cid)));
+    await actions.綜合練習(cid, 'A', 1);
+    await same(cid, '途中改名冊', await during(async () => { await enroll(cid, 'A', 8); await touchRoster(cid); }, () => open(cid)));
+    await actions.達標(cid, 'A', 2);
+    await Promise.all(Array.from({ length: 5 }, (_, i) => open(cid, i % 2 ? { classId: 'A', rebuild: true } : {})));
+    await same(cid, '五個視窗同時');
+  },
+  async '單班失敗：沿用上次結果並標示，總計標示不完整；沒有舊結果時不顯示 0'() {
+    const cid = 'partial';
+    await seed(cid, { A: 2, B: 2 });
+    const doc = db.doc, blocked = (path) => { db.doc = function (p) { if (p === path) return { get: async () => { throw Error('synthetic'); } }; return doc.call(db, p); }; };
+    const path = `courses/${cid}/statsPrivate/roster_B`, log = console.error;
+    console.error = () => {};
+    try {
+      blocked(path);
+      let r = await open(cid);
+      assert.deepEqual(r.classes.map((x) => [x.status, !!x.summary, x.updatedAt > 0]), [['ok', true, true], ['unavailable', false, false]]);
+      assert.deepEqual([r.incomplete, r.total.count], [true, 2]);
+      db.doc = doc;
+      await same(cid, '恢復');
+      const old = await stored(cid, 'B');
+      await actions.達標(cid, 'B', 0);
+      blocked(path);
+      r = await open(cid);
+      assert.deepEqual([r.classes[1].status, r.classes[1].updatedAt, r.incomplete, r.total.count], ['stale', old.computedAt, true, 4]);
+      await assert.rejects(run('getCompletionSummary', teacher, { courseId: cid, classId: 'B' }), /暫時無法計算/);
+      db.doc = doc;
+      assert.deepEqual(await stored(cid, 'B'), old, '失敗不得推進界線');
+      assert.equal((await same(cid, '失敗後補算')).incomplete, false);
+    } finally { db.doc = doc; console.error = log; }
+  },
+  async 'AI 工具查詢：與看板同一計算、範圍含已考完、不寫任何資料；學生與他課教師都被拒'() {
+    const cid = 'readonly';
+    await seed(cid, { A: 3, test: 1 }, { loggedIn: (_cl, i) => i !== 2 });
+    await enroll(cid, 'A', 3, { enabled: false });
+    const check = async (label) => {
+      const m = await measure(() => run('getCompletionSummary', teacher, { courseId: cid, classId: 'A' }));
+      assert.equal(m.writes, 0, label);
+      const { published, roster, rows } = await raw(cid, 'A'), view = completionBoardCourse(published, 'A');
+      const counts = rows.map((r) => completion(view, r.progress));
+      assert.deepEqual(
+        [m.value.students, m.value.enabledStudents, m.value.completedStudents, m.value.completedRequiredChapters, m.value.requiredChapterOpportunities],
+        [roster.length, rows.length, counts.filter((x) => x.total && x.done === x.total).length, counts.reduce((s, x) => s + x.done, 0), counts.reduce((s, x) => s + x.total, 0)], label);
+      assert.deepEqual(m.value.chapters, orderedChapters(view).map(({ name }) => {
+        const states = rows.map((r) => chapterCompletion(view, name, r.progress)).filter((x) => x.eligible);
+        return { chapterId: name, completed: states.filter((x) => x.done).length, opportunities: states.length };
+      }), label);
+      return m;
+    };
+    await progressRef(cid, uidOf(cid, 'A', 0)).set({ units: { u6: { best: 100, attempts: 1 } }, activities: {} });
+    await check('沒有底');
+    assert.equal((await board(cid, 'A').get()).exists, false);
+    await open(cid);
+    await actions.達標(cid, 'A', 1);
+    await login(cid, 'A', 2);
+    await check('有底且有新進度與首次登入');
+    await run('getCompletionSummary', teacher, { courseId: cid, classId: 'test' });
+    for (const auth of [student(cid, 'A', 0), null, { uid: 'other', token: { teacher: true } }])
+      for (const name of ['getCompletionBoard', 'getCompletionSummary']) await assert.rejects(run(name, auth, { courseId: cid, classId: 'A' }));
+    // 學生端回傳與規則
+    const mine = await run('getProgress', student(cid, 'A', 1), { courseId: cid });
+    const sent = [mine, await actions.達標(cid, 'A', 1), await actions.反思(cid, 'A', 1), await actions.作業(cid, 'A', 1), await actions.綜合練習(cid, 'A', 1)];
+    for (const x of sent) assert.ok(!JSON.stringify(x).includes('completionUpdatedAt'));
+    const clientRequire = createRequire(new URL('../package.json', import.meta.url));
+    const { initializeApp, deleteApp } = clientRequire('firebase/app'), fs = clientRequire('firebase/firestore');
+    const app = initializeApp({ projectId: process.env.GCLOUD_PROJECT, apiKey: 'fake' }, 'rules'), client = fs.getFirestore(app);
+    const [host, port] = process.env.FIRESTORE_EMULATOR_HOST.split(':');
+    const s = student(cid, 'A', 0);
+    fs.connectFirestoreEmulator(client, host, Number(port), { mockUserToken: { sub: s.uid, user_id: s.uid, ...s.token } });
+    const denied = (e) => e.code === 'permission-denied';
+    await assert.rejects(fs.getDoc(fs.doc(client, `courses/${cid}/completionBoard/A`)), denied);
+    await assert.rejects(fs.getDocs(fs.collection(client, `courses/${cid}/completionBoard`)), denied);
+    await assert.rejects(fs.setDoc(fs.doc(client, `courses/${cid}/completionBoard/A`), { x: 1 }), denied);
+    await assert.rejects(fs.getDoc(fs.doc(client, `courses/${cid}/progress/${s.uid}`)), denied);
+    await deleteApp(app);
+  },
+  async '亂序混合操作：每次打開都與原始重算相同'() {
+    const cid = 'mixed', names = Object.keys(actions);
+    await seed(cid, { A: 6, B: 5 }, { loggedIn: (_cl, i) => i < 4 });
+    let n = 20261224; // 固定種子，失敗可重現
+    const pick = (max) => (n = (n * 1103515245 + 12345) % 2147483648) % max;
+    for (let step = 0; step < 40; step++) {
+      for (let k = pick(3); k >= 0; k--) await actions[names[pick(names.length)]](cid, pick(2) ? 'A' : 'B', pick(4));
+      if (step === 15) { await login(cid, 'A', 4); await actions.達標(cid, 'A', 4); }
+      if (step === 25) { await enroll(cid, 'B', 0, { classId: 'A' }); await touchRoster(cid); }
+      if (step % 10 === 9) await age(cid, ['A', 'B'], 3600000);
+      await same(cid, '第 ' + step + ' 步');
+    }
+  },
+  async '讀寫量：四班 145 人'() {
+    const cid = 'cost', sizes = { N1: 54, N2: 35, N3: 55, N4: 1 }, classes = Object.keys(sizes);
+    await seed(cid, { ...sizes, test: 1 }, { progress: (_cl, i) => ({ units: { u1: { best: i % 2 ? 100 : 50, attempts: 1 } }, activities: {} }) });
+    const row = async (name, limit, work = () => open(cid), after) => {
+      const m = await measure(work);
+      report[name] = { reads: m.reads, writes: m.writes, bytes: Buffer.byteLength(JSON.stringify(m.value)) };
+      console.log(name, JSON.stringify(report[name]));
+      assert.ok(m.reads <= limit, `${name}：${m.reads} 讀，上限 ${limit}`);
+      assert.ok(report[name].bytes <= 32 * 1024, name);
+      if (after) after(m);
+      return m;
+    };
+    await row('四班第一次建底（名冊快取也未建立）', 600);
+    await age(cid, classes, 3600000);
+    await row('四班無新進度', 20, undefined, (m) => assert.equal(m.writes, 0));
+    for (let i = 0; i < 20; i++) await actions.影片完成(cid, i < 8 ? 'N1' : i < 14 ? 'N2' : 'N3', i);
+    await row('20 人有新進度', 45);
+    await row('剛更新完馬上再打開（重疊 2 分鐘內）', 45, undefined, (m) => assert.equal(m.writes, 0));
+    await age(cid, classes, 2 * BOARD_OVERLAP_MS);
+    await row('重疊時間過後第一次（推進界線）', 45);
+    await row('之後再打開', 20, undefined, (m) => assert.equal(m.writes, 0));
+    for (const cl of classes) await Promise.all(Array.from({ length: sizes[cl] }, (_, i) => actions.影片完成(cid, cl, i)));
+    await row('145 人都有新進度', 170);
+    await row('AI 工具查 55 人班（有底）', 200, () => run('getCompletionSummary', teacher, { courseId: cid, classId: 'N3' }), (m) => assert.equal(m.writes, 0));
+    await db.doc('profiles/' + uidOf(cid, 'N2', 34)).delete(); // 一人未登入
+    await touchRoster(cid);
+    await open(cid);
+    await age(cid, classes, 3600000);
+    await open(cid);
+    await row('一人未登入、無新進度', 20, undefined, (m) => assert.equal(m.writes, 0));
+    await touchRoster(cid);
+    for (const cl of classes) await board(cid, cl).update({ schema: 0 });
+    await row('四班全部重算（名冊也重讀）', 600);
+    await row('立即重算 55 人班', 200, () => open(cid, { classId: 'N3', rebuild: true }));
+    const legacy = await measure(async () => { for (const cl of classes) { let after = ''; do { after = (await run('getCompletion', teacher, { courseId: cid, classId: cl, after })).next || ''; } while (after); } });
+    report['對照：舊版按更新全部班級'] = { reads: legacy.reads, writes: legacy.writes };
+    const one = await measure(() => actions.影片完成(cid, 'N1', 0));
+    report['學生完成一項活動'] = { reads: one.reads, writes: one.writes };
+    assert.equal(one.writes, 1, '更新時間不得增加寫入');
+    const r = await same(cid, '量測後');
+    const olds = await Promise.all(classes.map(async (cl) => classCompletionSummary(withoutArchivedChapters((await raw(cid, cl)).published), cl, (await raw(cid, cl)).rows, Date.now())));
+    const all = allClassCompletionSummary(olds);
+    assert.deepEqual([r.total.count, r.total.allDone, r.total.doneSum, r.total.totalSum, r.total.averageDone], [all.count, all.allDone, all.doneSum, all.totalSum, all.averageDone]);
+  },
+};
+const info = console.info; console.info = () => {};
+let failed = 0;
+const only = process.argv[2];
+for (const [name, work] of Object.entries(cases)) {
+  if (only && !name.includes(only)) continue;
+  try { await work(); console.log('PASS', name); } catch (e) { failed++; console.log('FAIL', name, '\n', e.stack); }
+}
+console.info = info;
+console.log(JSON.stringify(report, null, 1));
+await db.terminate();
+console.log(failed ? `${failed} FAILED` : `ALL PASS (${only ? 'partial' : Object.keys(cases).length})`);
+process.exit(failed ? 1 : 0);

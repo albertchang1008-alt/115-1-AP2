@@ -27,6 +27,7 @@
     "quiz:import-auto-open": "firebase emulators:exec --only firestore --project demo-quiz-auto-open \"node scripts/quiz-import-auto-open-emulator.mjs\"",
     "quiz:exam-only-home:browser": "firebase emulators:exec --only firestore --project demo-quiz-auto-open \"node scripts/exam-only-home-browser.mjs\"",
     "quiz:scene-image:browser": "firebase emulators:exec --only firestore --project demo-quiz-auto-open \"node scripts/quiz-scene-image-browser.mjs\"",
+    "completion:emulator": "npm --prefix functions run build && firebase emulators:exec --only firestore --project demo-completion-board \"node scripts/completion-board-emulator.mjs\"",
     "polling:emulator": "firebase emulators:exec --only firestore --project demo-polling-signals \"node scripts/polling-to-signals-emulator.mjs\"",
     "assignment:emulator": "npm --prefix functions run build && firebase emulators:exec --only firestore,storage --project demo-assignment-rules \"node scripts/assignment-storage-emulator.mjs\""
   },
