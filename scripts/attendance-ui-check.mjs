@@ -300,6 +300,99 @@ try {
     } catch (e) { failures.push(`pick+groups@${width}: ${e.message.split('\n').slice(0, 3).join(' ')}`); }
     await context.close();
   }
+  // 排程點名：清單、略過與恢復、新增、修改、刪除；手機寬度不溢出、按鈕至少 44px。
+  for (const width of [1280, 390]) {
+    const { page, context } = await open('admin-schedule', '', 1, width, width === 390 ? 844 : 900);
+    const calls = (name) => page.evaluate((name) => window.attendanceFixture.requests.filter((r) => r.name === name).map((r) => r.data), name);
+    const fits = async (what) => {
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${what}不水平溢出`);
+      const low = await page.locator('.att-schedule-list :is(button, summary), .att-schedule-form :is(button, summary, select, input:not([type="radio"]))')
+        .evaluateAll((els) => els.filter((el) => el.offsetParent && el.getBoundingClientRect().height < 44).length);
+      assert.equal(low, 0, `${what}按鈕與欄位至少 44px`);
+    };
+    const shot = (name) => out && page.screenshot({ path: path.join(out, `ui-schedule-${name}-${width}.png`), fullPage: true });
+    try {
+      await openClass(page);
+      await page.getByRole('button', { name: '排程點名', exact: true }).click();
+      await page.getByText('請把點名頁開在投影電腦上').waitFor();
+      await page.getByText('沒有開啟。同課程有另一場點名進行中').waitFor();
+      await fits('排程清單');
+      await shot('list');
+      await page.getByRole('button', { name: '略過 2027-03-08' }).click();
+      await page.getByRole('button', { name: '恢復 2027-03-08' }).waitFor();
+      assert.deepEqual((await calls('attendanceScheduleSave')).at(-1).skipDates, ['2027-04-05', '2027-03-08']);
+      await page.getByRole('button', { name: '恢復 2027-03-08' }).click();
+      await page.getByRole('button', { name: '略過 2027-03-08' }).waitFor();
+      await page.getByRole('button', { name: '新增排程', exact: true }).click();
+      const form = page.getByRole('form', { name: '新增排程' });
+      await form.getByLabel('開始日期').fill('2027-03-01');
+      await form.getByLabel('結束日期').fill('2027-06-25');
+      await form.getByLabel('星期幾').selectOption({ label: '星期五' });
+      await form.getByLabel('時間（台灣時間）').fill('13:10');
+      await form.getByLabel('開放幾分鐘').fill('5');
+      assert.equal(await form.getByLabel('數字碼更換（秒）').isVisible(), false, '秒數放在進階');
+      await fits('排程表單');
+      await shot('form');
+      await form.getByRole('button', { name: '建立排程' }).click();
+      await page.getByRole('heading', { name: '每週五 13:10' }).waitFor();
+      assert.deepEqual((await calls('attendanceScheduleSave')).at(-1), {
+        courseId: '115-1-AP2', classId: 'demo-a', repeat: 'weekly', startDate: '2027-03-01', endDate: '2027-06-25',
+        weekday: 5, time: '13:10', durationSec: 300, codeSec: 60, qrSec: 15,
+      });
+      const added = page.locator('.att-schedule-list > li').filter({ hasText: '每週五 13:10' });
+      await added.getByRole('button', { name: '修改', exact: true }).click();
+      const edit = page.getByRole('form', { name: '修改排程' });
+      await edit.getByLabel('只有一次').check();
+      assert.equal(await edit.getByLabel('星期幾').count(), 0);
+      await edit.getByLabel('日期', { exact: true }).fill('2027-03-05');
+      await edit.getByRole('button', { name: '儲存修改' }).click();
+      const once = page.locator('.att-schedule-list > li').filter({ hasText: '只有一次' });
+      await once.getByRole('heading', { name: '3/5（五） 13:10' }).waitFor();
+      page.once('dialog', (d) => d.accept());
+      await once.getByRole('button', { name: '刪除排程' }).click();
+      await once.waitFor({ state: 'detached' });
+      functionalChecks.push(`schedule@${width}: list, skip, restore, create, edit to once, delete`);
+    } catch (e) { failures.push(`schedule@${width}: ${e.message.split('\n').slice(0, 3).join(' ')}`); }
+    await context.close();
+  }
+  // 頁面開著：時間到自動進投影；離開投影後不再被拉回；零簽到結束回到紀錄並說明。
+  {
+    const { page, context } = await open('admin-schedule-due', '', 1, 1280, 800);
+    try {
+      await openClass(page);
+      const projection = page.getByRole('region', { name: '投影畫面' });
+      assert.equal(await projection.count(), 0);
+      await projection.getByRole('img', { name: '簽到 QR' }).waitFor({ timeout: 8000 });
+      if (out) await page.screenshot({ path: path.join(out, 'ui-schedule-auto-projection-1280.png') });
+      await page.getByRole('button', { name: '← 班級列表' }).click();
+      const back = page.getByRole('button', { name: '回到投影' });
+      await back.waitFor();
+      await page.waitForTimeout(1000);
+      assert.equal(await projection.count(), 0, '離開後不會再自動拉回');
+      await back.click();
+      await page.getByRole('button', { name: '提前結束' }).click();
+      await page.getByText('已刪除（1）').click();
+      await page.getByText('排程開啟後沒有任何人簽到').waitFor();
+      assert.match(await page.title(), /沒有任何人簽到/);
+      functionalChecks.push('schedule-due: auto projection, leave, return, unattended end');
+    } catch (e) { failures.push(`schedule-due: ${e.message.split('\n').slice(0, 3).join(' ')}`); }
+    await context.close();
+  }
+  // 晚開頁面：不自動跳轉，用「回到投影」進入。
+  {
+    const { page, context } = await open('admin-schedule-due', '', 1, 1280, 800);
+    try {
+      await openClass(page);
+      await page.getByRole('region', { name: '投影畫面' }).waitFor({ timeout: 8000 });
+      await page.evaluate(() => window.attendanceFixture.remount());
+      await page.getByRole('button', { name: '回到投影' }).waitFor();
+      assert.equal(await page.getByRole('region', { name: '投影畫面' }).count(), 0);
+      await page.getByRole('button', { name: '回到投影' }).click();
+      await page.getByRole('img', { name: '簽到 QR' }).waitFor();
+      functionalChecks.push('schedule-due: late page enters from banner');
+    } catch (e) { failures.push(`schedule-late: ${e.message.split('\n').slice(0, 3).join(' ')}`); }
+    await context.close();
+  }
   {
     const { page, context } = await open('admin-live', '', 1, 1440, 900);
     try {

@@ -8,6 +8,7 @@ import { attendanceClassDirectory, type AttendanceClassCards } from './teacherCl
 import type { Course } from '../shared/model';
 import AttendancePick from './AttendancePick';
 import AttendanceGroups, { type AttendanceGroupsData } from './AttendanceGroups';
+import AttendanceSchedules from './AttendanceSchedules';
 import { exportWorkbook } from './xlsxWorkbook';
 import {
   ATTENDANCE_GRACE_MS,
@@ -16,6 +17,7 @@ import {
   attendanceStatusLabel,
   gmailComposeUrl,
   ATTENDANCE_RESTORE_MS,
+  UNATTENDED_REASON,
   sessionDateTime,
   sessionLabel,
   taipeiDate,
@@ -42,6 +44,7 @@ type Session = {
   codeSec: number;
   qrSec: number;
   reopenCount?: number;
+  scheduled?: boolean;
   deletedAt?: number;
   deletedReason?: string;
   notified?: boolean;
@@ -1601,6 +1604,7 @@ function ClassRecordsView({
   onSummary,
   onNotify,
   onGroups,
+  onSchedules,
   onChanged,
   active,
 }: Props & {
@@ -1610,6 +1614,7 @@ function ClassRecordsView({
   onSummary: () => void;
   onNotify: () => void;
   onGroups: () => void;
+  onSchedules: () => void;
   onChanged: () => void;
   active: ActiveRoll | null;
 }) {
@@ -1669,6 +1674,9 @@ function ClassRecordsView({
           onClick={() => setForm(form === 'trial' ? undefined : 'trial')}
         >
           試簽（不算點名）
+        </button>
+        <button type="button" onClick={onSchedules}>
+          排程點名
         </button>
       </div>
       {(form === 'roll' || form === 'trial') && (
@@ -1800,6 +1808,7 @@ function ClassRecordsView({
                   )}
                   {!!s.reopenCount && <span>曾再開放</span>}
                   {s.backfilled && <span>補建</span>}
+                  {s.scheduled && <span>排程</span>}
                 </button>
                 {s.status === 'closed' && (
                   <div className="att-record-menu">
@@ -1890,17 +1899,30 @@ export default function AttendanceAdmin({ classDirectory, ...props }: Props & {
   const { api, course, notify } = props;
   const directory = useMemo(() => classDirectory ?? attendanceClassDirectory(api, course.id), [classDirectory, api, course.id]);
   const [classId, setClassId] = useState('');
-  const [view, setView] = useState<'records' | 'detail' | 'summary' | 'notify' | 'groups'>('records');
+  const [view, setView] = useState<'records' | 'detail' | 'summary' | 'notify' | 'groups' | 'schedules'>('records');
   const [sid, setSid] = useState('');
   const [classes, setClasses] = useState(directory.snapshot);
-  const [activeState, setActiveState] = useState<Pick<AttendanceClassCards, 'active' | 'now'>>();
+  const [activeState, setActiveState] = useState<Pick<AttendanceClassCards, 'active' | 'now' | 'nextScheduleAt'>>();
   const [revision, setRevision] = useState(0);
   const [projecting, setProjecting] = useState<Projection>();
   const [deleting, setDeleting] = useState<Session>();
   const [error, setError] = useState('');
   const liveRequest = useRef<Promise<void>>();
   const unsavedGroups = useRef(false);
+  // 只有頁面原本就開著、等到排程時間的情況才自動進入投影；晚開頁面用「回到投影」。
+  const awaitedSchedule = useRef(0);
+  const enteredSession = useRef('');
   const refresh = () => setRevision((value) => value + 1);
+  const enterScheduled = ({ active, now, nextScheduleAt }: AttendanceClassCards) => {
+    const due = !!awaitedSchedule.current && awaitedSchedule.current <= now;
+    const id = active?.sessionId;
+    if (due && id && id !== enteredSession.current) {
+      enteredSession.current = id;
+      if (unsavedGroups.current) notify('排程點名已開始。分組還沒儲存，儲存後請按「回到投影」');
+      else setProjecting((old) => old || {});
+    }
+    awaitedSchedule.current = nextScheduleAt || 0;
+  };
   const card = classes?.find((c) => c.classId === classId);
   useEffect(() => {
     let alive = true;
@@ -1909,7 +1931,8 @@ export default function AttendanceAdmin({ classDirectory, ...props }: Props & {
         const r = await directory.refresh({ afterPending });
         if (alive) {
           setClasses(r.classes);
-          setActiveState({ active: r.active, now: r.now });
+          setActiveState({ active: r.active, now: r.now, nextScheduleAt: r.nextScheduleAt });
+          enterScheduled(r);
           setError('');
         }
       } catch (e) {
@@ -1939,13 +1962,34 @@ export default function AttendanceAdmin({ classDirectory, ...props }: Props & {
     if (!classId || !session.classIds.includes(classId)) setClassId(session.classIds[0]);
     setProjecting({ session, live: live && { ...live, receivedAt: performance.now() } });
   };
+  /** 排程開的點名若沒有人簽到，系統不列入紀錄，就沒有明細可以開。 */
+  const scheduledEnded = async (id: string, sessionClass: string) => {
+    setView('records');
+    try {
+      const r = await api.call<ClassRecords>('attendanceSessions', {
+        courseId: course.id,
+        classId: sessionClass,
+      });
+      if (r.deleted.some((s) => s.id === id)) notify(`${UNATTENDED_REASON}。可在「已刪除」復原`);
+      else {
+        detail(id);
+        notify('點名已結束，未簽到的記為未到');
+      }
+    } catch (e) {
+      notify((e as Error).message);
+    }
+  };
   const ended = (session?: Session) => {
     setProjecting(undefined);
     refresh();
     if (session?.kind === 'roll') {
-      if (!session.classIds.includes(classId)) setClassId(session.classIds[0]);
-      detail(session.id);
-      notify('點名已結束，未簽到的記為未到');
+      const id = session.classIds[0];
+      if (!session.classIds.includes(classId)) setClassId(id);
+      if (session.scheduled && !session.reopenCount) void scheduledEnded(session.id, id);
+      else {
+        detail(session.id);
+        notify('點名已結束，未簽到的記為未到');
+      }
     } else {
       setView('records');
       if (session) notify('試簽已結束（不算點名）');
@@ -1960,6 +2004,14 @@ export default function AttendanceAdmin({ classDirectory, ...props }: Props & {
     );
     return () => clearTimeout(timer);
   }, [active, projecting, activeState?.now]);
+  useEffect(() => {
+    const at = activeState?.nextScheduleAt;
+    if (!at || active || projecting) return;
+    const wait = at - activeState.now;
+    // 時間一到就查一次；已過時間卻還沒開（連線失敗等）每 15 秒再查。長時間等待分段計時，避免計時器溢位。
+    const timer = setTimeout(refresh, wait > 0 ? Math.min(wait + 300, 6 * 3600000) : 15000);
+    return () => clearTimeout(timer);
+  }, [activeState, active, projecting]);
   useEffect(() => {
     if (card && !api.preview) warmCallables(api, 'attendance-class', ['attendanceStart', 'attendanceLive', 'attendanceCheckIn']);
   }, [api, card?.classId]);
@@ -2041,7 +2093,7 @@ export default function AttendanceAdmin({ classDirectory, ...props }: Props & {
                 </button>
                 <h2>
                   {classLabel(course, [classId])}
-                  {view === 'notify' ? '・通知' : view === 'groups' ? '・分組' : ''}
+                  {view === 'notify' ? '・通知' : view === 'groups' ? '・分組' : view === 'schedules' ? '・排程點名' : ''}
                 </h2>
               </div>
               {view === 'records' && (
@@ -2055,6 +2107,7 @@ export default function AttendanceAdmin({ classDirectory, ...props }: Props & {
                   onSummary={() => setView('summary')}
                   onNotify={() => setView('notify')}
                   onGroups={() => setView('groups')}
+                  onSchedules={() => setView('schedules')}
                   onChanged={refresh}
                 />
               )}
@@ -2067,6 +2120,16 @@ export default function AttendanceAdmin({ classDirectory, ...props }: Props & {
                   onChanged={refresh}
                   onReopened={open}
                   onDelete={setDeleting}
+                />
+              )}
+              {view === 'schedules' && (
+                <AttendanceSchedules
+                  key={classId}
+                  api={api}
+                  courseId={course.id}
+                  classId={classId}
+                  notify={notify}
+                  onChanged={refresh}
                 />
               )}
               {view === 'groups' && (

@@ -2,12 +2,14 @@
 // 規畫：docs/attendance/ATTENDANCE_PLAN_2026-11-16.md（v3＋第 0 節 23:10、23:16 教師決定）。
 // 所有資料只經由這裡的 callable 讀寫；Firestore rules 對這些路徑全拒。
 import { createHmac, createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { logger } from 'firebase-functions';
 import { HttpsError } from 'firebase-functions/v2/https';
 import { onCall, measure, studentBurstOptions } from './callable';
 import { Firestore } from 'firebase-admin/firestore';
 import { onSchedule } from 'firebase-functions/v2/scheduler';
 import { featureAccess } from './features';
 import { isTestClass } from '../../shared/answerIntegrity';
+import { featureEnabled } from '../../shared/features';
 import {
   ATTENDANCE_MAX_WRONG,
   ATTENDANCE_RESTORE_MS,
@@ -42,6 +44,8 @@ import {
   validReopenMinutes,
   canReopenSession,
   ATTENDANCE_REOPEN_MAX_MIN,
+  UNATTENDED_REASON,
+  discardIfEmpty,
   validateAttendanceClass,
   validateStartInput,
 } from '../../shared/attendance';
@@ -50,6 +54,14 @@ import {
   GROUP_SETS_MAX,
   validateGroups,
 } from '../../shared/attendanceGroups';
+import {
+  AttendanceSchedule,
+  SCHEDULES_MAX,
+  SCHEDULE_LATE_MS,
+  ScheduleResult,
+  nextOccurrence,
+  validateScheduleInput,
+} from '../../shared/attendanceSchedule';
 
 type Deps = { now?: () => number; random?: (n: number) => Buffer };
 type Member = { email: string; studentId: string; name: string; classId: string };
@@ -68,6 +80,8 @@ const input = (data: unknown, keys: string[]) => {
     return bad((e as Error).message);
   }
 };
+const validScheduleId = (v: unknown): v is string =>
+  typeof v === 'string' && /^[0-9a-f]{20}$/.test(v);
 const SESSION_ID = /^[0-9a-z-]{1,60}$/;
 const TOKEN = /^([0-9a-z-]{1,60})\.(\d{1,7})\.([A-Za-z0-9_-]{22})$/;
 
@@ -116,9 +130,22 @@ function codeMatches(
   return ok;
 }
 
-function openState(s: AttendanceSession) {
+/** attendanceState/current：目前開啟的節次，以及整門課最近一次排程時間。
+ *  排程時間放在這裡，教師端與學生端原本就會讀這份文件，不必為了排程多讀一次。 */
+type CourseState = {
+  openSessionId?: string;
+  active?: { kind: 'roll' | 'trial'; classIds: string[]; endsAt: number; scheduled?: boolean };
+  nextScheduleAt?: number;
+};
+function openState(s: AttendanceSession, nextScheduleAt?: number): CourseState {
   const { kind, classIds, endsAt } = s;
-  return { openSessionId: s.id, active: { kind, classIds, endsAt } };
+  const active = { kind, classIds, endsAt, ...(s.scheduleId ? { scheduled: true } : {}) };
+  return withNextSchedule({ openSessionId: s.id, active }, nextScheduleAt);
+}
+const closedState = (nextScheduleAt?: number) => withNextSchedule({ openSessionId: '' }, nextScheduleAt);
+function withNextSchedule(st: CourseState | undefined, nextScheduleAt?: number): CourseState {
+  const { nextScheduleAt: _old, ...rest } = st || {};
+  return { ...rest, ...(nextScheduleAt ? { nextScheduleAt } : {}) };
 }
 
 /** 給其他後端功能讀取用（#65 等）：已結束的正式點名節次與每人紀錄。呼叫端要自己先做教師權限檢查。 */
@@ -166,6 +193,9 @@ export function createAttendanceHandlers(
   const audit = (c: string) => db.collection(`courses/${c}/attendanceAudit`);
   const mails = (c: string) => db.collection(`courses/${c}/attendanceMail`);
   const groupSets = (c: string) => db.collection(`courses/${c}/attendanceGroups`);
+  // 頂層集合：每分鐘用 nextAt 查到期項目，單一欄位索引即可。
+  const schedules = db.collection('attendanceSchedules');
+  const courseSchedules = (c: string) => schedules.where('courseId', '==', c);
 
   const rosterSource = (courseId: string, c: any) => c.rosterVersion === 2
     ? db.collection('enrollments').where('courseId', '==', courseId)
@@ -225,6 +255,7 @@ export function createAttendanceHandlers(
     backfilled: s.backfilled === true,
     confirmedAt: s.confirmedAt || 0,
     reopenCount: s.reopenCount || 0,
+    ...(s.scheduleId ? { scheduled: true } : {}),
     deletedAt: s.deletedAt || 0,
     deletedReason: s.deletedReason || '',
   });
@@ -300,14 +331,33 @@ export function createAttendanceHandlers(
       if (!s || s.status !== 'open') return null;
       const t = now();
       if (!force && !sessionExpired(s, t)) return null;
-      const next = {
+      // 和結束寫在同一筆交易：不會出現「已結束、全班未到」的中間狀態，簽到也不可能同時寫入。
+      const unattended =
+        discardIfEmpty(s) &&
+        (await tx.get(records(courseId, sid).where('status', '==', 'present').limit(1))).empty;
+      const next: AttendanceSession = {
         ...s,
-        status: 'closed' as const,
+        status: 'closed',
         closedAt: Math.min(t, s.endsAt),
         settled: false,
+        ...(unattended
+          ? { deletedAt: t, deletedBy: 'system', deletedReason: UNATTENDED_REASON }
+          : {}),
       };
       tx.set(sessionRef(courseId, sid), next);
-      if (st.data()?.openSessionId === sid) tx.set(stateRef(courseId), { openSessionId: '' });
+      if (st.data()?.openSessionId === sid)
+        tx.set(stateRef(courseId), closedState(st.data()?.nextScheduleAt));
+      if (unattended)
+        tx.set(audit(courseId).doc(`${t}-${random(6).toString('hex')}`), {
+          at: t,
+          action: 'delete',
+          sessionId: s.id,
+          date: s.date,
+          period: s.period,
+          reason: UNATTENDED_REASON,
+          by: 'system',
+          byName: '系統',
+        });
       return next;
     });
     const s =
@@ -316,9 +366,26 @@ export function createAttendanceHandlers(
       await materialize(courseId, c, s);
     return !!closed;
   };
+  const readState = async (courseId: string) =>
+    ((await stateRef(courseId).get()).data() || {}) as CourseState;
+  /** 排程時間已到，而且沒有還在簽到中的點名（有的話等它結束，不必每次查詢都再試）。 */
+  const scheduleDue = (st: CourseState) => {
+    const t = now();
+    const busy =
+      !!st.openSessionId &&
+      (!st.active || sessionAcceptsCheckIn({ status: 'open', endsAt: st.active.endsAt }, t));
+    return !!st.nextScheduleAt && st.nextScheduleAt <= t && !busy;
+  };
+  /** 讀取狀態；排程已到期就順便開啟，不必等每分鐘一次的排程函式。 */
+  const stateWithSchedule = async (courseId: string) => {
+    const st = await readState(courseId);
+    if (!scheduleDue(st)) return st;
+    await runDueSchedules(courseId);
+    return readState(courseId);
+  };
   /** 讀取目前開啟中的節次；過期的順便結束。 */
-  const current = async (courseId: string, c: any) => {
-    const sid = (await stateRef(courseId).get()).data()?.openSessionId;
+  const current = async (courseId: string, c: any, state?: CourseState) => {
+    const sid = (state || (await readState(courseId))).openSessionId;
     if (!sid) return null;
     const s = (await sessionRef(courseId, sid).get()).data() as AttendanceSession | undefined;
     if (!s || s.status !== 'open') return null;
@@ -403,6 +470,151 @@ export function createAttendanceHandlers(
   };
   const newSessionId = (date: string, t: number, classId: string, period: number) =>
     `${date}-t${taipeiTime(t, true).replaceAll(':', '')}${String(t % 1000).padStart(3, '0')}-${classKey(classId)}-${period}`;
+  /** 建立並開啟一場點名（手動與排程共用）。交易內先讀後寫：呼叫端的讀取要在這之前、寫入在這之後。
+   *  排程開啟時一併帶入推進後的 nextScheduleAt；手動點名沿用目前的值。 */
+  const openSession = async (
+    tx: FirebaseFirestore.Transaction,
+    courseId: string,
+    v: ReturnType<typeof validateStartInput>,
+    by: {
+      secret: string;
+      expected: number;
+      createdBy: string;
+      schedule?: { id: string; nextScheduleAt?: number };
+    },
+  ) => {
+    const st = (await tx.get(stateRef(courseId))).data() as CourseState | undefined;
+    if (st?.openSessionId)
+      throw new HttpsError('failed-precondition', '已有進行中的點名，請先結束');
+    const t = now();
+    const date = taipeiDate(t);
+    const allocation = v.trial ? null : await nextPeriod(tx, courseId, date, v.classIds[0]);
+    const period = allocation?.period || 0;
+    const id = v.trial
+      ? `trial-${t}-${random(6).toString('hex')}`
+      : newSessionId(date, t, v.classIds[0], period);
+    const s: AttendanceSession = {
+      id,
+      kind: v.trial ? 'trial' : 'roll',
+      date,
+      period,
+      classIds: v.classIds,
+      status: 'open',
+      startedAt: t,
+      endsAt: t + v.durationSec * 1000,
+      durationSec: v.durationSec,
+      codeSec: v.codeSec,
+      qrSec: v.qrSec,
+      expected: by.expected,
+      settled: false,
+      ...(by.schedule ? { scheduleId: by.schedule.id } : {}),
+    };
+    if (allocation) tx.set(allocation.counter, { period });
+    tx.set(sessionRef(courseId, id), { ...s, createdBy: by.createdBy });
+    tx.set(secretRef(courseId, id), { secret: by.secret, createdAt: t });
+    tx.set(stateRef(courseId), openState(s, (by.schedule || st)?.nextScheduleAt));
+    return s;
+  };
+
+  /* ───────── 排程點名 ───────── */
+  const earliest = (list: AttendanceSchedule[]) =>
+    list.reduce<number | undefined>(
+      (min, s) => (s.nextAt && (!min || s.nextAt < min) ? s.nextAt : min),
+      undefined,
+    );
+  const readSchedules = async (tx: FirebaseFirestore.Transaction, courseId: string) =>
+    (await tx.get(courseSchedules(courseId))).docs.map((d) => d.data() as AttendanceSchedule);
+  const publicSchedule = ({ courseId, createdBy, ...s }: AttendanceSchedule) => s;
+  const courseClassIds = (c: any): string[] => [
+    ...(c.draft?.classIds || []),
+    ...(c.published?.classIds || []),
+  ];
+  const scheduleBlocked = (c: any, classId: string) =>
+    c.archived
+      ? '課程已封存'
+      : !featureEnabled(c, 'attendance')
+        ? '課程的點名功能已關閉'
+        : !courseClassIds(c).includes(classId)
+          ? '班級已不在這門課程'
+          : '';
+  /** 開啟一個到期的排程。到期判斷、開啟節次與推進 nextAt 在同一筆交易，同時觸發也只會開一次。 */
+  const runSchedule = async (courseId: string, due: AttendanceSchedule) => {
+    const courseRef = db.doc(`courses/${courseId}`);
+    const c0 = (await courseRef.get()).data();
+    const openable = !!c0 && !scheduleBlocked(c0, due.classId);
+    if (openable) await current(courseId, c0); // 前一場時間已過就先結束
+    const expected = openable ? await expectedCount(courseId, c0, due.classId) : 0;
+    const secret = random(32).toString('base64url');
+    await transaction(async (tx) => {
+      const course = await tx.get(courseRef);
+      const st = (await tx.get(stateRef(courseId))).data() as CourseState | undefined;
+      const all = await readSchedules(tx, courseId);
+      const s = all.find((x) => x.id === due.id);
+      const t = now();
+      if (!s?.nextAt || s.nextAt > t) return; // 別的觸發已處理，或排程剛被修改
+      const c = course.data();
+      if (!c) return void tx.delete(schedules.doc(s.id)); // 課程已刪除
+      const scheduledAt = s.nextAt;
+      const late = t - scheduledAt > SCHEDULE_LATE_MS;
+      const reason =
+        scheduleBlocked(c, s.classId) ||
+        (late
+          ? st?.openSessionId
+            ? '同課程有另一場點名進行中，等了 10 分鐘仍未結束'
+            : '超過原訂時間 10 分鐘仍未能開啟'
+          : '');
+      if (!reason && st?.openSessionId) return; // 等目前這場結束，下次觸發再試
+      const { nextAt: _due, ...rest } = s;
+      const nextAt = nextOccurrence(s, s.skipDates, Math.max(scheduledAt, t - SCHEDULE_LATE_MS));
+      const advanced = { ...rest, ...(nextAt ? { nextAt } : {}) };
+      const nextScheduleAt = earliest(all.map((x) => (x.id === s.id ? advanced : x)));
+      let lastResult: ScheduleResult;
+      if (reason) {
+        lastResult = { scheduledAt, at: t, outcome: 'skipped', reason };
+        tx.set(stateRef(courseId), withNextSchedule(st, nextScheduleAt));
+      } else {
+        const { durationSec, codeSec, qrSec } = s;
+        const session = await openSession(
+          tx,
+          courseId,
+          { classIds: [s.classId], durationSec, codeSec, qrSec, trial: false },
+          { secret, expected, createdBy: s.createdBy, schedule: { id: s.id, nextScheduleAt } },
+        );
+        lastResult = { scheduledAt, at: t, outcome: 'opened', sessionId: session.id };
+      }
+      tx.set(schedules.doc(s.id), { ...advanced, lastResult });
+    });
+  };
+  // 同一個執行個體內同時觸發（全班手機一起查詢）只跑一次；跨執行個體由交易保證。
+  const running = new Map<string, Promise<boolean>>();
+  /** 處理一門課所有到期的排程。單一排程失敗只記錄，不影響其他排程與呼叫端；回傳是否全部成功。 */
+  const runDueSchedules = (courseId: string) => {
+    const pending = running.get(courseId);
+    if (pending) return pending;
+    const work = (async () => {
+      let ok = true;
+      try {
+        const due = (await courseSchedules(courseId).get()).docs
+          .map((d) => d.data() as AttendanceSchedule)
+          .filter((s) => s.nextAt && s.nextAt <= now())
+          .sort((a, b) => a.nextAt! - b.nextAt! || a.id.localeCompare(b.id));
+        for (const s of due) {
+          try {
+            await runSchedule(courseId, s);
+          } catch (error) {
+            ok = false;
+            logger.error('attendance.schedule.failed', { scheduleId: s.id, error: String(error) });
+          }
+        }
+      } catch (error) {
+        ok = false;
+        logger.error('attendance.schedule.failed', { error: String(error) });
+      }
+      return ok;
+    })().finally(() => running.delete(courseId));
+    running.set(courseId, work);
+    return work;
+  };
   const activeRoll = (s: AttendanceSession | undefined): s is AttendanceSession =>
     !!s && s.kind === 'roll' && s.status === 'closed' && !s.deletedAt;
   const courseInfo = (courseId: string, c: any) => ({
@@ -671,6 +883,98 @@ export function createAttendanceHandlers(
         }
       },
     ),
+    /* ═════════ 排程點名 ═════════ */
+    /** 每分鐘開啟到期的排程。沒有人開著平台時也會執行。 */
+    attendanceRunSchedules: onSchedule(
+      { ...options, schedule: 'every 1 minutes', timeZone: 'Asia/Taipei' },
+      async () => {
+        const due = await schedules.where('nextAt', '<=', now()).orderBy('nextAt').limit(200).get();
+        const courses = [...new Set(due.docs.map((d) => String(d.data().courseId)))];
+        const results: boolean[] = [];
+        for (const courseId of courses) results.push(await runDueSchedules(courseId));
+        if (results.includes(false)) throw Error('部分排程點名沒有完成，下一分鐘會重試');
+      },
+    ),
+    attendanceSchedules: onCall('attendanceSchedules', options, async (req) => {
+      const { c } = await teacher(req);
+      const d = input(req.data, ['classId']);
+      const classId = groupClass(d.classId, c);
+      const list = (await courseSchedules(req.data.courseId).where('classId', '==', classId).get())
+        .docs.map((x) => x.data() as AttendanceSchedule);
+      return {
+        now: now(),
+        schedules: list
+          .sort((a, b) => (a.nextAt || Infinity) - (b.nextAt || Infinity) || a.id.localeCompare(b.id))
+          .map(publicSchedule),
+      };
+    }),
+    /** 新增或修改排程（含略過／復原某一天）。修改要帶目前版本，不蓋掉另一個分頁的修改。 */
+    attendanceScheduleSave: onCall('attendanceScheduleSave', options, async (req) => {
+      const { p, c } = await teacher(req);
+      const courseId = req.data.courseId;
+      let v: ReturnType<typeof validateScheduleInput>;
+      try {
+        v = validateScheduleInput(req.data, c.classIds || []);
+      } catch (e) {
+        return bad((e as Error).message);
+      }
+      const { scheduleId, rev } = req.data;
+      if (scheduleId !== undefined && !validScheduleId(scheduleId)) bad('排程編號無效');
+      const id: string = scheduleId ?? random(10).toString('hex');
+      return transaction(async (tx) => {
+        const st = (await tx.get(stateRef(courseId))).data() as CourseState | undefined;
+        const all = await readSchedules(tx, courseId);
+        const cur = all.find((s) => s.id === id);
+        if (scheduleId !== undefined) {
+          if (!cur || cur.classId !== v.classId)
+            throw new HttpsError('not-found', '找不到這個排程，可能已被刪除');
+          if (cur.rev !== rev)
+            throw new HttpsError('failed-precondition', '這個排程已在別的視窗修改過，請重新整理再改');
+        } else if (all.filter((s) => s.classId === v.classId).length >= SCHEDULES_MAX)
+          throw new HttpsError(
+            'failed-precondition',
+            `一個班最多 ${SCHEDULES_MAX} 個排程，請先刪除不用的`,
+          );
+        const t = now();
+        if (!nextOccurrence(v.rule, [], t)) bad('這個排程的時間都已經過了');
+        // 正在等前一場結束的那一次，不因為修改其他日期而漏掉。
+        const after = cur?.nextAt && cur.nextAt <= t ? cur.nextAt - 1 : t;
+        const nextAt = nextOccurrence(v.rule, v.skipDates, after);
+        const next: AttendanceSchedule = {
+          id,
+          courseId,
+          classId: v.classId,
+          ...v.rule,
+          skipDates: v.skipDates,
+          ...(nextAt ? { nextAt } : {}),
+          ...(cur?.lastResult ? { lastResult: cur.lastResult } : {}),
+          rev: (cur?.rev || 0) + 1,
+          createdBy: cur?.createdBy || p.uid,
+        };
+        tx.set(schedules.doc(id), next);
+        const soonest = earliest([...all.filter((s) => s.id !== id), next]);
+        tx.set(stateRef(courseId), withNextSchedule(st, soonest));
+        return { schedule: publicSchedule(next) };
+      });
+    }),
+    attendanceScheduleDelete: onCall('attendanceScheduleDelete', options, async (req) => {
+      const { c } = await teacher(req);
+      const d = input(req.data, ['classId', 'scheduleId']);
+      const courseId = req.data.courseId;
+      const classId = groupClass(d.classId, c);
+      if (!validScheduleId(d.scheduleId)) return bad('排程編號無效');
+      const id = d.scheduleId;
+      await transaction(async (tx) => {
+        const st = (await tx.get(stateRef(courseId))).data() as CourseState | undefined;
+        const all = await readSchedules(tx, courseId);
+        const cur = all.find((s) => s.id === id);
+        if (!cur) return;
+        if (cur.classId !== classId) throw new HttpsError('not-found', '找不到這個排程');
+        tx.delete(schedules.doc(id));
+        tx.set(stateRef(courseId), withNextSchedule(st, earliest(all.filter((s) => s.id !== id))));
+      });
+      return { ok: true };
+    }),
     /* ═════════ 教師：開始／控制／投影 ═════════ */
     attendanceStart: onCall('attendanceStart', options, async (req) => {
       const { p, c } = await teacher(req);
@@ -685,37 +989,9 @@ export function createAttendanceHandlers(
         throw new HttpsError('failed-precondition', '已有進行中的點名，請先結束');
       const expected = v.trial ? 0 : await expectedCount(courseId, c, v.classIds[0]);
       const secret = random(32).toString('base64url');
-      const session = await transaction(async (tx) => {
-        if ((await tx.get(stateRef(courseId))).data()?.openSessionId)
-          throw new HttpsError('failed-precondition', '已有進行中的點名，請先結束');
-        const t = now();
-        const date = taipeiDate(t);
-        const allocation = v.trial ? null : await nextPeriod(tx, courseId, date, v.classIds[0]);
-        const period = allocation?.period || 0;
-        const id = v.trial
-          ? `trial-${t}-${random(6).toString('hex')}`
-          : newSessionId(date, t, v.classIds[0], period);
-        const s: AttendanceSession = {
-          id,
-          kind: v.trial ? 'trial' : 'roll',
-          date,
-          period,
-          classIds: v.classIds,
-          status: 'open',
-          startedAt: t,
-          endsAt: t + v.durationSec * 1000,
-          durationSec: v.durationSec,
-          codeSec: v.codeSec,
-          qrSec: v.qrSec,
-          expected,
-          settled: false,
-        };
-        if (allocation) tx.set(allocation.counter, { period });
-        tx.set(sessionRef(courseId, id), { ...s, createdBy: p.uid });
-        tx.set(secretRef(courseId, id), { secret, createdAt: t });
-        tx.set(stateRef(courseId), openState(s));
-        return s;
-      });
+      const session = await transaction((tx) =>
+        openSession(tx, courseId, v, { secret, expected, createdBy: p.uid }),
+      );
       return { session: publicSession(session), live: livePayload(courseId, session, secret, now(), 0) };
     }),
     attendanceControl: onCall('attendanceControl', options, async (req) => {
@@ -730,11 +1006,12 @@ export function createAttendanceHandlers(
         await transaction(async (tx) => {
           const s = (await tx.get(sessionRef(courseId, sid))).data() as
             AttendanceSession | undefined;
+          const st = (await tx.get(stateRef(courseId))).data();
           if (!s || s.status !== 'open')
             throw new HttpsError('failed-precondition', '點名已經結束');
           const extended = { ...s, endsAt: Math.max(s.endsAt, now()) + 60000 };
           tx.set(sessionRef(courseId, sid), extended);
-          tx.set(stateRef(courseId), openState(extended));
+          tx.set(stateRef(courseId), openState(extended, st?.nextScheduleAt));
         });
       } else bad('操作無效');
       const s = (await sessionRef(courseId, sid).get()).data() as AttendanceSession;
@@ -779,7 +1056,7 @@ export function createAttendanceHandlers(
         delete next.confirmedAt;
         tx.set(sessionRef(courseId, cur!.id), next);
         tx.set(secretRef(courseId, cur!.id), { secret, createdAt: t });
-        tx.set(stateRef(courseId), openState(next));
+        tx.set(stateRef(courseId), openState(next, st.data()?.nextScheduleAt));
         tx.set(audit(courseId).doc(`${t}-${random(6).toString('hex')}`), {
           at: t,
           action: 'reopen',
@@ -940,7 +1217,7 @@ export function createAttendanceHandlers(
       input(req.data, []);
       const courseId = req.data.courseId;
       if (p.teacher) return { session: null };
-      const s = await current(courseId, c);
+      const s = await current(courseId, c, await stateWithSchedule(courseId));
       if (!s || !s.classIds.includes(p.classId)) return { session: null };
       const email = String(p.email || '').toLowerCase();
       const mine =
@@ -999,12 +1276,14 @@ export function createAttendanceHandlers(
       const { c } = await teacher(req);
       input(req.data, []);
       const courseId = req.data.courseId;
+      const state = await stateWithSchedule(courseId);
       const t = now();
-      const state = (await stateRef(courseId).get()).data();
       // 舊版 state 只有節次 ID，開投影時才讀節次。
-      const projected = state?.active || { kind: null, classIds: [], endsAt: null };
+      const projected = state.active || { kind: null, classIds: [], endsAt: null };
       const expired = projected.endsAt !== null && !sessionAcceptsCheckIn({ status: 'open', endsAt: projected.endsAt }, t);
-      const active = state?.openSessionId && !expired ? projected : null;
+      const active = state.openSessionId && !expired
+        ? { ...projected, ...(state.active?.scheduled ? { sessionId: state.openSessionId } : {}) }
+        : null;
       const classes = ((c.classIds || []) as string[])
         .map((classId) => ({
           classId,
@@ -1012,7 +1291,7 @@ export function createAttendanceHandlers(
           test: isTestClass(classId),
         }))
         .sort((a, b) => Number(a.test) - Number(b.test));
-      return { classes, active, now: t };
+      return { classes, active, now: t, ...(state.nextScheduleAt ? { nextScheduleAt: state.nextScheduleAt } : {}) };
     }),
     attendanceSessions: onCall('attendanceSessions', options, async (req) => {
       const { c } = await teacher(req);
