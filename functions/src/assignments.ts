@@ -1,5 +1,5 @@
 import { HttpsError } from 'firebase-functions/v2/https';
-import type { Firestore } from 'firebase-admin/firestore';
+import { FieldValue, type Firestore } from 'firebase-admin/firestore';
 import { onCall } from './callable';
 import { requireFeature } from './features';
 import {
@@ -83,7 +83,7 @@ export function createAssignmentHandlers(
       ));
       const progress = reflectionProgress(normalizeProgress(progressDoc.data() as Progress), r.key, now);
       tx.set(responseRef, row);
-      tx.set(progressRef, { ...progress, activityUpdatedAt: now, uid, classId: roster.classId });
+      tx.set(progressRef, { ...progress, activityUpdatedAt: now, uid, classId: roster.classId, completionUpdatedAt: FieldValue.serverTimestamp() });
       return { response: row, progress: withoutTiming(progress) };
     });
     // 只留最新一版：交易成功後刪除資料夾內不在本次清單的檔案（含未送出的暫存）。

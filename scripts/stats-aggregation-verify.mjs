@@ -143,7 +143,7 @@ const stats = await h.getAnswerIntegrityStats.run(req({ unitId: 'u' }));
 assert.equal(stats.reads.attempts, 0);
 assert.equal(stats.reads.progress, 1);
 const summary = await h.getCompletionSummary.run(req());
-assert.equal(summary.source, 'completionDaily');
+assert.equal(summary.source, 'completionBoard');
 assert.equal(summary.enabledStudents, 1);
 const { taipeiDay } = require('../functions/lib/shared/usageStats.js');
 await h.dailyStats.run({ scheduleTime: new Date().toISOString() });

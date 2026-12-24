@@ -2,6 +2,7 @@ import { statsRoster } from './statsRoster';
 import { drainReports } from './reportDrain';
 import { createAggregationHandlers, readPages } from './statsAggregation';
 import { withoutTiming } from '../../shared/timingStats';
+import { createCompletionBoardHandlers } from './completionBoard';
 import { createUsageHandler, millis } from './usageStats';
 import { classifyAttemptIntegrity, validateLeaveMetrics } from '../../shared/answerIntegrity';
 import { createIntegrityHandlers } from './answerIntegrity';
@@ -343,7 +344,7 @@ export const mergeChapter = onCall('mergeChapter', options, async (req) => {
     // All reads precede writes. A concurrent progress update makes Firestore retry this transaction.
     for (const doc of affected) {
       const before = doc.data() as Progress, after = mergedChapterProgress(before, sourceName, targetName, activityIds);
-      if (JSON.stringify(before.activities) !== JSON.stringify(after.activities)) tx.update(doc.ref, { activities: after.activities });
+      if (JSON.stringify(before.activities) !== JSON.stringify(after.activities)) tx.update(doc.ref, { activities: after.activities, completionUpdatedAt: FieldValue.serverTimestamp() });
     }
     tx.update(ref, { revision:courseRevision(data)+1, draft: nextDraft, ...(nextPublished ? { published: nextPublished } : {}) });
     if (sigSnap) writeSignalInTx(tx, sigRef, sigSnap);
@@ -754,7 +755,7 @@ export const submitAttempt = onCall('submitAttempt', options, async (req) => {
     if (a.mode === 'quiz' && a.full && a.integrity !== 'left-screen' && a.score >= unit.threshold && !next.units[a.unitId]?.passedAt)
       next.units[a.unitId] = { ...next.units[a.unitId], passedAt: Date.now() };
     tx.create(ref, { ...saved, wrongSummary });
-    tx.set(pr, { ...next, uid: p.uid, classId: p.classId });
+    tx.set(pr, { ...next, uid: p.uid, classId: p.classId, completionUpdatedAt: FieldValue.serverTimestamp() });
     return { progress: p.teacher ? next : withoutTiming(next), attempt: a, wrongSummary, duplicate: false };
   });
 });
@@ -810,7 +811,8 @@ export const submitMixedAttempts = onCall('submitMixedAttempts', options, async 
       next = applyAttempt(next, { ...a, receivedAt: at }, unit);
       tx.create(db.doc(`courses/${courseId}/attempts/${a.id}`), { ...a, wrongSummary: summary, uid: p.uid, classId: p.classId, receivedAt: FieldValue.serverTimestamp(), processed: false });
     }
-    tx.set(progressRef, { ...next, uid: p.uid, classId: p.classId });
+    // 整批都是重送時沒有新作答，不更新完成度時間。
+    tx.set(progressRef, { ...next, uid: p.uid, classId: p.classId, ...(old.some((x) => !x.exists) ? { completionUpdatedAt: FieldValue.serverTimestamp() } : {}) });
     return { progress: p.teacher ? next : withoutTiming(next), attempts: prepared, summaries };
   });
 });
@@ -841,6 +843,7 @@ export const saveActivity = onCall('saveActivity', options, async (req) => {
       uid: p.uid,
       classId: p.classId,
       activityUpdatedAt: Date.now(),
+      completionUpdatedAt: FieldValue.serverTimestamp(),
       activities: {
         [chapter ? chapterActivityKey(String(requestedChapter), id(activityId)) : `${code(unitId)}_${id(activityId)}`]: { position, completed, updatedAt: Date.now() },
       },
@@ -879,7 +882,7 @@ export const saveReflection = onCall('saveReflection', options, async (req) => {
     const row = reflectionOrFail(() => buildReflectionResponse({ ...roster, classId: roster.classId, uid: req.auth!.uid }, config, answers, old.exists ? old.data() as any : null, now));
     const progress = reflectionProgress(normalizeProgress(progressDoc.data() as Progress), request.key, now);
     tx.set(responseRef, row);
-    tx.set(progressRef, { ...progress, activityUpdatedAt: now, uid: req.auth!.uid, classId: roster.classId });
+    tx.set(progressRef, { ...progress, activityUpdatedAt: now, uid: req.auth!.uid, classId: roster.classId, completionUpdatedAt: FieldValue.serverTimestamp() });
     return { response: row, progress: withoutTiming(progress) };
   });
 });
@@ -1569,7 +1572,7 @@ export const saveLearningEvents = onCall('saveLearningEvents', options, async (r
     const key = chapter ? chapterActivityKey(requestedChapter, activityId) : `${unitId}_${activityId}`;
     tx.set(progressRef, {
       uid: p.uid, classId: p.classId,
-      ...(info.completed ? { activityUpdatedAt: at, activities: { [key]: { position: 1, completed: true } } } : {}),
+      ...(info.completed ? { activityUpdatedAt: at, completionUpdatedAt: FieldValue.serverTimestamp(), activities: { [key]: { position: 1, completed: true } } } : {}),
       activityHistory: { [key]: info.history },
     }, { merge: true });
   }, c.features?.singleWindow === true ? readWindowClaim(req.data.window) : undefined);
@@ -1639,6 +1642,8 @@ export const { getAnswerIntegrityStats, recordPracticeLeaves } = createIntegrity
 export const { getStudentUnitAttempts, getActivitySessions, backfillActivityHistory } = createActivityHistoryHandlers(db, access, options);
 
 export const getClassUsageStats = createUsageHandler(db, access, rosterQuery, options);
+
+export const { getCompletionBoard } = createCompletionBoardHandlers(db, access, rosterQuery, options);
 
 export const { getCompletionDaily, rebuildStats, dailyStats } = createAggregationHandlers(db, access, rosterQuery, options);
 

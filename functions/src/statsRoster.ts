@@ -6,47 +6,10 @@ export const statsHash = (v: unknown) =>
   createHash('sha256').update(JSON.stringify(v)).digest('hex');
 export const rosterCacheRef = (db: Firestore, cid: string, cl: string) =>
   db.doc(`courses/${cid}/statsPrivate/roster_${encodeURIComponent(cl)}`);
-export async function statsRoster(
-  db: Firestore,
-  query: (id: string, c: any) => any,
-  cid: string,
-  c: any,
-  cl: string,
-  refresh = false,
-  writeCache = true,
-) {
-  const ref = rosterCacheRef(db, cid, cl),
-    cache = await ref.get(),
-    sync = await db.doc('sync/status').get();
-  const stamp = statsHash([
-    c.rosterVersion || 1,
-    c.rosterUpdatedAt || 0,
-    sync.data()?.lastRosterSyncedAt || 0,
-  ]);
-  const cached = cache.data();
-  if (
-    !refresh &&
-    cached?.stamp === stamp &&
-    cached.expiresAt > Date.now() &&
-    cached.unresolvedCount === 0
-  )
-    return {
-      students: cached.students as IntegrityStudent[],
-      reads: 2,
-      cache: true,
-      rosterCount: cached.rosterCount,
-      enabledCount: cached.enabledCount,
-      emailToUid: cached.emailToUid || {},
-      rows: cached.rows || cached.students,
-    };
-  const snap = await query(cid, c).where('classId', '==', cl).limit(2001).get();
-  if (snap.size > 2000) throw new HttpsError('resource-exhausted', '名冊超過統計上限');
-  const members = snap.docs
-      .map((d: any) => d.data())
-      .filter((r: any) => r.enabled === true && !r.test),
-    emails = [...new Set(members.map((r: any) => r.email).filter(Boolean))],
-    byEmail = new Map<string, string>();
-  let reads = 2 + snap.size;
+/** 依信箱查帳號；30 個一組。 */
+async function accountsByEmail(db: Firestore, emails: string[]) {
+  const byEmail = new Map<string, string>();
+  let reads = 0;
   for (let i = 0; i < emails.length; i += 30) {
     const ps = await db
       .collection('profiles')
@@ -57,25 +20,90 @@ export async function statsRoster(
     if (ps.size > 2000) throw new HttpsError('resource-exhausted', '帳號對應過多');
     for (const p of ps.docs) byEmail.set(p.data().email, p.id);
   }
-  const students = [
-    ...new Map(
-      members
-        .map((r: any) => ({
-          uid: byEmail.get(r.email) || r.uid || '',
-          name: String(r.name || r.studentId || '未命名'),
-          studentId: String(r.studentId || ''),
-          classId: cl,
-        }))
-        .filter((s: any) => s.uid)
-        .map((s: any) => [s.uid, s] as const),
-    ).values(),
+  return { byEmail, reads };
+}
+const withAccount = (rows: IntegrityStudent[]) =>
+  [
+    ...new Map(rows.filter((s) => s.uid).map((s) => [s.uid, s] as const)).values(),
   ] as IntegrityStudent[];
-  const rows = members.map((r: any) => ({
+export async function statsRoster(
+  db: Firestore,
+  query: (id: string, c: any) => any,
+  cid: string,
+  c: any,
+  cl: string,
+  refresh = false,
+  writeCache = true,
+  /** 一次處理多班時共用同一次 sync/status 讀取。 */
+  syncStatus?: Promise<{ data(): any }>,
+) {
+  const ref = rosterCacheRef(db, cid, cl),
+    cache = await ref.get(),
+    sync = await (syncStatus || db.doc('sync/status').get()),
+    baseReads = syncStatus ? 1 : 2;
+  const stamp = statsHash([
+    c.rosterVersion || 1,
+    c.rosterUpdatedAt || 0,
+    sync.data()?.lastRosterSyncedAt || 0,
+  ]);
+  const cached = cache.data();
+  if (
+    !refresh &&
+    cached?.stamp === stamp &&
+    cached.expiresAt > Date.now() &&
+    // 1.20.1 以前的快取沒有逐列信箱，重建一次即補上。
+    Array.isArray(cached.emails)
+  ) {
+    let rows = (cached.rows || []) as IntegrityStudent[],
+      emailToUid = (cached.emailToUid || {}) as Record<string, string>,
+      reads = baseReads;
+    const emails = cached.emails as string[],
+      pending = [...new Set(emails.filter((email, i) => email && !rows[i]?.uid))];
+    if (pending.length) {
+      // 只補查還沒對應到帳號的學生，不因一人未登入就重讀全班名冊與帳號。
+      const found = await accountsByEmail(db, pending);
+      reads += Math.max(Math.ceil(pending.length / 30), found.reads);
+      if (found.byEmail.size) {
+        rows = rows.map((r, i) => (r.uid ? r : { ...r, uid: found.byEmail.get(emails[i]) || '' }));
+        emailToUid = { ...emailToUid, ...Object.fromEntries(found.byEmail) };
+        if (writeCache)
+          await ref.set({
+            ...cached,
+            rows,
+            students: withAccount(rows),
+            emailToUid,
+            unresolvedCount: rows.filter((r) => !r.uid).length,
+            updatedAt: Date.now(),
+          });
+      }
+    }
+    return {
+      students: withAccount(rows),
+      reads,
+      cache: true,
+      rosterCount: cached.rosterCount,
+      enabledCount: cached.enabledCount,
+      emailToUid,
+      rows,
+      rosterKey: rosterKey(rows, emails),
+    };
+  }
+  const snap = await query(cid, c).where('classId', '==', cl).limit(2001).get();
+  if (snap.size > 2000) throw new HttpsError('resource-exhausted', '名冊超過統計上限');
+  const members = snap.docs
+      .map((d: any) => d.data())
+      .filter((r: any) => r.enabled === true && !r.test),
+    emails = members.map((r: any) => String(r.email || '')) as string[],
+    found = await accountsByEmail(db, [...new Set(emails.filter(Boolean))]),
+    byEmail = found.byEmail,
+    reads = baseReads + snap.size + found.reads;
+  const rows: IntegrityStudent[] = members.map((r: any) => ({
     uid: byEmail.get(r.email) || r.uid || '',
     name: String(r.name || r.studentId || '未命名'),
     studentId: String(r.studentId || ''),
     classId: cl,
   }));
+  const students = withAccount(rows);
   const emailToUid = Object.fromEntries(
     members
       .filter((r: any) => r.email)
@@ -87,6 +115,7 @@ export async function statsRoster(
       stamp,
       students,
       rows,
+      emails,
       emailToUid,
       unresolvedCount: members.filter((r: any) => !(byEmail.get(r.email) || r.uid)).length,
       rosterCount: snap.size,
@@ -102,8 +131,12 @@ export async function statsRoster(
     enabledCount: members.length,
     emailToUid,
     rows,
+    rosterKey: rosterKey(rows, emails),
   };
 }
+/** 名冊身分（學號＋信箱）的指紋：新增、停用、轉班、換信箱都會改變，首次登入不會。 */
+const rosterKey = (rows: IntegrityStudent[], emails: string[]) =>
+  statsHash(rows.map((r, i) => JSON.stringify([r.studentId, emails[i] || ''])).sort());
 export async function progressRows(db: Firestore, cid: string, students: IntegrityStudent[]) {
   const out = new Map<string, any>();
   for (let i = 0; i < students.length; i += 50) {
