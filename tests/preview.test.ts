@@ -170,7 +170,7 @@ test('Chapter 互動教材把 chapterName 傳到 LearningBridge 與後端', asyn
   assert.match(bridge, /chapterName\?: string/);
   assert.match(bridge, /chapterName \? `chapter:/);
 });
-test('學習進度看板只可整組移動同一單元的題目分類', async () => {
+test('單元開放頁只可整組移動同一單元的題目分類', async () => {
   const source = await readFile(new URL('../src/ProgressBoard.tsx', import.meta.url), 'utf8');
   assert.match(source, /整個單元移到/);
   assert.match(source, /unitIds: rows\.map\(\(u\) => u\.id\)/);
@@ -358,7 +358,7 @@ test('1.7.0 移除錯題時間選單與 range 路由參數', async () => {
   assert.deepEqual(parseStudentRoute('#/course/c/unit/u/wrongcards?range=7d', 'c'), { kind: 'wrongcards', unitId: 'u' });
 });
 
-test('學習進度看板依課程與教材設定的單元順序排列', async () => {
+test('單元開放頁依課程與教材設定的單元順序排列', async () => {
   const source = await readFile(new URL('../src/ProgressBoard.tsx', import.meta.url), 'utf8');
   assert.match(source, /orderedChapters\(course\)/);
   assert.doesNotMatch(source, /grouped\(units\)/);

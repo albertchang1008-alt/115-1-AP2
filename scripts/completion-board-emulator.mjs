@@ -2,6 +2,8 @@
 // 執行：npm run completion:emulator
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import { buildSync } from 'esbuild';
 
 if (!/^(localhost|127\.0\.0\.1):\d+$/.test(process.env.FIRESTORE_EMULATOR_HOST || '') || !/^demo-/.test(process.env.GCLOUD_PROJECT || ''))
   throw Error('Local demo Emulator only');
@@ -13,6 +15,11 @@ const { completion, chapterCompletion, orderedChapters } = require('../functions
 const { completionCourse } = require('../functions/lib/functions/src/features.js');
 const { BOARD_OVERLAP_MS } = require('../functions/lib/functions/src/completionBoard.js');
 const db = getFirestore();
+// 前端共用計算不在後端編譯範圍，直接打包原始碼來驗證。
+const bundle = (code) => import('data:text/javascript;base64,' + Buffer.from(buildSync({
+  stdin: { contents: code, resolveDir: fileURLToPath(new URL('..', import.meta.url)), loader: 'ts' }, bundle: true, write: false, format: 'esm', platform: 'node',
+}).outputFiles[0].contents).toString('base64'));
+const front = await bundle(`export * from './shared/completionDetail'; export { rowsSummary } from './shared/completionBase'; export { boardStudents, currentClassCourse } from './shared/completionBoard'; export { addTiming } from './shared/timingStats';`);
 
 // ---- 讀寫筆數：以 SDK 呼叫計，空查詢算 1 讀，與計費規則相同。 ----
 const io = { reads: 0, writes: 0 };
@@ -402,11 +409,68 @@ const cases = {
     await assert.rejects(fs.getDoc(fs.doc(client, `courses/${cid}/progress/${s.uid}`)), denied);
     await deleteApp(app);
   },
+  async '作答提醒與 getAnswerIntegrityStats 逐類相同；學生明細與各班比較數字相同；只補算作答時間'() {
+    const cid = 'reminder';
+    await seed(cid, { A: 14, test: 1 }, { loggedIn: (_cl, i) => i !== 13 });
+    let n = 9;
+    const pick = (max) => Math.floor((n = (n * 16807) % 2147483647) / 2048) % max;
+    const c = (await root(cid).get()).data().published;
+    c.units = [...Array.from({ length: 9 }, (_, i) => unit('n' + i, ['甲', '乙', '丙'][i % 3])), unit('rev', '丙', { review: true })];
+    await root(cid).update({ published: c });
+    for (let i = 0; i < 13; i++) {
+      const units = {};
+      for (const u of c.units) {
+        let timing;
+        const times = pick(4);
+        for (let k = 0; k < times; k++) {
+          const s = 3 + pick(40), even = pick(3) === 0, left = pick(4) === 0;
+          timing = front.addTiming(timing, { id: `${i}${u.id}${k}`, uid: '', classId: 'A', unitId: u.id, mode: 'quiz', full: true, clientAt: 10 - k, score: pick(2) ? 100 : 80, duration: s * 10, leaveCount: left ? 4 : 0, leaveSeconds: left ? 9 : 0, ...(left ? { integrity: 'left-screen' } : {}),
+            answers: Array.from({ length: 10 }, (_, q) => ({ questionId: 'q' + q, seconds: even ? s : q % 2 ? s * 1.9 : s * 0.1 })) });
+        }
+        if (times) units[u.id] = { best: 80 + pick(20), attempts: times, updatedAt: 1, ...(pick(8) ? { timing } : {}) };
+      }
+      await progressRef(cid, uidOf(cid, 'A', i)).set({ units, activities: {} });
+    }
+    await enroll(cid, 'A', 11, { enabled: false });
+    await enroll(cid, 'A', 12, { test: true });
+    await db.doc(`enrollments/${cid}__dup`).set({ courseId: cid, classId: 'A', studentId: 'A900', email: mail(cid, 'A', 0), name: '合成學生', enabled: true });
+    await touchRoster(cid);
+    const page = await run('getCompletion', teacher, { courseId: cid, classId: 'A', after: '' });
+    assert.ok(page.rosterKey);
+    const students = front.boardStudents(page.rows), view = front.currentClassCourse(page.course, 'A');
+    assert.equal(students.length, 13);
+    const mine = front.answerReminders(view, 'A', students), missing = new Set();
+    let flagged = 0;
+    for (const u of view.units.filter((x) => !x.review)) {
+      const theirs = (await run('getAnswerIntegrityStats', teacher, { courseId: cid, classId: 'A', unitId: u.id })).units[0];
+      const strip = (r) => ({ ...r, name: '', studentId: '' });
+      const expectedRows = theirs.rows.filter((r) => r.reasons.length || r.invalidCount).map(strip).sort((a, b) => (a.uid < b.uid ? -1 : 1));
+      const actual = [...mine.byStudent.values()].flatMap((r) => r.items.filter((x) => x.unitId === u.id));
+      assert.deepEqual(actual.map((x) => strip(x.row)).sort((a, b) => (a.uid < b.uid ? -1 : 1)), expectedRows, u.id);
+      for (const x of actual) assert.equal(x.medianSeconds, theirs.medianSeconds, u.id);
+      for (const r of theirs.rows) if (students.find((s) => s.uid === r.uid).progress.units[u.id] && !r.attempts) missing.add(r.uid);
+      flagged += expectedRows.length;
+    }
+    assert.ok(flagged > 15 && mine.missing > 0, '資料要涵蓋足夠的提醒');
+    assert.equal(mine.missing, missing.size);
+    const board1 = (await open(cid)).classes[0];
+    assert.deepEqual(front.rowsSummary(page.course, 'A', students), board1.summary);
+    // 只補算作答時間：不動完成度的底、每日統計與更新時間。
+    const snapshot = async () => JSON.stringify([await stored(cid, 'A'), (await db.collection(`courses/${cid}/usageDaily`).get()).size, (await db.collection(`courses/${cid}/completionDaily`).get()).size]);
+    const old = await snapshot(), args = { courseId: cid, classId: 'A', only: 'timing' };
+    const plan = await run('rebuildStats', teacher, args);
+    assert.deepEqual([plan.tasks, plan.usageDocuments, plan.completionDocuments], [11, 0, 0]);
+    for (let cursor = 0; cursor !== null;) cursor = (await run('rebuildStats', teacher, { ...args, dryRun: false, confirm: true, planHash: plan.planHash, cursor, limit: 5 })).nextCursor;
+    assert.equal(await snapshot(), old);
+    assert.equal(await updatedAt(cid, 'A', 0), undefined);
+    await assert.rejects(run('rebuildStats', teacher, { ...args, only: 'usage' }), /補算項目無效/);
+    assert.equal((await run('rebuildStats', teacher, { courseId: cid, classId: 'A' })).tasks, 11 + 28 + 1, '不帶 only 維持舊版');
+  },
   async '亂序混合操作：每次打開都與原始重算相同'() {
     const cid = 'mixed', names = Object.keys(actions);
     await seed(cid, { A: 6, B: 5 }, { loggedIn: (_cl, i) => i < 4 });
     let n = 20261224; // 固定種子，失敗可重現
-    const pick = (max) => (n = (n * 1103515245 + 12345) % 2147483648) % max;
+    const pick = (max) => Math.floor((n = (n * 16807) % 2147483647) / 2048) % max;
     for (let step = 0; step < 40; step++) {
       for (let k = pick(3); k >= 0; k--) await actions[names[pick(names.length)]](cid, pick(2) ? 'A' : 'B', pick(4));
       if (step === 15) { await login(cid, 'A', 4); await actions.達標(cid, 'A', 4); }

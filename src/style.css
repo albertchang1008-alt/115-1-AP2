@@ -2033,6 +2033,44 @@ body { padding-bottom: 60px; }
 }
 
 .completion-legend { display: flex; flex-wrap: wrap; gap: 0.5em 1.2em; }
+/* 完成度看板 V2：各班比較、班級明細、單一活動。 */
+.completion-link { display: inline-flex; min-height: 44px; padding: 4px 8px; border: 0; box-shadow: none; background: transparent; color: #075985; font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
+.completion-link:hover { background: #f0f9ff; }
+.completion-link svg { flex: none; }
+.completion-identity .completion-link { margin-left: -8px; }
+.completion-head { flex-wrap: wrap; gap: 12px; }
+.completion-head h2 { min-width: 0; }
+.completion-status-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0 16px; }
+.completion-chip { margin: 0; padding: 8px 14px; border: 1px solid #bbf7d0; border-radius: 10px; background: #f0fdf4; color: #166534; overflow-wrap: anywhere; }
+.completion-chip.is-busy { border-color: var(--line); background: #f8fafc; color: #475569; }
+.completion-chip.is-warning { border-color: #fed7aa; background: #fff7ed; color: #9a3412; }
+.completion-note { color: #9a3412; }
+.completion-compare table { width: 100%; }
+.completion-compare th:not(.completion-identity) .completion-link { display: flex; justify-content: center; margin: 0 auto; padding: 4px 0; font-size: inherit; }
+.completion-toolbar input[aria-label='搜尋學生'] { flex: 1 1 200px; min-width: 200px; }
+.completion-status-filter fieldset { display: flex; flex-wrap: wrap; gap: 4px 18px; }
+.completion-cards { display: none; list-style: none; margin: 0; padding: 0; }
+.completion-cards li { border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; margin-bottom: 14px; }
+.completion-cards h3 { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 0 0 4px; font-size: calc(21px * var(--font-scale, 1)); }
+.completion-cards h3 .completion-link { margin-left: -8px; font-size: inherit; }
+.completion-cards dl { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 12px; margin: 0; font-size: calc(18px * var(--font-scale, 1)); }
+.completion-cards .completion-card-row { display: contents; }
+.completion-cards dt { min-width: 0; overflow-wrap: anywhere; color: inherit; }
+.completion-cards dd { margin: 0; text-align: right; font-weight: 700; }
+.completion-classhead h1 { margin: 0; min-width: 0; overflow-wrap: anywhere; font-size: calc(28px * var(--font-scale, 1)); }
+.completion-actions { display: inline-flex; flex-wrap: wrap; gap: 12px; margin-left: auto; }
+.completion-reminder { flex-direction: column; gap: 0; }
+.completion-counts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 0 0 16px; }
+.completion-counts > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; padding: 12px 16px; border-radius: 12px; background: var(--soft, #f3f8fb); }
+.completion-counts dd { margin: 0; font-size: calc(24px * var(--font-scale, 1)); font-weight: 700; }
+.completion-toolbar select { max-width: 100%; min-width: 0; }
+.stats-maintenance > section, .stats-maintenance > details { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
+@media (max-width: 767px) {
+  .completion-compare { display: none; }
+  .completion-cards { display: block; }
+  .completion-actions { margin-left: 0; }
+  .completion-counts { grid-template-columns: 1fr; gap: 8px; }
+}
 
 /* Reflection activities: keep long answers within cards; only the report table scrolls. */
 .reflection-page { max-width: 860px; margin: 0 auto; padding: 24px; }

@@ -1137,7 +1137,8 @@ export const getCompletion = onCall('getCompletion', options, async (req) => {
       };
     }),
   );
-  return { course: completionCourse(c), rows, next: roster.size === 50 ? roster.docs.at(-1)!.data().studentId : null };
+  // rosterKey：前端比對各頁名冊是否同一版，途中有異動就整班重新載入。
+  return { course: completionCourse(c), rosterKey: mapping.rosterKey, rows, next: roster.size === 50 ? roster.docs.at(-1)!.data().studentId : null };
 });
 export const createSnapshot = onCall('createSnapshot', options, async (req) => {
   const { c, p } = await access(req, req.data.courseId, true);

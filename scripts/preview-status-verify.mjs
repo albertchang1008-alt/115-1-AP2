@@ -55,7 +55,7 @@ export async function verifyPreviewStatus({out}={}){
   await toggle.check();await page.locator('.preview-simulation-warning').waitFor();await page.locator('.previewdevice').getByText('呼吸調節',{exact:true}).first().waitFor();await shot('preview-on');
   await page.getByLabel('預覽班級').selectOption('test-a');assert.equal(await page.locator('.previewdevice').getByText('呼吸調節',{exact:true}).count(),0);
   await page.getByRole('button',{name:'返回教師後台',exact:true}).click();await page.getByRole('button',{name:'預覽前台',exact:true}).click();await page.getByLabel('預覽班級').waitFor();assert.equal(await page.getByLabel('預覽班級').inputValue(),'test-a');assert.equal(await toggle.isChecked(),false);assert.equal((await writes()).length,0);
-  await page.getByRole('button',{name:'返回教師後台',exact:true}).click();await navigate('學習進度');
+  await page.getByRole('button',{name:'返回教師後台',exact:true}).click();await navigate('單元開放');
   await page.getByText('這裡的變更會立即對學生生效，不需要更新到學生端',{exact:true}).waitFor();await page.getByLabel('新教材單元 整個單元移到').waitFor();
   await page.waitForFunction(()=>!document.querySelector('select[aria-label="新教材單元 整個單元移到"]').disabled);assert((await page.locator('.progress-row > select').evaluateAll(nodes=>nodes.map(n=>n.getBoundingClientRect().width))).every(w=>w>=132));await shot('progress');
   await page.getByLabel('新教材單元 整個單元移到').selectOption('current');await page.getByText('學生端還沒有這個單元，請先到課程與教材更新到學生端',{exact:true}).first().waitFor();await page.locator('.progress-row').filter({hasText:'新教材單元'}).scrollIntoViewIfNeeded();await shot('progress-missing');

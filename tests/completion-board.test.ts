@@ -193,6 +193,19 @@ test('既有getCompletion分頁讀完53人；失敗不回傳部分名單、重�
       ),
     /重新更新到學生端/,
   );
+  // 分頁途中名冊改變：整次作廢並自動重讀一次；仍在變動才回報，不拼出兩版名冊。
+  const paged = (keys: string[]) => {
+    let i = 0;
+    return {
+      preview: false,
+      async call(_name: string, data: any) {
+        const rosterKey = keys[i++];
+        return { course: c, rosterKey, rows: [rows.護二甲[data.after ? 1 : 0]], next: data.after ? null : 'x' } as any;
+      },
+    } as API;
+  };
+  assert.equal((await loadCompletionClass(paged(['a', 'b', 'b', 'b']), c.id, '護二甲', () => {})).rows.length, 2);
+  await assert.rejects(() => loadCompletionClass(paged(['a', 'b', 'c', 'd']), c.id, '護二甲', () => {}), /名冊有變動/);
 });
 
 test('選看及不可計分單元不標逾期，也不影響逾期人數與CSV', () => {

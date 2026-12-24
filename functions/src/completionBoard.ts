@@ -5,7 +5,7 @@ import { onCall } from './callable';
 import { completionCourse } from './features';
 import { statsRoster, progressRows, statsHash } from './statsRoster';
 import { isTestClass } from '../../shared/answerIntegrity';
-import { chapterCompletion, emptyProgress, type Course, type Progress } from '../../shared/model';
+import { chapterCompletion, emptyProgress, orderedChapters, type Course, type Progress } from '../../shared/model';
 import { completionBoardCourse } from '../../shared/completionBoard';
 import {
   BOARD_SCHEMA,
@@ -15,6 +15,7 @@ import {
   boardSummary,
   boardTotal,
   duplicateAccounts,
+  type BoardResponse,
   type BoardRow,
   type BoardStates,
 } from '../../shared/completionBase';
@@ -264,7 +265,7 @@ export function createCompletionBoardHandlers(
      * 各班比較：預設回傳全部非 test 班與加總；指定 classId 只算該班（含 test 班）。
      * rebuild 只重算該班完成度，不補算其他統計。只回摘要，不含學生資料。
      */
-    getCompletionBoard: onCall('getCompletionBoard', options, async (req) => {
+    getCompletionBoard: onCall('getCompletionBoard', options, async (req): Promise<BoardResponse> => {
       const cid = String(req.data?.courseId || ''),
         { c } = await access(req, cid, true),
         classId = req.data?.classId,
@@ -288,6 +289,10 @@ export function createCompletionBoardHandlers(
       });
       const summaries = classes.flatMap((x) => (x.summary ? [x.summary] : []));
       return {
+        chapters: orderedChapters(results[0]?.published || completionCourse(c)).map(({ name, chapter }) => ({
+          name,
+          title: chapter.title || name,
+        })),
         classes,
         total: classId || !summaries.length ? null : boardTotal(summaries),
         incomplete: classes.some((x) => x.status !== 'ok'),

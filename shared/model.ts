@@ -500,15 +500,26 @@ export function unitCompletion(unit: Unit, p: Progress, formulaVersion = CURRENT
 export function complete(unit: Unit, p: Progress, formulaVersion = CURRENT_COMPLETION_FORMULA_VERSION) {
   return unitCompletion(unit, p, formulaVersion).done;
 }
+/**
+ * 一項活動實際採用的進度紀錄；完成公式、個人明細與單一活動名單共用。
+ * 沒有 chapters 的舊課程才看第一個分類的舊鍵：新鍵完成 → 舊鍵完成 → 新鍵未完成 → 舊鍵未完成。
+ */
+export function activityRecord(course: Course, name: string, activityId: string, p: Progress) {
+  const key = chapterActivityKey(name, activityId);
+  const legacyUnit = !course.chapters ? course.units.find((u) => chapterName(u) === name) : undefined;
+  const legacyKey = legacyUnit ? `${legacyUnit.id}_${activityId}` : '';
+  const current = p.activities?.[key];
+  const legacy = legacyKey ? p.activities?.[legacyKey] : undefined;
+  const record = current?.completed ? current : legacy?.completed ? legacy : current ?? legacy;
+  const history = p.activityHistory?.[key] ?? (legacyKey ? p.activityHistory?.[legacyKey] : undefined);
+  return { record, history, legacyUnitId: legacyUnit?.id };
+}
 /** Keep the first-unit fallback for courses that still use legacy activity keys. */
 export function chapterRequiredActivityProgress(course: Course, name: string, p: Progress) {
   const chapter = chaptersOf(course)[name];
   if (!chapter) return [];
-  const legacyUnit = !course.chapters ? course.units.find((u) => chapterName(u) === name) : undefined;
   return requiredActivities(chapter).map((activity) => {
-    const current = p.activities?.[chapterActivityKey(name, activity.id)];
-    const legacy = !course.chapters ? p.activities?.[`${legacyUnit?.id}_${activity.id}`] : undefined;
-    const record = current?.completed ? current : legacy?.completed ? legacy : current ?? legacy;
+    const { record } = activityRecord(course, name, activity.id, p);
     return { activity, completed: !!record?.completed, updatedAt: record?.updatedAt };
   });
 }

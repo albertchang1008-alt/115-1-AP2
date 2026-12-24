@@ -11,7 +11,7 @@ import {
 import {
   chapterProgressState,
   completionBoardCourse,
-  withoutArchivedChapters,
+  currentClassCourse,
   type ChapterRate,
 } from './completionBoard';
 
@@ -84,6 +84,21 @@ export interface BoardSummary {
   requiredTotal: number | null;
   rates: Record<string, ChapterRate>;
 }
+/** getCompletionBoard 的回應；只有各班摘要，不含學生資料。 */
+export interface BoardResponse {
+  /** 依課程順序；只在部分班級適用的單元也在內。 */
+  chapters: { name: string; title: string }[];
+  classes: {
+    classId: string;
+    status: 'ok' | 'stale' | 'unavailable';
+    updatedAt: number;
+    summary: BoardSummary | null;
+    duplicateAccounts: number;
+  }[];
+  total: BoardSummary | null;
+  incomplete: boolean;
+  testClasses: string[];
+}
 /**
  * scope current：拿掉已考完的單元（看板）；all：全部已發布單元（AI 工具查詢沿用原範圍）。
  * 先套班級範圍，再判斷是否已考完：該班只剩已考完分類的單元，不算進目前完成率（舊看板順序相反）。
@@ -94,8 +109,7 @@ export function boardSummary(
   base: BoardStates,
   scope: 'current' | 'all' = 'current',
 ): BoardSummary {
-  const view = completionBoardCourse(published, classId),
-    course = scope === 'current' ? withoutArchivedChapters(view) : view;
+  const course = (scope === 'current' ? currentClassCourse : completionBoardCourse)(published, classId);
   const index = new Map(base.chapters.map((name, i) => [name, i]));
   const chapters = orderedChapters(course).map(({ name, chapter }) => {
     const at = index.get(name);
@@ -131,6 +145,19 @@ export function boardSummary(
       }),
     ),
   };
+}
+/** 由已讀進全班進度的學生明細算出同一份摘要；與各班比較用同一個公式。 */
+export function rowsSummary(
+  published: Course,
+  classId: string,
+  rows: { progress: Progress }[],
+) {
+  const course = completionBoardCourse(published, classId),
+    chapters = boardChapters(published, classId);
+  return boardSummary(published, classId, {
+    chapters,
+    rows: rows.map((r) => ({ k: '', u: '', s: boardCodes(course, chapters, r.progress) })),
+  });
 }
 /** 對到同一個帳號的多出列數；這些列都保留在名冊人數內，只標示供教師更正名冊。 */
 export const duplicateAccounts = (rows: BoardRow[]) => {
