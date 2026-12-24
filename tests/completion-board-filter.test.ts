@@ -32,21 +32,22 @@ test('遮名：姓名中間字改O、學號留末3碼', () => {
   assert.equal(maskStudentId('12'), '＊＊＊');
 });
 
-test('偏好只記狀態篩選；預設只勾進行中；storage失敗退回預設', () => {
-  assert.deepEqual(defaultBoardPreferences(), { statuses: ['inProgress'] });
+test('偏好只記狀態篩選；預設四種全勾；storage失敗退回預設', () => {
+  const everything = { statuses: [...boardStatuses] };
+  assert.deepEqual(defaultBoardPreferences(), everything);
   const mem = new Map<string, string>();
   const storage = { getItem: (k: string) => mem.get(k) ?? null, setItem: (k: string, v: string) => void mem.set(k, v) };
-  assert.deepEqual(readBoardPreferences(() => storage), { statuses: ['inProgress'] });
+  assert.deepEqual(readBoardPreferences(() => storage), everything);
   assert.equal(saveBoardPreferences(() => storage, { statuses: ['notStarted', 'inProgress'] }), true);
   assert.deepEqual(readBoardPreferences(() => storage), { statuses: ['inProgress', 'notStarted'] });
   assert.equal([...mem.values()].some((v) => /name|projection|mask/i.test(v)), false, '不記遮名狀態');
   const broken = () => {
     throw Error('blocked');
   };
-  assert.deepEqual(readBoardPreferences(broken), { statuses: ['inProgress'] });
+  assert.deepEqual(readBoardPreferences(broken), everything);
   assert.equal(saveBoardPreferences(broken, { statuses: ['done'] }), false);
   for (const bad of ['{', '{"statuses":[]}', '{"statuses":["x"]}', '{"statuses":"done"}'])
-    assert.deepEqual(readBoardPreferences(() => ({ getItem: () => bad })), { statuses: ['inProgress'] });
+    assert.deepEqual(readBoardPreferences(() => ({ getItem: () => bad })), everything);
 });
 
 test('全部勾選：矩陣與逐格判定完全相同', () => {
@@ -135,7 +136,7 @@ test('已考完的單元：一律不列入，完成度只算目前單元', async
   const shown = statusMatrix(completionBoardCourse(hidden, '護二甲'), rows['護二甲'], boardStatuses, now).rows[0];
   assert.ok(shown.total < full.total, '完成度分母只算看得到的單元');
   assert.equal(withoutArchivedChapters(c), c, '沒有已考完單元時原樣傳回');
-  // 舊版記住的「顯示已考完的單元」不再採用，狀態篩選照舊。
-  const old = JSON.stringify({ statuses: ['done'], showArchived: true });
-  assert.deepEqual(readBoardPreferences(() => ({ getItem: () => old })), { statuses: ['done'] });
+  // 舊版瀏覽器記住的篩選不帶進新版。
+  const old = new Map([['course-completion-board-display', JSON.stringify({ statuses: ['inProgress'], showArchived: true })]]);
+  assert.deepEqual(readBoardPreferences(() => ({ getItem: (k: string) => old.get(k) ?? null })), defaultBoardPreferences());
 });

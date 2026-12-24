@@ -38,7 +38,10 @@ export async function verifyCompletionBoard(out = '') {
         : r.abort(),
     );
     await page.goto('http://completion.test/');
-    await page.evaluate(() => localStorage.clear());
+    await page.evaluate(() => {
+      localStorage.clear();
+      localStorage.setItem('course-completion-board-display', JSON.stringify({ statuses: ['inProgress'] }));
+    });
     await page.addStyleTag({ content: css });
     await page.addScriptTag({ content: bundle });
     const button = (name, exact = true) => page.getByRole('button', { name, exact });
@@ -152,13 +155,12 @@ export async function verifyCompletionBoard(out = '') {
     const statusBoxes = ['● 完成', '◐ 進行中', '○ 未開始', '⊘ 未開放'];
     assert.deepEqual(
       await Promise.all(statusBoxes.map((n) => page.getByLabel(n, { exact: true }).isChecked())),
-      [false, true, false, false],
-      '狀態篩選維持原預設',
+      [true, true, true, true],
+      '一開始四種狀態全勾',
     );
     const fractions = () => matrix.locator('tbody tr .completion-fraction').allTextContents();
     const before = (await fractions()).length;
-    for (const n of statusBoxes) await page.getByLabel(n, { exact: true }).check();
-    assert.ok(before < 7);
+    assert.equal(before, 7, '一開始就列出全班，含還沒開始的學生');
     assert.equal(await page.getByLabel('顯示姓名', { exact: true }).isChecked(), false, '預設遮名');
     const html = await page.evaluate(() => document.body.outerHTML);
     assert.equal(/同學|陳盈宥/.test(html), false, '遮名時 DOM 沒有完整姓名');

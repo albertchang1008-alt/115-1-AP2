@@ -174,8 +174,9 @@ export function matrixCsv(
 export const boardStatuses = ['done', 'inProgress', 'notStarted', 'notOpen'] as const;
 /** 只記狀態篩選；遮名不記憶，每次開啟一律遮名（教師 2026-11-05 11:35）。 */
 export type BoardPreferences = { statuses: ChapterCellStatus[] };
-export const boardPreferenceKey = 'course-completion-board-display';
-export const defaultBoardPreferences = (): BoardPreferences => ({ statuses: ['inProgress'] });
+// 新版預設列出全班，舊版記住的篩選不沿用，所以換新的鍵。
+export const boardPreferenceKey = 'course-completion-board-display-v2';
+export const defaultBoardPreferences = (): BoardPreferences => ({ statuses: [...boardStatuses] });
 export function readBoardPreferences(storage: () => Pick<Storage, 'getItem'>): BoardPreferences {
   try {
     const value = JSON.parse(storage().getItem(boardPreferenceKey) ?? 'null');
