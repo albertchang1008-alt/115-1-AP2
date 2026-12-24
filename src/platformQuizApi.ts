@@ -70,6 +70,7 @@ export const quizStudent = (api: API, courseId: string, sittingId: string) => {
   }
   return {
     get: () => call<QuizStudentView>('quizGet'),
+    image: (image: string) => call<{ data: string }>('quizImage', { image }),
     start: (round: number) => call<QuizStudentView>('quizStart', { round, ...windowField() }),
     save: (round: number, seq: number, answers: Record<string, string>, submit = false, automatic = false) =>
       call<QuizStudentView & { savedSeq: number }>('quizSave', { round, seq, answers, submit, automatic, ...windowField() }),

@@ -12,6 +12,8 @@ import {
   MOOD_WINDOW, SCHEDULE_MAX_DAYS, formatOpensAt, openBySchedule, quizSignalKey, quizSittingId, resultVisible, scheduleDue, summarizeQuizLeaves, type QuizControl, type QuizLeaveEvent, type QuizMonitor, type QuizQuestion,
   type QuizStudentView,
 } from '../../shared/platformQuiz';
+import { splitScene } from '../../shared/scene';
+import { readSceneImage } from './bankReader';
 import { featureAccess } from './features';
 import {
   MAKEUP_WINDOW_DEFAULT, MAKEUP_WINDOW_MAX, MAKEUP_WINDOW_MIN, applySittingResults, markPending, mergeInbox,
@@ -66,8 +68,14 @@ function studentKey(value: unknown): value is string {
     !/[\/\\.\x00-\x1f]/.test(value) && !['__proto__', 'constructor', 'prototype'].includes(value);
 }
 
+/** 情境題（含只有一題的）留在檔案裡的位置，題組才不會被拆開；其他題目在剩下的位置之間打亂。 */
+function shuffledItems(items: Paper['items']) {
+  const free = shuffle(items.filter((item) => !splitScene(item.text).passage), Math.random);
+  return items.map((item) => (splitScene(item.text).passage ? item : free.shift()!));
+}
+
 function frozenOrder(paper: Paper): Order {
-  return (paper.keepQuestionOrder ? paper.items : shuffle(paper.items, Math.random)).map((item) => ({
+  return (paper.keepQuestionOrder ? paper.items : shuffledItems(paper.items)).map((item) => ({
     id: item.questionId,
     options: paper.keepOptionOrder ? item.options.map((option) => option.id)
       : optionOrderFor({ ...item, id: item.questionId }, true, Math.random),
@@ -79,7 +87,7 @@ function orderedQuestions(paper: Paper, order: Order): QuizQuestion[] {
   return order.map(({ id, options }) => {
     const item = items.get(id)!;
     const texts = new Map(item.options.map((option) => [option.id, option.text]));
-    return { id, text: item.text, options: options.map((id) => ({ id, text: texts.get(id)! })) };
+    return { id, text: item.text, ...(item.scene ? { scene: item.scene } : {}), options: options.map((id) => ({ id, text: texts.get(id)! })) };
   });
 }
 
@@ -325,6 +333,24 @@ export function createPlatformQuizHandlers(db: Firestore, access: CallAccess, op
       reject('此小考尚未開放給你的帳號');
     const [paper, mood] = session ? await Promise.all([paperFor(ref).get(), moodFor(quiz, sittingId, p.uid).get()]) : [];
     return sessionView(ref, quiz, session, paper?.data() as Paper | undefined, !!mood?.exists, c.features?.zuvioMood === true, p.studentId);
+  });
+
+  /** 情境圖片：只有當下看得到該題（作答中或成績已公布）的學生拿得到。 */
+  const quizImage = onCall('quizImage', { ...options, ...studentBurstOptions }, async (req) => {
+    const { ref, courseId, sittingId } = identifiers(req.data);
+    const { p, c } = await authenticate(req, courseId);
+    if (!studentKey(p.studentId)) reject('名冊身分有誤', 'permission-denied');
+    const [control, stored, paperDoc] = await db.getAll(ref, sessionFor(ref, p.studentId), paperFor(ref));
+    const quiz = readQuiz(control.data());
+    const session = stored.data() as Session | undefined;
+    qualify(p, quiz, session);
+    const paper = paperDoc.data() as Paper | undefined;
+    const mood = session && session.state !== 'active' && (await moodFor(quiz, sittingId, p.uid).get()).exists;
+    const view = sessionView(ref, quiz, session, paper, !!mood, c.features?.zuvioMood === true, p.studentId);
+    const shown = (view.questions || view.result?.questions || []).find((q) => q.scene?.image && q.scene.image.id === req.data.image);
+    const item = shown && paper?.items.find((it) => it.questionId === shown.id);
+    if (!item) reject('目前不能看這張圖片', 'permission-denied');
+    return readSceneImage(db, courseId, item, item.scene!.group);
   });
 
   const quizRecentMood = onCall('quizRecentMood', options, async (req) => {
@@ -937,7 +963,7 @@ export function createPlatformQuizHandlers(db: Firestore, access: CallAccess, op
   });
 
   return {
-    quizGet, quizRecentMood, quizStart, quizSave, quizMood, quizLeave, quizTeacherGet, quizControl, quizExpireDue,
+    quizGet, quizImage, quizRecentMood, quizStart, quizSave, quizMood, quizLeave, quizTeacherGet, quizControl, quizExpireDue,
     examCenterMakeup,
   };
 }

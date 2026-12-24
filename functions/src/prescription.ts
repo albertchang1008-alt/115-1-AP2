@@ -4,6 +4,7 @@ import { HttpsError } from 'firebase-functions/v2/https';
 import { logger } from 'firebase-functions';
 import { onCall, studentBurstOptions } from './callable';
 import { featureAccess, requireFeature } from './features';
+import { joinScene, splitScene } from '../../shared/scene';
 import { readBankQuestions } from './bankReader';
 import { safeCode } from '../../shared/model';
 import { quizSittingId, resultVisible, type QuizControl } from '../../shared/platformQuiz';
@@ -74,13 +75,16 @@ export function collectItems(paper: Paper, session: Session) {
   (session.order || []).forEach((o, pos) => {
     const it = items.get(o.id);
     if (!it) return;
+    // 處方籤與 AI 提示詞只帶文字；有附圖的情境註明圖在哪裡。
+    const { passage, stem } = splitScene(it.text);
+    const question = it.scene?.image ? joinScene(passage + '\n（附圖請看小考成績頁）', stem) : it.text;
     const chosen = session.answers?.[o.id] || '';
     const text = (id: string) => it.options.find((x) => x.id === id)?.text || '';
     const explanation = paper.explanations?.[o.id] || '';
     if (chosen && chosen === it.answer) {
-      correct.push({ questionId: o.id, unitId: it.unitId, pos, text: it.text, answer: text(it.answer), explanation });
+      correct.push({ questionId: o.id, unitId: it.unitId, pos, text: question, answer: text(it.answer), explanation });
     } else {
-      wrong.push({ questionId: o.id, unitId: it.unitId, version: it.version, pos, text: it.text, selected: chosen ? text(chosen) : '', answer: text(it.answer), explanation });
+      wrong.push({ questionId: o.id, unitId: it.unitId, version: it.version, pos, text: question, selected: chosen ? text(chosen) : '', answer: text(it.answer), explanation });
     }
   });
   return { wrong, correct, versions: new Map(paper.items.map((it) => [it.questionId, it.version])) };

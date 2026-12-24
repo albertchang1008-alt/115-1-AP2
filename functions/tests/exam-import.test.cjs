@@ -5,7 +5,7 @@ const { cellView } = require('../lib/shared/examCenter.js');
 
 const student = { uid: 'u1', teacher: false, studentId: 'T001', classId: '甲', email: 's1@ctcn.edu.tw' };
 const questions = Array.from({ length: 45 }, (_, i) => ({
-  passage: i < 5 ? '合成前文' : '', text: '合成題' + (i + 1), options: i < 5 ? ['對', '錯'] : ['甲', '乙', '丙', '丁'],
+  passage: i < 5 ? '合成情境' : '', ...(i < 5 ? { scene: i < 3 ? 0 : 1 } : {}), text: '合成題' + (i + 1), options: i < 5 ? ['對', '錯'] : ['甲', '乙', '丙', '丁'],
   answer: i % 2, explanation: '解析' + (i + 1),
 }));
 const input = (n, extra = {}) => ({
@@ -32,7 +32,7 @@ test('匯入成卷 → 開考 → 批改 → 報表與成績總表；不進題�
   await control(f, s.id, 'open');
   const paper = await f.call('quizStart', student, { sittingId: s.id, round: 0 });
   assert.deepEqual(paper.questions.map((q) => q.text), view.items.map((q) => q.text), '照檔案順序');
-  assert.equal(paper.questions[0].text, '【前文】合成前文\n\n合成題1');
+  assert.equal(paper.questions[0].text, '【情境】合成情境\n\n合成題1');
   for (const q of paper.questions.slice(0, 5)) assert.deepEqual(q.options.map((o) => o.text), ['對', '錯']);
   assert.ok(paper.questions.slice(5).some((q) => q.options[0].text !== '甲'), '選項有打亂');
   assert.ok(!JSON.stringify(paper).includes('解析1'), '作答中看不到解析');
@@ -52,7 +52,7 @@ test('匯入成卷 → 開考 → 批改 → 報表與成績總表；不進題�
   assert.ok(bankKeys(f, 1).length, '有成績的考卷題目要留著');
 });
 
-test('固定選項順序與打亂題目順序各自生效', async () => {
+test('固定選項順序與打亂題目順序各自生效；情境題不參與打亂', async () => {
   const f = setupPlatform();
   await f.call('zuvioCreateExam', f.T, input(2, { keepQuestionOrder: false, keepOptionOrder: true }));
   const s = await f.call('zuvioCreateSitting', f.T, { examId: uuid(2), label: '第1次', date: '2026-12-29', classIds: ['甲'], durationSeconds: 3000 });
@@ -60,6 +60,9 @@ test('固定選項順序與打亂題目順序各自生效', async () => {
   await control(f, s.id, 'open');
   const paper = await f.call('quizStart', student, { sittingId: s.id, round: 0 });
   assert.notDeepEqual(paper.questions.map((q) => q.id), [...paper.questions.map((q) => q.id)].sort());
+  const ids = paper.questions.map((q) => q.id), sorted = [...ids].sort();
+  assert.deepEqual(ids.slice(0, 5), sorted.slice(0, 5), '情境題留在原位');
+  assert.equal(new Set(ids).size, 45);
   assert.ok(paper.questions.every((q) => q.options.map((o) => o.id).join('') === 'abcd'.slice(0, q.options.length)));
 });
 
@@ -87,4 +90,67 @@ test('拒絕：學生、混用題庫題、Zuvio 模式、壞內容、非發布�
     await assert.rejects(f.call('zuvioCreateExam', f.T, input(4, extra)), JSON.stringify(Object.keys(extra)));
   await assert.rejects(f.call('zuvioCreateExam', f.T, { ...input(4), questions: undefined, items: [{}] }), /只有匯入題目/);
   assert.equal(bankKeys(f, 4).length, 0);
+});
+
+const image = (scene, fill = 'AAAA') => ({ scene, data: '/9j/' + fill.repeat(50), width: 320, height: 200 });
+test('情境圖片：開放前與別人拿不到，作答中與公布後看得到，刪卷一起刪', async () => {
+  const f = setupPlatform();
+  await assert.rejects(f.call('zuvioCreateExam', f.T, input(3, { images: [image(7)] })), /沒有對應的情境/);
+  await assert.rejects(f.call('zuvioCreateExam', f.T, { ...input(3), questions: undefined, items: [], images: [image(0)] }), /匯入題目/);
+  await f.call('zuvioCreateExam', f.T, input(3, { images: [image(0)] }));
+  const { view } = await f.call('zuvioGetExam', f.T, { examId: uuid(3) });
+  const { scene } = view.items[0];
+  assert.deepEqual({ ...scene.image, id: '' }, { id: '', width: 320, height: 200 });
+  assert.deepEqual(view.items[2].scene, scene, '同組共用');
+  assert.deepEqual(view.items[3].scene, { group: 1 });
+  assert.ok(!JSON.stringify(view).includes('/9j/'), '考卷內容不夾帶圖檔');
+  assert.equal((await f.call('zuvioExamImage', f.T, { examId: uuid(3), image: scene.image.id })).data, image(0).data);
+  await assert.rejects(f.call('zuvioExamImage', student, { examId: uuid(3), image: scene.image.id }));
+
+  const s = await f.call('zuvioCreateSitting', f.T, { examId: uuid(3), label: '第1次', date: '2026-12-29', classIds: ['甲'], durationSeconds: 3000 });
+  const get = (who, id = scene.image.id) => f.call('quizImage', who, { sittingId: s.id, image: id });
+  await control(f, s.id, 'announce');
+  await assert.rejects(get(student), /不能看/);
+  await control(f, s.id, 'open');
+  await assert.rejects(get(student), /不能看/, '還沒按開始');
+  const paper = await f.call('quizStart', student, { sittingId: s.id, round: 0 });
+  assert.deepEqual(paper.questions[1].scene, scene);
+  assert.equal((await get(student)).data, image(0).data);
+  await assert.rejects(get(student, 'nope'), /不能看/);
+  await assert.rejects(get({ uid: 'u2', teacher: false, studentId: 'T021', classId: '乙', email: 's21@ctcn.edu.tw' }));
+  await f.call('quizSave', student, { sittingId: s.id, round: 0, seq: 1, answers: {}, submit: true });
+  await assert.rejects(get(student), /不能看/, '交卷後、公布前');
+  await control(f, s.id, 'end');
+  assert.deepEqual((await f.call('quizGet', student, { sittingId: s.id })).result.questions[0].scene, scene);
+  assert.equal((await get(student)).data, image(0).data);
+
+  await f.call('zuvioCreateExam', f.T, input(4, { images: [image(0), image(1, 'BBBB')] }));
+  assert.equal(bankKeys(f, 4).filter((k) => k.includes('/images/')).length, 2);
+  await f.call('zuvioDeleteExam', f.T, { examId: uuid(4) });
+  assert.deepEqual(bankKeys(f, 4), []);
+});
+
+test('重送同一份含圖考卷不會重複建立；換圖視為不同內容', async () => {
+  const f = setupPlatform();
+  await f.call('zuvioCreateExam', f.T, input(5, { images: [image(0)] }));
+  await f.call('zuvioCreateExam', f.T, input(5, { images: [image(0)] }));
+  await assert.rejects(f.call('zuvioCreateExam', f.T, input(5, { images: [image(0, 'CCCC')] })), /已被使用/);
+});
+
+test('夾在中間的情境題組固定位置，前後的題目互相打亂', async () => {
+  const f = setupPlatform();
+  const qs = questions.slice(0, 20).map((q, i) => ({ ...q, passage: i >= 8 && i < 11 ? '合成情境' : '', scene: i >= 8 && i < 11 ? 0 : undefined })).map(({ scene, ...q }) => (scene === undefined ? q : { ...q, scene }));
+  await f.call('zuvioCreateExam', f.T, input(6, { questions: qs, keepQuestionOrder: false }));
+  const s = await f.call('zuvioCreateSitting', f.T, { examId: uuid(6), label: '第1次', date: '2026-12-29', classIds: ['甲'], durationSeconds: 3000 });
+  await control(f, s.id, 'announce');
+  await control(f, s.id, 'open');
+  const seen = new Set();
+  for (let i = 1; i <= 4; i++) {
+    const who = { uid: 'u' + i, teacher: false, studentId: 'T00' + i, classId: '甲', email: `s${i}@ctcn.edu.tw` };
+    const nos = (await f.call('quizStart', who, { sittingId: s.id, round: 0 })).questions.map((q) => Number(q.id.slice(-3)));
+    assert.deepEqual(nos.slice(8, 11), [9, 10, 11]);
+    assert.deepEqual([...nos].sort((a, b) => a - b), Array.from({ length: 20 }, (_, k) => k + 1));
+    seen.add(nos.join());
+  }
+  assert.equal(seen.size, 4, '每位學生順序不同');
 });

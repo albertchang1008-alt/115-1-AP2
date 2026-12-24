@@ -1652,6 +1652,7 @@ export const {
   zuvioListExams,
   zuvioClassDirectory,
   zuvioGetExam,
+  zuvioExamImage,
   zuvioArchiveExam,
   zuvioCreateSitting,
   zuvioIssueBatchToken,
@@ -1671,7 +1672,7 @@ export const {
   zuvioSubmitMood,
   zuvioCareList,
   zuvioExportCsv,
-  quizGet, quizRecentMood, quizStart, quizSave, quizMood, quizLeave, quizTeacherGet, quizControl, quizExpireDue,
+  quizGet, quizImage, quizRecentMood, quizStart, quizSave, quizMood, quizLeave, quizTeacherGet, quizControl, quizExpireDue,
   examCenterMakeup, examCenterSummary, examCenterRebuild, examCenterExport,
 } = createZuvioHandlers(db, classroomAccess, options);
 // 錯題處方籤（#85 第一段，features.prescription）

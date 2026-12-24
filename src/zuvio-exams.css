@@ -99,3 +99,15 @@
 .ec .ec-class-sittings { display: grid; gap: 4px; padding: 6px 0; }
 .ec .ec-flag { color: #8a1c1c; font-weight: 700; }
 .ec .ec-dayoff { color: #8a1c1c; }
+
+.zuvio .z-scene { border: 1px solid #c9dbec; border-radius: 10px; margin: 0 0 16px; overflow: hidden; }
+.zuvio .z-scene > .scene-box { border: 0; border-bottom: 1px solid #c9dbec; border-radius: 0; padding: 12px 16px; }
+.zuvio .z-scene .scene-box img { max-width: min(100%, 420px); }
+.zuvio .z-scene-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 10px; }
+.zuvio .z-scene-tools button, .zuvio .z-scene-tools label { min-height: 44px; }
+.zuvio .z-inline { display: flex; flex-wrap: wrap; gap: 4px 40px; }
+.zuvio .z-phone { width: min(390px, 100%); margin: 12px auto; padding: 0 12px; border: 1px solid #c9dbec; border-radius: 22px; background: #f2f6fa; box-sizing: border-box; }
+.zuvio .z-pick { position: relative; display: inline-flex; flex-direction: row; align-items: center; padding: 0 16px; border: 1px solid #8aa9c6; border-radius: 8px; background: #fff; color: #154b80; font-weight: 600; cursor: pointer; }
+.zuvio .z-pick input { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
+.zuvio .z-pick:focus-within { outline: 3px solid #27699f; outline-offset: 2px; }
+.zuvio .z-phone-note { text-align: center; font-weight: 600; color: #154b80; }

@@ -48,7 +48,7 @@ const expected = [
   'getActivitySessions',
   'backfillActivityHistory',
   'zuvioClassDirectory', 'zuvioIssueBatchToken', 'zuvioCreateSittingBatch', 'zuvioAddExamClasses', 'zuvioDeleteSitting', 'zuvioDeleteExam',
-  'quizGet', 'quizRecentMood', 'quizStart', 'quizSave',
+  'quizGet', 'quizImage', 'zuvioExamImage', 'quizRecentMood', 'quizStart', 'quizSave',
   'quizMood', 'quizLeave', 'quizTeacherGet', 'quizControl', 'quizExpireDue',
   'examCenterMakeup', 'examCenterSummary', 'examCenterRebuild', 'examCenterExport', 'claimWindow', 'windowDisplaced',
   'prescriptionOpen', 'prescriptionList', 'prescriptionGet', 'prescriptionCopied', 'prescriptionSubmit', 'prescriptionTeacherList', 'prescriptionTeacherBatchGet',
