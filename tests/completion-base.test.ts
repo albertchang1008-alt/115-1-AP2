@@ -39,7 +39,7 @@ test('混合單元：先套班級範圍再判斷已考完；只剩已考完分�
       x.classUnits = { A: ['u1', 'u2', 'u3'], B: ['u1', 'u3'] };
       if (legacy) { delete x.chapters; delete x.chapterOrder; }
     });
-    const people = [{ units: { u1: { best: 100, attempts: 1 }, u3: { best: 100, attempts: 1 } }, activities: {} } as Progress];
+    const people = [{ units: { u1: { best: 100, attempts: 1 }, u3: { best: 100, attempts: 1 } }, activities: {} } as unknown as Progress];
     const a = boardSummary(c, 'A', build(c, 'A', people)), b = boardSummary(c, 'B', build(c, 'B', people));
     assert.ok(a.rates.甲, '仍有目前分類的班維持整章');
     assert.equal(b.rates.甲, undefined);
