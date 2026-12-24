@@ -827,13 +827,13 @@ test('6 導師彙整：該班當天節次都確認才提示；補充彙整只含
 test('7 旗標關閉時全部 callable 拒絕，且不讀寫點名資料', async () => {
   const x = setup({ feature: false });
   const before = [...x.db.docs.keys()].sort();
-  const callables = Object.keys(x.h).filter(name => name !== 'attendancePurgeDeleted');
+  const callables = Object.keys(x.h).filter(name => !['attendancePurgeDeleted', 'attendanceRunSchedules'].includes(name));
   for (const name of callables) {
     await assert.rejects(x.call(name, { sessionId: 'x', classIds: ['A'], period: 3 }), name);
     await assert.rejects(x.call(name, { token: 'a.1.b', code: '1234' }, x.student(1)), name);
   }
   assert.deepEqual([...x.db.docs.keys()].sort(), before);
-  assert.equal(callables.length, 25);
+  assert.equal(callables.length, 28);
 });
 
 test('試簽：不算點名、不留出缺席紀錄、可讓全班先登入', async () => {
@@ -1263,4 +1263,290 @@ test('分組：每班份數有上限', async () => {
   const more = (classId) => x.reason(x.call('attendanceGroupsSave', { classId, name: '再一份', groups: [] }));
   assert.equal(await more('A'), 'failed-precondition');
   assert.equal(await more('B'), 'resolved');
+});
+
+/* ───────── 排程點名：T0 是 2026-11-16（一）台北 09:10 ───────── */
+const S = require('../lib/shared/attendanceSchedule.js');
+const MIN = 60000;
+const at = (date, time) => Date.parse(`${date}T${time}:00+08:00`);
+const weekly = (over = {}) => ({
+  classId: 'A', repeat: 'weekly', startDate: '2026-11-16', endDate: '2026-12-14', weekday: 1, time: '10:10', durationSec: 180, ...over,
+});
+function scheduled(options) {
+  const x = setup(options);
+  const root = `courses/${COURSE}`;
+  return {
+    ...x,
+    save: async (over) => (await x.call('attendanceScheduleSave', weekly(over))).schedule,
+    list: async (classId = 'A') => (await x.call('attendanceSchedules', { classId })).schedules,
+    run: () => x.h.attendanceRunSchedules.run({}),
+    goto: (date, time) => x.tick(at(date, time) - x.now()),
+    state: () => x.db.docs.get(`${root}/attendanceState/current`) || {},
+    rolls: () => [...x.db.docs.entries()].filter(([k]) => /\/attendance\/[^/]+$/.test(k)).map(([, v]) => v),
+    course: () => x.db.docs.get(root),
+    deleted: async () => (await x.call('attendanceSessions', { classId: 'A' })).deleted,
+    signIn: async (i) => x.call('attendanceCheckIn', { code: (await live(x)).code }, x.student(i)),
+  };
+}
+
+test('排程：每分鐘觸發準點開啟；延遲時仍給足簽到時間；推進到下週；重複與同時觸發只開一次', async () => {
+  const x = scheduled();
+  const s = await x.save();
+  assert.equal(s.nextAt, at('2026-11-16', '10:10'));
+  assert.equal(x.state().nextScheduleAt, s.nextAt);
+  x.goto('2026-11-16', '10:09');
+  await x.run();
+  assert.equal(x.rolls().length, 0, '時間未到不開');
+  x.tick(MIN + 40000); // 晚 40 秒才觸發
+  await Promise.all([
+    x.run(), x.call('attendanceClassCards'), x.call('attendanceCurrent', {}, x.student(1)), x.run(),
+    x.call('attendanceCurrent', {}, x.student(2)),
+  ]);
+  assert.equal(x.rolls().length, 1);
+  const [roll] = x.rolls();
+  assert.equal(roll.startedAt, s.nextAt + 40000);
+  assert.equal(roll.endsAt, roll.startedAt + 180000, '延遲不吃掉簽到時間');
+  assert.deepEqual([roll.kind, roll.scheduleId, roll.expected, roll.period], ['roll', s.id, 5, 1]);
+  const [row] = await x.list();
+  assert.equal(row.nextAt, at('2026-11-23', '10:10'));
+  assert.deepEqual([row.lastResult.outcome, row.lastResult.sessionId], ['opened', roll.id]);
+  assert.equal(x.state().nextScheduleAt, row.nextAt);
+  await x.run();
+  assert.equal(x.rolls().length, 1);
+});
+
+test('排程：不同執行個體同時觸發，交易保證只開一次', async () => {
+  const x = scheduled();
+  await x.save();
+  x.goto('2026-11-16', '10:10');
+  const access = async () => ({ p: x.owner, c: { ...x.course(), classIds: ['A', 'B'] } });
+  const others = Array.from({ length: 5 }, (_, k) =>
+    createAttendanceHandlers(x.db, access, {}, { now: x.now, random: (n) => Buffer.alloc(n, 100 + k) }));
+  await Promise.all(others.map((h) => h.attendanceRunSchedules.run({})));
+  assert.equal(x.rolls().length, 1);
+  assert.equal([...x.db.docs.keys()].filter((k) => k.includes('/attendanceSecrets/')).length, 1);
+});
+
+test('排程：教師頁與學生端查詢可直接開啟；教師頁拿得到節次編號，學生拿不到簽到碼', async () => {
+  const x = scheduled();
+  await x.save();
+  let cards = await x.call('attendanceClassCards');
+  assert.deepEqual([cards.active, cards.nextScheduleAt], [null, at('2026-11-16', '10:10')]);
+  x.goto('2026-11-16', '10:10');
+  cards = await x.call('attendanceClassCards');
+  assert.equal(cards.active.sessionId, x.rolls()[0].id);
+  assert.equal(cards.nextScheduleAt, at('2026-11-23', '10:10'));
+  await x.signIn(1);
+  await x.call('attendanceControl', { action: 'end' });
+  assert.equal(x.state().nextScheduleAt, at('2026-11-23', '10:10'), '結束點名不會弄丟下次時間');
+  x.goto('2026-11-23', '10:10');
+  const mine = await x.call('attendanceCurrent', {}, x.student(1));
+  assert.equal(mine.session.kind, 'roll');
+  assert(!JSON.stringify(mine).match(/secret|token|"code"/));
+  const other = await x.call('attendanceCurrent', {}, x.student(6, 'B'));
+  assert.equal(other.session, null, '別班看不到');
+});
+
+test('排程：碰到進行中的點名先等，結束後補開；等超過 10 分鐘略過、記原因並推進', async () => {
+  const x = scheduled();
+  await x.save();
+  x.goto('2026-11-16', '10:09');
+  const manual = await x.start({ classIds: ['B'], durationSec: 300 });
+  x.tick(2 * MIN);
+  await x.run();
+  assert.equal(x.rolls().length, 1);
+  assert.equal((await x.list())[0].nextAt, at('2026-11-16', '10:10'), '還在等，不推進');
+  assert.equal(x.state().openSessionId, manual.id);
+  x.tick(4 * MIN); // 前一場時間已過，由排程順便結束後開啟
+  await x.run();
+  assert.equal(x.rolls().length, 2);
+  assert.equal(x.rolls().find((r) => r.id === manual.id).status, 'closed');
+  assert.equal(x.rolls().find((r) => r.scheduleId).endsAt, x.now() + 180000);
+  assert.equal(x.rolls().find((r) => r.id === manual.id).deletedAt, undefined, '手動點名零簽到仍照常記未到');
+
+  x.goto('2026-11-23', '10:00');
+  await x.start({ classIds: ['B'], durationSec: 1800 });
+  x.goto('2026-11-23', '10:20');
+  await x.run();
+  assert.equal((await x.list())[0].nextAt, at('2026-11-23', '10:10'), '剛好 10 分鐘還不略過');
+  x.tick(MIN);
+  await x.run();
+  const [row] = await x.list();
+  assert.equal(row.nextAt, at('2026-11-30', '10:10'));
+  assert.equal(row.lastResult.outcome, 'skipped');
+  assert.match(row.lastResult.reason, /另一場點名進行中/);
+  assert.equal(x.state().nextScheduleAt, row.nextAt);
+  assert(x.state().openSessionId, '進行中的點名不受影響');
+});
+
+test('排程：長時間沒有執行不會補開舊的，也不會連開', async () => {
+  const x = scheduled();
+  await x.save();
+  x.goto('2026-12-01', '08:00');
+  await x.run();
+  await x.run();
+  assert.equal(x.rolls().length, 0);
+  const [row] = await x.list();
+  assert.match(row.lastResult.reason, /超過原訂時間 10 分鐘/);
+  assert.equal(row.nextAt, at('2026-12-07', '10:10'));
+});
+
+test('排程：功能關閉、班級移除、封存時略過並記原因，不影響其他排程；課程刪除時清掉', async () => {
+  for (const [change, reason] of [
+    [(c) => (c.features.attendance = false), /點名功能已關閉/],
+    [(c) => (c.published.classIds = ['B']), /班級已不在/],
+    [(c) => (c.archived = true), /封存/],
+  ]) {
+    const x = scheduled();
+    const s = await x.save();
+    change(x.course());
+    x.goto('2026-11-16', '10:10');
+    await x.run();
+    const row = x.db.docs.get(`attendanceSchedules/${s.id}`);
+    assert.equal(x.rolls().length, 0);
+    assert.match(row.lastResult.reason, reason);
+    assert.equal(row.nextAt, at('2026-11-23', '10:10'));
+  }
+  const x = scheduled();
+  await x.save();
+  const b = await x.save({ classId: 'B' });
+  x.course().published.classIds = ['B'];
+  // 另一門課的排程課程已不存在
+  x.db.docs.set('attendanceSchedules/ffffffffffffffffffff', { ...b, id: 'ffffffffffffffffffff', courseId: 'GONE' });
+  x.goto('2026-11-16', '10:10');
+  await x.run();
+  assert.deepEqual(x.rolls().map((r) => r.classIds), [['B']], 'A 略過，B 照常開');
+  assert.equal(x.db.docs.has('attendanceSchedules/ffffffffffffffffffff'), false);
+});
+
+test('排程：單一排程出錯只影響自己，其他照常開啟，並讓排程函式回報失敗', async () => {
+  const x = scheduled();
+  const s = await x.save();
+  x.db.docs.set('attendanceSchedules/eeeeeeeeeeeeeeeeeeee', { ...s, id: 'eeeeeeeeeeeeeeeeeeee', courseId: 'BAD' });
+  x.db.docs.set('courses/BAD', { ...structuredClone(x.course()), published: { classIds: 5 } });
+  x.goto('2026-11-16', '10:10');
+  await assert.rejects(x.run(), /下一分鐘會重試/);
+  assert.equal(x.rolls().filter((r) => r.scheduleId === s.id).length, 1);
+});
+
+test('排程：零簽到不記未到、不進通知與出席；可復原；復原後照手動規則', async () => {
+  const x = scheduled();
+  await x.notifyCfg();
+  await x.save();
+  x.goto('2026-11-16', '10:10');
+  await x.run();
+  const [{ id }] = x.rolls();
+  x.tick(4 * MIN);
+  assert.deepEqual((await live(x)).session, null);
+  const roll = x.rolls()[0];
+  assert.deepEqual([roll.status, roll.deletedBy, roll.deletedReason], ['closed', 'system', A.UNATTENDED_REASON]);
+  assert.equal([...x.db.docs.keys()].filter((k) => k.includes(`${id}/records/`)).length, 0, '沒有寫任何未到');
+  assert.deepEqual((await x.call('attendanceMine', {}, x.student(1))).rows, []);
+  const drafts = await x.call('attendanceNotifyDrafts', { classId: 'A' });
+  assert.deepEqual([drafts.student.length, drafts.digest.length, drafts.unconfirmedToday.length], [0, 0, 0]);
+  const view = await x.call('attendanceSessions', { classId: 'A' });
+  assert.deepEqual([view.sessions.length, view.stats.pendingConfirm, view.deleted[0].id], [0, 0, id]);
+  await assert.rejects(x.call('attendanceReopen', { sessionId: id, minutes: 3 }), /找不到/);
+  const log = (await x.call('attendanceAuditLog', { sessionId: id })).rows;
+  assert.deepEqual([log[0].action, log[0].byName], ['delete', '系統']);
+
+  await x.call('attendanceRestoreSession', { sessionId: id });
+  const restored = (await x.call('attendanceSessions', { classId: 'A' })).sessions[0];
+  assert.deepEqual(restored.counts, { present: 0, absent: 5 }, '教師復原＝承認這次點名，照常記未到');
+  await x.call('attendanceReopen', { sessionId: id, minutes: 1 });
+  x.tick(2 * MIN);
+  const after = (await x.call('attendanceSessions', { classId: 'A' })).sessions[0];
+  assert.deepEqual([after.id, after.counts.absent], [id, 5], '復原再開放後仍無人簽到，不再自動移除');
+});
+
+test('排程：有人簽到時其餘照常記未到；手動提早結束同規則；再開放保留', async () => {
+  const x = scheduled();
+  await x.save();
+  x.goto('2026-11-16', '10:10');
+  await x.run();
+  await x.signIn(1);
+  x.tick(4 * MIN);
+  let [s] = (await x.call('attendanceSessions', { classId: 'A' })).sessions;
+  assert.deepEqual([s.counts, s.scheduled], [{ present: 1, absent: 4 }, true]);
+  await x.call('attendanceReopen', { sessionId: s.id, minutes: 2 });
+  await x.call('attendanceControl', { action: 'end' });
+  [s] = (await x.call('attendanceSessions', { classId: 'A' })).sessions;
+  assert.deepEqual(s.counts, { present: 1, absent: 4 });
+  x.goto('2026-11-23', '10:10');
+  await x.run();
+  const ended = await x.call('attendanceControl', { action: 'end' });
+  assert.equal(ended.session.deletedReason, A.UNATTENDED_REASON, '零簽到提早結束也不記未到');
+});
+
+test('排程：手動點名與試簽零簽到的行為不變', async () => {
+  const x = scheduled();
+  await x.save();
+  const trial = await x.start({ trial: true });
+  await x.call('attendanceControl', { action: 'end' });
+  assert.equal(x.rolls().find((r) => r.id === trial.id).deletedAt, undefined);
+  await x.start();
+  await x.call('attendanceControl', { action: 'extend' });
+  assert.equal(x.state().nextScheduleAt, at('2026-11-16', '10:10'), '開始與延長都保留排程時間');
+  await x.call('attendanceControl', { action: 'end' });
+  const [s] = (await x.call('attendanceSessions', { classId: 'A' })).sessions;
+  assert.deepEqual([s.counts, s.scheduled], [{ present: 0, absent: 5 }, undefined]);
+});
+
+test('排程：略過、復原、改時間、刪除；版本衝突；只有一次用完即結束', async () => {
+  const x = scheduled();
+  let s = await x.save({ skipDates: ['2026-11-16', '2026-11-17'] });
+  assert.deepEqual([s.skipDates, s.nextAt], [['2026-11-16'], at('2026-11-23', '10:10')], '不在排程內的日期不留');
+  x.goto('2026-11-16', '10:10');
+  await x.run();
+  assert.equal(x.rolls().length, 0, '略過的日期不開');
+  const edit = (over) => x.save({ scheduleId: s.id, rev: s.rev, skipDates: s.skipDates, ...over });
+  s = await edit({ skipDates: [], time: '14:00' });
+  assert.equal(s.nextAt, at('2026-11-16', '14:00'));
+  assert.equal(await x.reason(edit({ rev: 1 })), 'failed-precondition');
+  assert.equal(await x.reason(edit({ classId: 'B' })), 'not-found');
+  assert.equal(await x.reason(x.save({ scheduleId: '../x', rev: 1 })), 'invalid-argument');
+  assert.equal(await x.reason(x.call('attendanceScheduleDelete', { classId: 'B', scheduleId: s.id })), 'not-found');
+  await x.call('attendanceScheduleDelete', { classId: 'A', scheduleId: s.id });
+  assert.deepEqual([await x.list(), x.state().nextScheduleAt], [[], undefined]);
+  x.goto('2026-11-16', '14:00');
+  await x.run();
+  assert.equal(x.rolls().length, 0);
+
+  await x.save({ repeat: 'once', startDate: '2026-11-17', endDate: undefined, weekday: undefined });
+  x.goto('2026-11-17', '10:10');
+  await x.run();
+  assert.equal(x.rolls().length, 1);
+  assert.equal((await x.list())[0].nextAt, undefined);
+  assert.equal(x.state().nextScheduleAt, undefined);
+});
+
+test('排程：正在等待的那一次，不因為修改別的日期而漏掉', async () => {
+  const x = scheduled();
+  const s = await x.save();
+  x.goto('2026-11-16', '10:09');
+  await x.start({ classIds: ['B'], durationSec: 300 });
+  x.tick(2 * MIN);
+  const next = await x.save({ scheduleId: s.id, rev: s.rev, skipDates: ['2026-11-30'] });
+  assert.equal(next.nextAt, s.nextAt);
+});
+
+test('排程：學生與未登入者不能讀寫；輸入驗證；每班有上限', async () => {
+  const x = scheduled();
+  const s = await x.save();
+  for (const auth of [x.student(1), null])
+    for (const [name, data] of [
+      ['attendanceSchedules', { classId: 'A' }],
+      ['attendanceScheduleSave', weekly()],
+      ['attendanceScheduleDelete', { classId: 'A', scheduleId: s.id }],
+    ])
+      await assert.rejects(x.call(name, data, auth), name);
+  for (const bad of [
+    { classId: 'Z' }, { repeat: 'daily' }, { startDate: '2026-02-30' }, { endDate: '2026-11-15' },
+    { endDate: '2027-12-31' }, { weekday: 7 }, { time: '24:00' }, { durationSec: 5 }, { gps: true },
+    { startDate: '2026-11-17', endDate: '2026-11-20' }, { startDate: '2026-11-09', endDate: '2026-11-09' },
+  ])
+    assert.equal(await x.reason(x.save(bad)), 'invalid-argument', JSON.stringify(bad));
+  for (let i = 1; i < S.SCHEDULES_MAX; i++) await x.save();
+  assert.equal(await x.reason(x.save()), 'failed-precondition');
+  assert.equal((await x.save({ classId: 'B' })).classId, 'B');
 });

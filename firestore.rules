@@ -16,6 +16,8 @@ service cloud.firestore {
     match /courses/{courseId}/attendanceMail/{document=**} { allow read, write: if false; }
     match /courses/{courseId}/attendanceConfig/{document=**} { allow read, write: if false; }
     match /courses/{courseId}/attendanceGroups/{document=**} { allow read, write: if false; }
+    // 排程點名：頂層集合，同樣只經由 callable 與排程函式讀寫。
+    match /attendanceSchedules/{document=**} { allow read, write: if false; }
     function quizTeacher(courseId) {
       let course = get(/databases/$(database)/documents/courses/$(courseId)).data;
       return request.auth != null && request.auth.token.teacher == true

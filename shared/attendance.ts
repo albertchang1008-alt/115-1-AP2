@@ -42,6 +42,8 @@ export type AttendanceSession = {
   deletedAt?: number;
   deletedBy?: string;
   deletedReason?: string;
+  /** 由哪個排程開啟；手動開的點名沒有這個欄位。 */
+  scheduleId?: string;
 };
 export type AttendanceRecord = {
   email: string;
@@ -119,7 +121,7 @@ export function sessionExpired(s: Pick<AttendanceSession, 'status' | 'endsAt'>, 
   return s.status === 'open' && now > s.endsAt + ATTENDANCE_GRACE_MS;
 }
 
-function intIn(v: unknown, range: { min: number; max: number; default?: number }, name: string) {
+export function intIn(v: unknown, range: { min: number; max: number; default?: number }, name: string) {
   if (v === undefined && range.default !== undefined) return range.default;
   if (typeof v !== 'number' || !Number.isInteger(v) || v < range.min || v > range.max)
     throw new Error(`${name}需為 ${range.min}–${range.max} 的整數`);
@@ -513,6 +515,11 @@ export function pendingNotificationCount(drafts: {
 export const ATTENDANCE_REOPEN_MAX_MIN = 30;
 export function validReopenMinutes(v: unknown): v is number {
   return Number.isInteger(v) && (v as number) >= 1 && (v as number) <= ATTENDANCE_REOPEN_MAX_MIN;
+}
+export const UNATTENDED_REASON = '排程開啟後沒有任何人簽到，視為沒有實際點名，系統未列入紀錄';
+/** 排程開的點名若沒人簽到就不算數；教師再開放過的節次已由教師接手，照一般規則記未到。 */
+export function discardIfEmpty(s: Pick<AttendanceSession, 'kind' | 'scheduleId' | 'reopenCount'>) {
+  return s.kind === 'roll' && !!s.scheduleId && !s.reopenCount;
 }
 /** 只有今天、已結束的正式點名節次可以再開放（已確認者會撤銷確認）。 */
 export function canReopenSession(
