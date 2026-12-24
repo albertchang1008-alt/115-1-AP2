@@ -13,15 +13,16 @@ import { createPlatformQuizHandlers, preparedQuiz, assertQuizClassSeparation } f
 import { createExamCenterHandlers } from './examCenter';
 import { platformScoreDistribution, quizSignalKey } from '../../shared/platformQuiz';
 import { reservedQuestionIds } from './assessments';
-import { readBankQuestions } from './bankReader';
+import { readBankQuestions, readSceneImage, sceneImageRef } from './bankReader';
 import { Question, Unit, chapterActivityKey, chapterName, forClass, isReviewUnit, unitVisibility, safeId, safeCode } from '../../shared/model';
 import {
   ZExamView, ZItem, ZParsed, ZBlock, ZResult, ZCounts, ZRosterInfo, LIMITS, CSV_FORMAT,
   eligibility, examCsv, matchExam, buildResults, examReport, compareSittings,
 } from '../../shared/zuvio';
 import {
-  importUnitId, importUnitTitle, isImportUnit, toBankQuestions, validateImportQuestions, type ImportQuestion,
+  importUnitId, importUnitTitle, isImportUnit, toBankQuestions, validateImportQuestions, validateSceneImages, type ImportQuestion, type SceneUpload,
 } from '../../shared/examImport';
+import type { Scene } from '../../shared/scene';
 import {
   MOOD_BY_CODE, MOOD_CODES, MOOD_QUESTION, MOOD_STUDENT_STATES, MOOD_SUBNOTE,
   analyzeExam, buildCareList, calcScorePercentage, classifyPreExamPractice,
@@ -137,7 +138,8 @@ export function createZuvioHandlers(
       if (!q) fail(`舊版題庫缺題：${it.questionId}`);
       if (guard.has(it.questionId)) masked.push(it.questionId);
       explanations[it.questionId] = q!.explanation || '';
-      return { ...it, text: q!.text, options: q!.options.map((o) => ({ id: o.id, text: o.text })), answer: b.answers.get(it.questionId)! };
+      const scene = (q as Question & { scene?: Scene }).scene;
+      return { ...it, text: q!.text, options: q!.options.map((o) => ({ id: o.id, text: o.text })), answer: b.answers.get(it.questionId)!, ...(scene ? { scene } : {}) };
     });
     const view: ZExamView = {
       title: e.title, score: e.score, items,
@@ -175,12 +177,13 @@ export function createZuvioHandlers(
 
   /** 匯入題目成卷：題目存成只屬於這份考卷的題庫版本，與考卷同一筆交易寫入；讀卷、批改、報表沿用既有流程。 */
   async function createImportedExam(courseId: string, examId: string, uid: string, input: {
-    title: string; score: number; classIds: string[]; questions: unknown; keepQuestionOrder: boolean; keepOptionOrder: boolean;
+    title: string; score: number; classIds: string[]; questions: unknown; keepQuestionOrder: boolean; keepOptionOrder: boolean; images: unknown;
   }) {
     let parsed: ImportQuestion[] = [];
-    try { parsed = validateImportQuestions(input.questions); } catch (e) { bad((e as Error).message); }
+    let uploads: SceneUpload[] = [];
+    try { parsed = validateImportQuestions(input.questions); uploads = validateSceneImages(input.images, parsed); } catch (e) { bad((e as Error).message); }
     const { title, score, classIds, keepQuestionOrder, keepOptionOrder } = input;
-    const questions = toBankQuestions(examId, parsed);
+    const questions = toBankQuestions(examId, parsed, new Map(uploads.map((u) => [u.scene, { id: sha(u.data).slice(0, 20), width: u.width, height: u.height }])));
     const unitId = importUnitId(examId);
     const version = sha(JSON.stringify(questions)).slice(0, 20);
     const items: ZItem[] = questions.map((q) => ({ questionId: q.id, unitId, version, optionOrder: q.options.map((o) => o.id) }));
@@ -188,6 +191,7 @@ export function createZuvioHandlers(
     const exam = {
       title, score, answerMode: 'platform', source: 'import', keepQuestionOrder, keepOptionOrder, classIds, items,
       csvFormat: CSV_FORMAT, createdAt: Date.now(), createdBy: uid, archived: false, sittings: [] as any[], contentSha256,
+      ...(uploads.length ? { sceneImages: uploads.map((u) => u.scene) } : {}),
     };
     const ref = examRef(courseId, examId);
     const bank = importBankRefs(courseId, items);
@@ -199,6 +203,7 @@ export function createZuvioHandlers(
         fail('考卷識別碼已被使用');
       }
       bank.chunks.forEach((chunk, i) => tx.set(chunk, { questions: questions.slice(i * IMPORT_CHUNK, (i + 1) * IMPORT_CHUNK) }));
+      for (const u of uploads) tx.set(sceneImageRef(db, courseId, items[0], u.scene), { data: u.data });
       tx.set(bank.root, {
         courseId, unitId, version, chunks: bank.chunks.map((_, i) => String(i)), count: questions.length, examId,
         questionOptions: Object.fromEntries(questions.map((q) => [q.id, q.options.map((o) => o.id)])),
@@ -212,7 +217,7 @@ export function createZuvioHandlers(
 
   const zuvioCreateExam = onCall('zuvioCreateExam', options, async (req) => {
     const { p, c, courseId } = await teacher(req);
-    obj(req.data, ['courseId', 'examId', 'title', 'score', 'classIds', 'items', 'answerMode', 'questions', 'keepQuestionOrder', 'keepOptionOrder'], '考卷');
+    obj(req.data, ['courseId', 'examId', 'title', 'score', 'classIds', 'items', 'answerMode', 'questions', 'keepQuestionOrder', 'keepOptionOrder', 'images'], '考卷');
     const answerMode = req.data.answerMode ?? 'zuvio';
     if (answerMode !== 'zuvio' && answerMode !== 'platform') bad('作答方式無效');
     const examId = examIdOf(req.data.examId);
@@ -232,10 +237,11 @@ export function createZuvioHandlers(
       for (const k of ['keepQuestionOrder', 'keepOptionOrder']) if (req.data[k] !== undefined && typeof req.data[k] !== 'boolean') bad('題目順序設定格式錯誤');
       return createImportedExam(courseId, examId, p.uid, {
         title, score, classIds: [...classIds], questions: req.data.questions,
-        keepQuestionOrder: req.data.keepQuestionOrder === true, keepOptionOrder: req.data.keepOptionOrder === true,
+        keepQuestionOrder: req.data.keepQuestionOrder === true, keepOptionOrder: req.data.keepOptionOrder === true, images: req.data.images,
       });
     }
     if (req.data.keepQuestionOrder !== undefined || req.data.keepOptionOrder !== undefined) bad('只有匯入題目的考卷可以指定題目順序');
+    if (req.data.images !== undefined) bad('只有匯入題目的考卷可以加入圖片');
     const raw = req.data.items;
     if (!Array.isArray(raw) || !raw.length || raw.length > LIMITS.blocks) bad(`題數需為 1–${LIMITS.blocks}`);
     const units = new Map(publishedUnits(c).map((u) => [u.id, u]));
@@ -327,6 +333,17 @@ export function createZuvioHandlers(
       if (sha(csv) !== e.csvSha256) fail('重建的 CSV 與建立時不同，已停止下載，請聯絡開發者');
     }
     return { summary: summary(id, e), view: maskView(view, masked), csv, classIds: e.classIds, masked: masked.length };
+  });
+
+  const zuvioExamImage = onCall('zuvioExamImage', options, async (req) => {
+    const { courseId } = await teacher(req);
+    obj(req.data, ['courseId', 'examId', 'image'], '請求');
+    const snap = await examRef(courseId, examIdOf(req.data.examId)).get();
+    if (!snap.exists) fail('找不到考卷');
+    const { view } = await buildView(courseId, snap.data()!, new Set());
+    const item = view.items.find((it) => it.scene?.image && it.scene.image.id === req.data.image);
+    if (!item) fail('找不到這張圖片');
+    return readSceneImage(db, courseId, item!, item!.scene!.group);
   });
 
   const zuvioArchiveExam = onCall('zuvioArchiveExam', options, async (req) => {
@@ -916,7 +933,8 @@ export function createZuvioHandlers(
       }
       if (isImportUnit(e.items?.[0]?.unitId || '')) {
         const bank = importBankRefs(courseId, e.items);
-        for (const doc of [...bank.chunks, bank.grading, bank.root]) tx.delete(doc);
+        const images = (e.sceneImages || []).map((group: number) => sceneImageRef(db, courseId, e.items[0], group));
+        for (const doc of [...bank.chunks, ...images, bank.grading, bank.root]) tx.delete(doc);
       }
       tx.delete(ref);
       tx.create(db.collection(`courses/${courseId}/zuvioCleanupLog`).doc(), {
@@ -2186,6 +2204,7 @@ export function createZuvioHandlers(
     zuvioListExams,
     zuvioClassDirectory,
     zuvioGetExam,
+    zuvioExamImage,
     zuvioArchiveExam,
     zuvioCreateSitting,
     zuvioIssueBatchToken,
