@@ -176,7 +176,7 @@ export async function verifyCompletionBoard(out = '') {
     await layout('學生明細', true);
     // 遮名時按「查看」也不出現姓名與學號。
     await matrix.getByRole('button', { name: '查看', exact: true }).first().click();
-    await page.getByRole('heading', { name: '陳O宥', exact: true }).waitFor();
+    await page.getByRole('heading', { name: '王O明', exact: true }).waitFor();
     assert.equal(/王小明|999010001/.test(await page.evaluate(() => document.body.outerHTML)), false, '個人視窗跟著遮名');
     await button('關閉').click();
     await page.getByLabel('顯示姓名', { exact: true }).check();
