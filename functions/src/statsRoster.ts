@@ -1,4 +1,4 @@
-import type { Firestore } from 'firebase-admin/firestore';
+import { Timestamp, type Firestore } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
 import { createHash } from 'node:crypto';
 import type { IntegrityStudent } from '../../shared/answerIntegrity';
@@ -6,9 +6,33 @@ export const statsHash = (v: unknown) =>
   createHash('sha256').update(JSON.stringify(v)).digest('hex');
 export const rosterCacheRef = (db: Firestore, cid: string, cl: string) =>
   db.doc(`courses/${cid}/statsPrivate/roster_${encodeURIComponent(cl)}`);
-/** 依信箱查帳號；30 個一組。 */
+/** 帳號對應的查詢界線往前重疊，吸收伺服器時間與實際提交的落差。 */
+const ACCOUNT_OVERLAP_MS = 2 * 60000;
+/** 逐課名冊有自己的版本，不需每日重建；七天只是保險。舊版名冊沒有逐課版本，維持一天。 */
+const CACHE_MS = { course: 7 * 86400000, legacy: 86400000 };
+const MAX_ATTEMPTS = 3;
+const millis = (t: any): number => (typeof t?.toMillis === 'function' ? t.toMillis() : Number(t) || 0);
+
+/** 查某時間以後對應有變的帳號。各班界線通常只差幾秒，往前多查一分鐘即可共用；較早的班級另查一次。 */
+export function accountChangesReader(db: Firestore) {
+  const queries: { from: number; result: Promise<FirebaseFirestore.QuerySnapshot> }[] = [];
+  return async (from: number) => {
+    const shared = queries.find((q) => q.from <= from);
+    if (shared) return { snap: await shared.result, reads: 0 };
+    const start = from - 60000,
+      result = db
+        .collection('profiles')
+        .where('accountChangedAt', '>=', Timestamp.fromMillis(start))
+        .limit(2001)
+        .get();
+    queries.push({ from: start, result });
+    const snap = await result;
+    return { snap, reads: Math.max(1, snap.size) };
+  };
+}
+/** 依信箱查帳號；30 個一組。同一信箱有多個帳號時（重建 Google 帳號），採最近對應的一個。 */
 async function accountsByEmail(db: Firestore, emails: string[]) {
-  const byEmail = new Map<string, string>();
+  const best = new Map<string, { uid: string; at: number }>();
   let reads = 0;
   for (let i = 0; i < emails.length; i += 30) {
     const ps = await db
@@ -16,16 +40,36 @@ async function accountsByEmail(db: Firestore, emails: string[]) {
       .where('email', 'in', emails.slice(i, i + 30))
       .limit(2001)
       .get();
-    reads += ps.size;
+    reads += Math.max(1, ps.size);
     if (ps.size > 2000) throw new HttpsError('resource-exhausted', '帳號對應過多');
-    for (const p of ps.docs) byEmail.set(p.data().email, p.id);
+    for (const p of ps.docs) {
+      const { email, accountChangedAt } = p.data(),
+        at = millis(accountChangedAt),
+        old = best.get(email);
+      if (!old || at > old.at || (at === old.at && p.id > old.uid)) best.set(email, { uid: p.id, at });
+    }
   }
-  return { byEmail, reads };
+  return { byEmail: new Map([...best].map(([email, x]) => [email, x.uid])), reads };
 }
 const withAccount = (rows: IntegrityStudent[]) =>
   [
     ...new Map(rows.filter((s) => s.uid).map((s) => [s.uid, s] as const)).values(),
   ] as IntegrityStudent[];
+
+export interface RosterOptions {
+  /** 一次處理多班時共用同一次 sync/status 讀取（只有舊版名冊需要）。 */
+  syncStatus?: Promise<{ data(): any }>;
+  /** 一次處理多班時共用同一次帳號變動查詢（accountChangesReader）。 */
+  accountChanges?: ReturnType<typeof accountChangesReader>;
+  /** 過了這個時間就不再寫入。 */
+  until?: number;
+  /** 單班名冊筆數上限。 */
+  limit?: number;
+}
+/**
+ * 班級名冊與帳號對應。快取以名冊版本判斷是否有效；帳號對應另靠 profiles.accountChangedAt
+ * 補讀，已對應的學生換帳號或換信箱也會更新。快取只在版本沒被別人改過時才寫入，較舊的結果不會蓋掉較新的。
+ */
 export async function statsRoster(
   db: Firestore,
   query: (id: string, c: any) => any,
@@ -34,104 +78,173 @@ export async function statsRoster(
   cl: string,
   refresh = false,
   writeCache = true,
-  /** 一次處理多班時共用同一次 sync/status 讀取。 */
-  syncStatus?: Promise<{ data(): any }>,
-) {
-  const ref = rosterCacheRef(db, cid, cl),
-    cache = await ref.get(),
-    sync = await (syncStatus || db.doc('sync/status').get()),
-    baseReads = syncStatus ? 1 : 2;
-  const stamp = statsHash([
-    c.rosterVersion || 1,
-    c.rosterUpdatedAt || 0,
-    sync.data()?.lastRosterSyncedAt || 0,
-  ]);
-  const cached = cache.data();
+  options: RosterOptions = {},
+  attempt = 1,
+): Promise<{
+  students: IntegrityStudent[];
+  rows: IntegrityStudent[];
+  emailToUid: Record<string, string>;
+  rosterCount: number;
+  enabledCount: number;
+  reads: number;
+  cache: boolean;
+  rosterKey: string;
+  /** 這份結果對應的快取版本；-1 表示沒有存成。 */
+  revision: number;
+}> {
+  const { syncStatus, until = Infinity, limit = 2000 } = options,
+    started = Date.now(),
+    ref = rosterCacheRef(db, cid, cl),
+    snap = await ref.get(),
+    cached = snap.data(),
+    revision = Number(cached?.revision) || 0,
+    legacy = c.rosterVersion !== 2,
+    sync = legacy ? await (syncStatus || db.doc('sync/status').get()) : undefined,
+    // 界線取讀快取的時間，早於之後查帳號的時間。
+    accountsAt = snap.readTime ? millis(snap.readTime) : started;
+  let reads = 1 + (legacy && !syncStatus ? 1 : 0);
+  const stamp = statsHash(
+    legacy
+      ? [c.rosterVersion || 1, c.rosterUpdatedAt || 0, sync!.data()?.lastRosterSyncedAt || 0]
+      : [2, c.rosterUpdatedAt || 0],
+  );
+
+  /** 回傳 true 已存；false 表示期間有人先存。 */
+  const save = (next: Record<string, unknown>) =>
+    db.runTransaction(async (tx) => {
+      const current = (await tx.get(ref)).data();
+      if (Date.now() >= until) throw Error('deadline');
+      if ((Number(current?.revision) || 0) !== revision) return false;
+      tx.set(ref, { ...next, revision: revision + 1, updatedAt: Date.now() });
+      return true;
+    });
+  /** 存不進去就用別人剛存的版本重來，不沿用自己較舊的對應。 */
+  const again = async () => {
+    const builtAt = Number((await ref.get()).data()?.builtAt) || 0;
+    // 別人存的版本是在這次開始之後才讀名冊的，重算可直接沿用。
+    return statsRoster(
+      db, query, cid, c, cl, refresh && builtAt < started, writeCache, { ...options, accountChanges: undefined }, attempt + 1,
+    );
+  };
+
   if (
     !refresh &&
     cached?.stamp === stamp &&
     cached.expiresAt > Date.now() &&
-    // 1.20.1 以前的快取沒有逐列信箱，重建一次即補上。
-    Array.isArray(cached.emails)
+    // 1.20.1 以前的快取沒有逐列信箱與帳號界線，重建一次即補上。
+    Array.isArray(cached.emails) &&
+    Number.isFinite(cached.accountsAt)
   ) {
-    let rows = (cached.rows || []) as IntegrityStudent[],
-      emailToUid = (cached.emailToUid || {}) as Record<string, string>,
-      reads = baseReads;
-    const emails = cached.emails as string[],
-      pending = [...new Set(emails.filter((email, i) => email && !rows[i]?.uid))];
-    if (pending.length) {
-      // 只補查還沒對應到帳號的學生，不因一人未登入就重讀全班名冊與帳號。
-      const found = await accountsByEmail(db, pending);
-      reads += Math.max(Math.ceil(pending.length / 30), found.reads);
-      if (found.byEmail.size) {
-        rows = rows.map((r, i) => (r.uid ? r : { ...r, uid: found.byEmail.get(emails[i]) || '' }));
-        emailToUid = { ...emailToUid, ...Object.fromEntries(found.byEmail) };
-        if (writeCache)
-          await ref.set({
-            ...cached,
-            rows,
-            students: withAccount(rows),
-            emailToUid,
-            unresolvedCount: rows.filter((r) => !r.uid).length,
-            updatedAt: Date.now(),
-          });
+    const old = (cached.rows || []) as IntegrityStudent[],
+      emails = cached.emails as string[],
+      own = (cached.ownUids || []) as string[],
+      from = cached.accountsAt - ACCOUNT_OVERLAP_MS,
+      { snap: changes, reads: changeReads } = await (options.accountChanges || accountChangesReader(db))(from);
+    reads += changeReads;
+    if (changes.size <= 2000) {
+      const members = new Set(emails),
+        lookup = new Set(emails.filter((email, i) => email && !old[i]?.uid));
+      for (const d of changes.docs) {
+        const email = d.data().email;
+        if (members.has(email)) lookup.add(email);
+        old.forEach((r, i) => {
+          if (r.uid === d.id && emails[i] && emails[i] !== email) lookup.add(emails[i]);
+        });
       }
+      let rows = old,
+        emailToUid = (cached.emailToUid || {}) as Record<string, string>;
+      if (lookup.size) {
+        const found = await accountsByEmail(db, [...lookup]);
+        reads += found.reads;
+        rows = old.map((r, i) =>
+          lookup.has(emails[i]) ? { ...r, uid: found.byEmail.get(emails[i]) || own[i] || '' } : r,
+        );
+        emailToUid = { ...emailToUid };
+        rows.forEach((r, i) => {
+          if (lookup.has(emails[i])) emailToUid[emails[i]] = r.uid;
+        });
+      }
+      const changed = rows.some((r, i) => r.uid !== old[i].uid),
+        // 查到的變動都過了重疊時間才推進界線，之後不再重讀；仍在重疊時間內先不寫。
+        advance = changes.docs.some((d) => {
+          const at = millis(d.data().accountChangedAt);
+          return at >= from && at < accountsAt - ACCOUNT_OVERLAP_MS;
+        });
+      let saved = revision;
+      if (writeCache && (changed || advance)) {
+        const ok = await save({
+          ...cached,
+          rows,
+          students: withAccount(rows),
+          emailToUid,
+          unresolvedCount: rows.filter((r) => !r.uid).length,
+          accountsAt,
+        });
+        if (!ok && attempt < MAX_ATTEMPTS) return again();
+        saved = ok ? revision + 1 : -1;
+      }
+      return {
+        students: withAccount(rows),
+        reads,
+        cache: true,
+        rosterCount: cached.rosterCount,
+        enabledCount: cached.enabledCount,
+        emailToUid,
+        rows,
+        rosterKey: rosterKey(rows, emails),
+        revision: saved,
+      };
     }
-    return {
-      students: withAccount(rows),
-      reads,
-      cache: true,
-      rosterCount: cached.rosterCount,
-      enabledCount: cached.enabledCount,
-      emailToUid,
-      rows,
-      rosterKey: rosterKey(rows, emails),
-    };
   }
-  const snap = await query(cid, c).where('classId', '==', cl).limit(2001).get();
-  if (snap.size > 2000) throw new HttpsError('resource-exhausted', '名冊超過統計上限');
-  const members = snap.docs
+  const list = await query(cid, c).where('classId', '==', cl).limit(limit + 1).get();
+  if (list.size > limit) throw new HttpsError('resource-exhausted', '名冊超過統計上限');
+  const members = list.docs
       .map((d: any) => d.data())
       .filter((r: any) => r.enabled === true && !r.test),
     emails = members.map((r: any) => String(r.email || '')) as string[],
-    found = await accountsByEmail(db, [...new Set(emails.filter(Boolean))]),
-    byEmail = found.byEmail,
-    reads = baseReads + snap.size + found.reads;
-  const rows: IntegrityStudent[] = members.map((r: any) => ({
-    uid: byEmail.get(r.email) || r.uid || '',
+    ownUids = members.map((r: any) => String(r.uid || '')) as string[],
+    found = await accountsByEmail(db, [...new Set(emails.filter(Boolean))]);
+  reads += list.size + found.reads;
+  const rows: IntegrityStudent[] = members.map((r: any, i: number) => ({
+    uid: found.byEmail.get(emails[i]) || ownUids[i],
     name: String(r.name || r.studentId || '未命名'),
     studentId: String(r.studentId || ''),
     classId: cl,
   }));
   const students = withAccount(rows);
   const emailToUid = Object.fromEntries(
-    members
-      .filter((r: any) => r.email)
-      .map((r: any) => [r.email, byEmail.get(r.email) || r.uid || '']),
-  );
-  if (writeCache)
-    await ref.set({
+    rows.flatMap((r, i) => (emails[i] ? [[emails[i], r.uid]] : [])),
+  ) as Record<string, string>;
+  let saved = revision;
+  if (writeCache) {
+    const ok = await save({
       schema: 1,
       stamp,
       students,
       rows,
       emails,
+      ownUids,
       emailToUid,
-      unresolvedCount: members.filter((r: any) => !(byEmail.get(r.email) || r.uid)).length,
-      rosterCount: snap.size,
+      unresolvedCount: rows.filter((r) => !r.uid).length,
+      rosterCount: list.size,
       enabledCount: members.length,
-      expiresAt: Date.now() + 86400000,
-      updatedAt: Date.now(),
+      accountsAt,
+      builtAt: started,
+      expiresAt: Date.now() + (legacy ? CACHE_MS.legacy : CACHE_MS.course),
     });
+    if (!ok && attempt < MAX_ATTEMPTS) return again();
+    saved = ok ? revision + 1 : -1;
+  }
   return {
     students,
     reads,
     cache: false,
-    rosterCount: snap.size,
+    rosterCount: list.size,
     enabledCount: members.length,
     emailToUid,
     rows,
     rosterKey: rosterKey(rows, emails),
+    revision: saved,
   };
 }
 /** 名冊身分（學號＋信箱）的指紋：新增、停用、轉班、換信箱都會改變，首次登入不會。 */

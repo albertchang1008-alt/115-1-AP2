@@ -1,5 +1,5 @@
 import { classifyAttemptIntegrity, isTestClass } from '../shared/answerIntegrity';
-import { boardTotal, rowsSummary } from '../shared/completionBase';
+import { packBoard, rowsSummary } from '../shared/completionBase';
 import { withoutDisabledActivities } from '../shared/features';
 import { courseRevision, assertExpectedRevision } from '../shared/courseDraft';
 import { initializeApp } from 'firebase/app';
@@ -377,11 +377,10 @@ export function memoryApi(initial = sampleCourse(), bank: Question[] = sampleQue
             classId, status: 'ok' as const, updatedAt: Date.now(), duplicateAccounts: 0,
             summary: rowsSummary(course, classId, roster.filter((r) => r.classId === classId).map(() => ({ progress: emptyProgress() }))),
           }));
-          result = {
+          result = packBoard({
             chapters: orderedChapters(course).map(({ name, chapter }) => ({ name, title: chapter.title || name })),
-            classes, total: only ? null : boardTotal(classes.map((x) => x.summary)), incomplete: false,
-            testClasses: course.classIds.filter(isTestClass),
-          };
+            classes, incomplete: false, testClasses: course.classIds.filter(isTestClass),
+          }, !only);
           break;
         }
         case 'updateReports':

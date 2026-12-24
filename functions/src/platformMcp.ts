@@ -30,17 +30,19 @@ export function createPlatformHandlers(
       return {course:projectCourse({...c.draft,features:c.features || c.draft.features || {}}),revision:courseRevision(c)};
     }),
     getCompletionSummary:onCall('getCompletionSummary', options,async req => {
-      const {c} = await access(req,req.data.courseId,true);
+      const {p,c} = await access(req,req.data.courseId,true);
       const classId = req.data.classId;
       if (!c.published || typeof classId !== 'string' || !c.published.classIds.includes(classId)) throw new HttpsError('failed-precondition','班級不存在或課程未發布');
       // 純讀：與看板同一套計算，但不存回底，也不寫名冊快取。範圍沿用全部已發布單元（含已考完）。
-      const [board] = await computeBoards(db,rosterQuery,req.data.courseId,c,[classId],{write:false});
-      if (board.status !== 'ok') throw new HttpsError('unavailable','完成度暫時無法計算，請稍後再試');
-      const s = boardSummary(board.published,classId,board.base!,'all');
+      const {results:[board],published,consistent} = await computeBoards(db,rosterQuery,req.data.courseId,c,published => published.classIds.filter(id => id === classId),{write:false,uid:p.uid});
+      // 名冊超過上限重試也沒有用，保留原本的錯誤代碼。
+      if (board?.error instanceof HttpsError && board.error.code === 'resource-exhausted') throw board.error;
+      if (board?.status !== 'ok' || !consistent) throw new HttpsError('unavailable','完成度暫時無法計算，請稍後再試');
+      const s = boardSummary(published,classId,board.base!,'all');
       return {
         students:board.rosterCount!,enabledStudents:s.count,completedStudents:s.allDone,
         completedRequiredChapters:s.doneSum,requiredChapterOpportunities:s.totalSum,
-        chapters:orderedChapters(completionBoardCourse(board.published,classId)).map(({name}) => {
+        chapters:orderedChapters(completionBoardCourse(published,classId)).map(({name}) => {
           const eligible = board.eligible!.includes(name);
           return {chapterId:name,completed:eligible ? s.rates[name].done : 0,opportunities:eligible ? s.count : 0};
         }),

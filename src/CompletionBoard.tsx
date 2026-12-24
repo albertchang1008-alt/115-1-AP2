@@ -31,7 +31,7 @@ import {
   saveBoardPreferences,
   statusMatrix,
 } from '../shared/completionBoard';
-import { rowsSummary, type BoardResponse, type BoardSummary } from '../shared/completionBase';
+import { rowsSummary, unpackBoard, type BoardPayload, type BoardResponse, type BoardSummary } from '../shared/completionBase';
 import { answerReminders, reminderText, type Reminder } from '../shared/completionDetail';
 import { integrityReasonText } from '../shared/answerIntegrity';
 import { CompletionActivity } from './CompletionActivity';
@@ -435,7 +435,7 @@ export default function CompletionBoard({
     setBoardBusy(true);
     setBoardError('');
     try {
-      const result = await api.call<BoardResponse>('getCompletionBoard', { courseId: course.id });
+      const result = unpackBoard(await api.call<BoardPayload>('getCompletionBoard', { courseId: course.id }));
       if (ticket === boardRequest.current) setBoard(result);
     } catch (e) {
       if (ticket === boardRequest.current) setBoardError((e as Error).message);
@@ -454,7 +454,7 @@ export default function CompletionBoard({
     try {
       if (rebuild) {
         setLoading('重算本班完成度…');
-        const r = await api.call<BoardResponse>('getCompletionBoard', {
+        const r = await api.call<BoardPayload>('getCompletionBoard', {
           courseId: course.id,
           classId,
           rebuild: true,
@@ -546,7 +546,7 @@ export default function CompletionBoard({
       全部完成: allDoneText(s),
       平均完成: averageText(s),
       ...Object.fromEntries(
-        columns.map(({ name, title }) => [title + (optional(name) ? '（選看）' : ''), rateText(s?.rates[name])]),
+        columns.map(({ name, title }) => [title + (optional(name) ? '（選看）' : ''), rateText(s?.rates[name]) + (!optional(name) && s?.rates[name]?.required === false ? '（選看）' : '')]),
       ),
       資料時間: at,
     });
@@ -767,6 +767,9 @@ export default function CompletionBoard({
                           {columns.map(({ name }) => (
                             <td key={name} style={id ? rateStyle(summary.rates[name]) : undefined}>
                               {rateText(summary.rates[name])}
+                              {!optional(name) && summary.rates[name]?.required === false && (
+                                <small className="block">選看</small>
+                              )}
                             </td>
                           ))}
                         </>
@@ -802,7 +805,9 @@ export default function CompletionBoard({
                         <div key={name} className="completion-card-row">
                           <dt>
                             {title}
-                            {optional(name) && <small className="muted">（選看）</small>}
+                            {(optional(name) || summary.rates[name]?.required === false) && (
+                              <small className="muted">（選看）</small>
+                            )}
                           </dt>
                           <dd>{rateText(summary.rates[name])}</dd>
                         </div>

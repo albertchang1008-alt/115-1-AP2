@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { boardChapters, boardCodes, boardConditions, boardSummary, boardTotal, duplicateAccounts, type BoardStates } from '../shared/completionBase';
+import { boardChapters, boardCodes, boardConditions, boardSummary, boardTotal, duplicateAccounts, packBoard, unpackBoard, type BoardStates } from '../shared/completionBase';
 import { chapterCellState, classCompletionSummary, completionBoardCourse, withoutArchivedChapters } from '../shared/completionBoard';
 import { withoutTiming } from '../shared/timingStats';
 import { withoutDisabledActivities } from '../shared/features';
@@ -120,6 +120,43 @@ test('零分母：沒有學生或沒有應完成單元回 null；總計只以有
   assert.deepEqual([total.count, total.doneSum, total.totalSum, total.averageDone, total.requiredTotal], [3, 1, 4, 0.5, 2]);
   assert.deepEqual([total.rates.甲.done, total.rates.甲.total, total.rates.丙.total], [1, 2, 3]);
   assert.equal(boardTotal([b]).averageDone, null);
+});
+test('同一單元有的班必做、有的班選看：完成率只算必做班；沒有可完成項目的單元不列完成率', () => {
+  const c = change((x) => {
+    x.classUnits = {};
+    x.chapterOverrides = { B: { 甲: { required: false } } } as any;
+    x.chapters!.空 = chapter('空');
+    x.chapters!.空.required = false;
+  });
+  const done = { units: { u1: { best: 90 }, u2: { best: 90 } }, activities: { 'chapter:甲_a1': { completed: true } } } as unknown as Progress;
+  const a = boardSummary(c, 'A', build(c, 'A', [done])), b = boardSummary(c, 'B', build(c, 'B', [emptyProgress()]));
+  assert.deepEqual([a.rates.甲.required, b.rates.甲.required], [true, false]);
+  const total = boardTotal([b, a]);
+  assert.deepEqual([total.rates.甲.done, total.rates.甲.total, total.rates.甲.percent, total.rates.甲.required], [1, 1, 100, true]);
+  for (const s of [a, b, total]) if (s.rates.空) assert.deepEqual([s.rates.空.percent, s.rates.空.total], [null, 0]);
+  const none = structuredClone(c);
+  none.chapters!.甲.required = false;
+  const only = boardTotal([boardSummary(none, 'A', build(none, 'A', [done])), boardSummary(none, 'B', build(none, 'B', [emptyProgress()]))]);
+  assert.deepEqual([only.rates.甲.done, only.rates.甲.total, only.rates.甲.required], [1, 2, false], '全部選看時以選看人數計算');
+});
+test('回應的短格式展開後與原摘要相同；四班 120 個單元不超過 32 KiB', () => {
+  const names = Array.from({ length: 120 }, (_, i) => '第' + i + '單元名稱範例');
+  const c: Course = { ...base(), classIds: ['A', 'B', 'C', 'D'], units: names.map((n, i) => unit('u' + i, n)), chapterOrder: names,
+    chapters: Object.fromEntries(names.map((n, i) => [n, { ...chapter(n), required: i % 9 !== 0, dueAt: `2026-12-${String(1 + (i % 28)).padStart(2, '0')}T23:59` }])),
+    classUnits: { D: names.slice(0, 50).map((_, i) => 'u' + i) }, chapterOverrides: { B: { [names[3]]: { dueAt: '' } } } as any };
+  const classes = [['A', 54], ['B', 35], ['C', 55], ['D', 1]].map(([id, n]) => ({
+    classId: String(id), status: 'ok' as const, updatedAt: 1798082093681, duplicateAccounts: 0,
+    summary: boardSummary(c, String(id), build(c, String(id), Array.from({ length: Number(n) }, (_, i) => ({ units: { ['u' + i]: { best: 100 } }, activities: {} }) as unknown as Progress))),
+  }));
+  const chapters = names.map((name) => ({ name, title: name }));
+  const payload = packBoard({ chapters, classes, incomplete: false, testClasses: ['test'] }, true), size = Buffer.byteLength(JSON.stringify(payload));
+  assert.ok(size <= 32 * 1024, String(size));
+  const open = unpackBoard(JSON.parse(JSON.stringify(payload)));
+  assert.deepEqual(open.classes, classes);
+  assert.deepEqual(open.total, boardTotal(classes.map((x) => x.summary)));
+  assert.deepEqual(open.chapters, chapters);
+  const empty = { classId: 'A', status: 'unavailable' as const, updatedAt: 0, summary: null, duplicateAccounts: 0 };
+  assert.deepEqual(unpackBoard(packBoard({ chapters, classes: [empty], incomplete: true, testClasses: [] }, true)), { chapters: [], classes: [empty], total: null, incomplete: true, testClasses: [] });
 });
 test('55 人、120 個單元的底遠低於單份上限；學生端回傳不含完成度時間', () => {
   const names = Array.from({ length: 120 }, (_, i) => '單元名稱範例' + i);

@@ -84,7 +84,7 @@ export interface BoardSummary {
   requiredTotal: number | null;
   rates: Record<string, ChapterRate>;
 }
-/** getCompletionBoard 的回應；只有各班摘要，不含學生資料。 */
+/** 各班比較的資料；只有各班摘要，不含學生資料。由 getCompletionBoard 的回應展開。 */
 export interface BoardResponse {
   /** 依課程順序；只在部分班級適用的單元也在內。 */
   chapters: { name: string; title: string }[];
@@ -114,7 +114,8 @@ export function boardSummary(
   const chapters = orderedChapters(course).map(({ name, chapter }) => {
     const at = index.get(name);
     if (at === undefined) throw Error('看板的底與目前單元不符');
-    return { name, chapter, at, eligible: chapterCompletion(course, name, emptyProgress()).eligible };
+    const { eligible, totalRequired } = chapterCompletion(course, name, emptyProgress());
+    return { name, chapter, at, eligible, content: totalRequired > 0 };
   });
   const isDone = (row: BoardRow, at: number) => row.s[at] === 'd' || row.s[at] === 'l';
   const required = chapters.filter((x) => x.eligible),
@@ -130,14 +131,16 @@ export function boardSummary(
     averageDone: count && required.length ? doneSum / count : null,
     requiredTotal: required.length,
     rates: Object.fromEntries(
-      chapters.map(({ name, chapter, at }) => {
-        const n = base.rows.filter((row) => isDone(row, at)).length;
+      chapters.map(({ name, chapter, at, content }) => {
+        // 沒有題庫也沒有必做活動的單元，公式會判為完成；沒有可完成的項目就不列完成率。
+        const n = content ? base.rows.filter((row) => isDone(row, at)).length : 0,
+          total = content ? count : 0;
         return [
           name,
           {
             done: n,
-            total: count,
-            percent: count ? (n / count) * 100 : null,
+            total,
+            percent: total ? (n / total) * 100 : null,
             required: !!chapter.required,
             dueAt: chapter.dueAt || '',
           },
@@ -164,15 +167,22 @@ export const duplicateAccounts = (rows: BoardRow[]) => {
   const used = rows.filter((row) => row.u).map((row) => row.u);
   return used.length - new Set(used).size;
 };
-/** 以人數與機會數加總，不平均各班百分比；沒有應完成單元的班級只計人數，不進平均的分母。 */
+/**
+ * 以人數與機會數加總，不平均各班百分比；沒有應完成單元的班級只計人數，不進平均的分母。
+ * 同一單元有的班必做、有的班選看時，單元完成率只算必做的班級；全部選看才以選看人數計算。
+ */
 export function boardTotal(summaries: BoardSummary[]): BoardSummary {
   const applicable = summaries.filter((s) => s.requiredTotal),
     people = applicable.reduce((s, x) => s + x.count, 0),
     sum = (key: 'count' | 'allDone' | 'doneSum' | 'totalSum') =>
       summaries.reduce((s, x) => s + x[key], 0);
   const rates: Record<string, ChapterRate> = {};
+  const requiredNames = new Set(
+    summaries.flatMap((s) => Object.keys(s.rates).filter((name) => s.rates[name].required)),
+  );
   for (const summary of summaries)
     for (const [name, rate] of Object.entries(summary.rates)) {
+      if (requiredNames.has(name) && !rate.required) continue;
       const old = rates[name],
         done = (old?.done || 0) + rate.done,
         total = (old?.total || 0) + rate.total;
@@ -180,7 +190,7 @@ export function boardTotal(summaries: BoardSummary[]): BoardSummary {
         done,
         total,
         percent: total ? (done / total) * 100 : null,
-        required: !!old?.required || rate.required,
+        required: rate.required,
         dueAt: !old || old.dueAt === rate.dueAt ? rate.dueAt : '各班不同',
       };
     }
@@ -193,5 +203,92 @@ export function boardTotal(summaries: BoardSummary[]): BoardSummary {
     averageDone: people ? sum('doneSum') / people : null,
     requiredTotal: people ? sum('totalSum') / people : null,
     rates,
+  };
+}
+
+/**
+ * getCompletionBoard 實際傳輸的格式：單元名稱與期限只送一次，各班依 chapters 順序排成短資料。
+ * marks：r 必做、o 選看、R／O 同前但沒有可完成的項目、- 不適用；done、due 依 marks 中適用的單元排列。
+ */
+export interface BoardPayload {
+  chapters: [name: string, title: string][];
+  dues: string[];
+  classes: (Omit<BoardResponse['classes'][number], 'summary'> & {
+    summary: null | { count: number; allDone: number; doneSum: number; eligible: number; marks: string; done: number[]; due: number[] };
+  })[];
+  withTotal: boolean;
+  incomplete: boolean;
+  testClasses: string[];
+}
+export function packBoard(board: Omit<BoardResponse, 'total'>, withTotal: boolean): BoardPayload {
+  const chapters = board.chapters.filter(({ name }) => board.classes.some((x) => x.summary?.rates[name])),
+    dues: string[] = [],
+    dueIndex = (due: string) => (dues.includes(due) ? dues.indexOf(due) : dues.push(due) - 1);
+  return {
+    ...board,
+    chapters: chapters.map(({ name, title }) => [name, title]),
+    dues,
+    classes: board.classes.map((x) => {
+      const s = x.summary,
+        shown = s ? chapters.flatMap(({ name }) => s.rates[name] || []) : [];
+      return {
+        ...x,
+        summary: s && {
+          count: s.count,
+          allDone: s.allDone,
+          doneSum: s.doneSum,
+          eligible: s.requiredTotal || 0,
+          marks: chapters
+            .map(({ name }) => {
+              const rate = s.rates[name],
+                mark = rate?.required ? 'r' : 'o';
+              return !rate ? '-' : s.count && !rate.total ? mark.toUpperCase() : mark;
+            })
+            .join(''),
+          done: shown.map((rate) => rate.done),
+          due: shown.map((rate) => dueIndex(rate.dueAt)),
+        },
+      };
+    }),
+    withTotal,
+  };
+}
+export function unpackBoard({ chapters, dues, classes, withTotal, incomplete, testClasses }: BoardPayload): BoardResponse {
+  const full = classes.map((x) => {
+    const s = x.summary;
+    if (!s) return { ...x, summary: null };
+    const rates: Record<string, ChapterRate> = {};
+    let at = 0;
+    [...s.marks].forEach((mark, i) => {
+      if (mark === '-') return;
+      const done = s.done[at],
+        total = mark === 'R' || mark === 'O' ? 0 : s.count;
+      rates[chapters[i][0]] = {
+        done,
+        total,
+        percent: total ? (done / total) * 100 : null,
+        required: mark.toLowerCase() === 'r',
+        dueAt: dues[s.due[at++]],
+      };
+    });
+    const summary: BoardSummary = {
+      classId: x.classId,
+      count: s.count,
+      allDone: s.allDone,
+      doneSum: s.doneSum,
+      totalSum: s.eligible * s.count,
+      averageDone: s.count && s.eligible ? s.doneSum / s.count : null,
+      requiredTotal: s.eligible,
+      rates,
+    };
+    return { ...x, summary };
+  });
+  const summaries = full.flatMap((x) => (x.summary ? [x.summary] : []));
+  return {
+    chapters: chapters.map(([name, title]) => ({ name, title })),
+    classes: full,
+    total: withTotal && summaries.length ? boardTotal(summaries) : null,
+    incomplete,
+    testClasses,
   };
 }

@@ -210,7 +210,10 @@ async function access(
 }
 export const bootstrap = onCall('bootstrap', options, async (req) => {
   const p = await identity(req);
-  await db.doc(`profiles/${p.uid}`).set(p);
+  const profileRef = db.doc(`profiles/${p.uid}`), known = (await profileRef.get()).data();
+  // 第一次登入或換信箱才更新對應時間；名冊快取靠它找出帳號有變的學生。
+  const accountChangedAt = known && known.email === p.email ? known.accountChangedAt : FieldValue.serverTimestamp();
+  await profileRef.set({ ...p, ...(accountChangedAt ? { accountChangedAt } : {}) });
   if (p.teacher) {
     const snap = await db.collection('courses').where('teacherIds', 'array-contains', p.uid).limit(100).get();
     return { profile: p, courses: snap.docs.map((d) => ({ ...d.data().draft, features: courseFeaturesFromRecord(d.data()), id: d.id, revision:courseRevision(d.data()), archived: !!d.data().archived, publishedAt: d.data().published?.publishedAt || 0 })), testEmails: await testStudents(), version: VERSION };
@@ -436,7 +439,7 @@ async function writeEnrollments(uid: string, courseId: string, rows: Roster[], m
         if (emailChange) moved++;
         if (oldKey && oldKeySnap?.data()?.email === row.email) tx.delete(oldKey);
       }
-      if (count || moved) tx.update(db.doc(`courses/${courseId}`), { rosterUpdatedAt: Date.now() });
+      if (count || moved) tx.update(db.doc(`courses/${courseId}`), { rosterUpdatedAt: Math.max(Date.now(), (Number(course.data()!.rosterUpdatedAt) || 0) + 1) });
       return { count, moved };
     });
     updated += result.count;

@@ -4,7 +4,7 @@ import type { API } from '../../src/service';
 import type { Course, Progress } from '../../shared/model';
 import { orderedChapters } from '../../shared/model';
 import { boardStudents, type CompletionStudent } from '../../shared/completionBoard';
-import { boardTotal, rowsSummary, type BoardResponse } from '../../shared/completionBase';
+import { packBoard, rowsSummary } from '../../shared/completionBase';
 import { emptyTiming } from '../../shared/timingStats';
 import { fixtureCourse, fixtureNow, fixtureRows } from './completion-board-data';
 
@@ -66,13 +66,12 @@ const api: API = {
         duplicateAccounts: 0,
         summary: classId === missing ? null : rowsSummary(course, classId, boardStudents(rows[classId])),
       }));
-      return {
+      return packBoard({
         chapters: orderedChapters(course).map(({ name, chapter }) => ({ name, title: chapter.title })),
         classes,
-        total: data.classId ? null : boardTotal(classes.flatMap((x) => (x.summary ? [x.summary] : []))),
         incomplete: classes.some((x) => x.status !== 'ok'),
         testClasses: ['test'],
-      } satisfies BoardResponse as any;
+      }, !data.classId) as any;
     }
     if (name === 'getCompletion') return { course, rosterKey: 'r', rows: rows[data.classId], next: null } as any;
     if (name === 'getAnswerIntegrityStats') return { scope: 'student', units: [] } as any;

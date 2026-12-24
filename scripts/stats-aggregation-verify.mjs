@@ -1,3 +1,4 @@
+import os from 'node:os';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -12,7 +13,8 @@ const require = createRequire(new URL('../functions/package.json', import.meta.u
   { getFirestore, Timestamp } = require('firebase-admin/firestore'),
   db = getFirestore();
 const out = path.resolve(
-  process.argv[process.argv.indexOf('--out') + 1] || '/tmp/stats-aggregation',
+  (process.argv.includes('--out') && process.argv[process.argv.indexOf('--out') + 1])
+    || path.join(process.env.RUNNER_TEMP || os.tmpdir(), 'stats-aggregation'),
 );
 fs.mkdirSync(out, { recursive: true });
 const cid = 'aggregation-demo',
