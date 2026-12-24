@@ -15,15 +15,25 @@ import {
 } from './model';
 
 export type ChapterCellStatus = 'notOpen' | 'done' | 'inProgress' | 'notStarted';
-/** Display-only: callers pass the course after forClass; v3 completion is unchanged. */
-export function chapterCellState(course: Course, name: string, p: Progress, now = Date.now()) {
+/** 不隨現在時間改變的完成狀態；看板的底與畫面格子共用這一份判定。 */
+export function chapterProgressState(course: Course, name: string, p: Progress) {
   const chapter = chaptersOf(course)[name],
     result = chapterCompletion(course, name, p);
   const units = course.units.filter((u) => chapterName(u) === name);
-  const opens = chapter?.opensAt ? parseCourseTime(chapter.opensAt) : NaN;
   const due = chapter?.dueAt ? parseCourseTime(chapter.dueAt) : NaN;
-  const started =
-    units.some((u) => (p.units?.[u.id]?.attempts || 0) > 0) || result.completedActivities > 0;
+  return {
+    result,
+    due,
+    opens: chapter?.opensAt ? parseCourseTime(chapter.opensAt) : NaN,
+    started:
+      units.some((u) => (p.units?.[u.id]?.attempts || 0) > 0) || result.completedActivities > 0,
+    lateDone:
+      result.eligible && result.done && units.some((u) => (p.units?.[u.id]?.passedAt || 0) > due),
+  };
+}
+/** Display-only: callers pass the course after forClass; v3 completion is unchanged. */
+export function chapterCellState(course: Course, name: string, p: Progress, now = Date.now()) {
+  const { result, due, opens, started, lateDone } = chapterProgressState(course, name, p);
   const state: ChapterCellStatus =
     !result.done && opens > now
       ? 'notOpen'
@@ -35,8 +45,7 @@ export function chapterCellState(course: Course, name: string, p: Progress, now 
   return {
     state,
     overdue: result.eligible && due < now && !result.done,
-    lateDone:
-      result.eligible && result.done && units.some((u) => (p.units?.[u.id]?.passedAt || 0) > due),
+    lateDone,
     eligible: result.eligible,
   };
 }

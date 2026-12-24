@@ -200,6 +200,8 @@ export interface Attempt {
 }
 export interface Progress {
   activityUpdatedAt?: number;
+  /** 最近一次可能改變完成度的寫入（Firestore 伺服器時間）；只供教師看板增量查詢，不回傳學生端。 */
+  completionUpdatedAt?: unknown;
   units: Record<
     string,
     { best: number; attempts: number; updatedAt: number; passedAt?: number; fullAttempts?: number; timing?: TimingStats; wrong?: Record<string, Record<string, WrongEntry> | string[]> }

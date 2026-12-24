@@ -1,0 +1,164 @@
+// 完成度看板 V2 的計算契約：每班的「底」只存狀態代碼，顯示範圍與時間在讀取時才套用。
+import {
+  chapterCompletion,
+  CURRENT_COMPLETION_FORMULA_VERSION,
+  emptyProgress,
+  orderedChapters,
+  requiredActivities,
+  type Course,
+  type Progress,
+} from './model';
+import {
+  chapterProgressState,
+  completionBoardCourse,
+  withoutArchivedChapters,
+  type ChapterRate,
+} from './completionBoard';
+
+/** 底的格式版本。曾停止寫入 completionUpdatedAt（例如後端退版）後重新啟用，要加 1 讓所有底失效。 */
+export const BOARD_SCHEMA = 1;
+/** d 完成、l 逾期完成、p 進行中、n 未開始；未開放與逾期隨時間改變，不存進底。 */
+export type BoardCode = 'd' | 'l' | 'p' | 'n';
+/** k 學號（名冊身分）、u 帳號（未登入為空字串）、s 依 chapters 順序每個單元一個代碼。 */
+export interface BoardRow {
+  k: string;
+  u: string;
+  s: string;
+}
+export interface BoardStates {
+  chapters: string[];
+  rows: BoardRow[];
+}
+
+const bySource = (a: unknown, b: unknown) => {
+  const x = JSON.stringify(a),
+    y = JSON.stringify(b);
+  return x < y ? -1 : x > y ? 1 : 0;
+};
+/**
+ * 只列出會改變底的條件；傳入的課程須已依功能開關去掉停用的作業（completionCourse）。
+ * 說明、標題、排序、開放時間與「目前／已考完」不在內，改了不需要重算。
+ */
+export function boardConditions(published: Course, classId: string) {
+  const course = completionBoardCourse(published, classId);
+  return [
+    BOARD_SCHEMA,
+    CURRENT_COMPLETION_FORMULA_VERSION,
+    !!course.chapters,
+    orderedChapters(course)
+      .map(({ name, chapter, units }) => [
+        name,
+        !!chapter.required,
+        chapter.threshold ?? null,
+        chapter.dueAt || '',
+        requiredActivities(chapter).map((a) => a.id).sort(),
+        units.map((u) => [u.id, !!u.bankVersion]).sort(bySource),
+        // 舊格式課程的活動鍵取決於該單元第一個分類。
+        course.chapters ? '' : units[0]?.id || '',
+      ])
+      .sort(bySource),
+  ];
+}
+export function boardChapters(published: Course, classId: string) {
+  return orderedChapters(completionBoardCourse(published, classId)).map((x) => x.name);
+}
+/** course 為 completionBoardCourse 的結果。 */
+export function boardCodes(course: Course, chapters: readonly string[], progress: Progress | undefined) {
+  const p = progress || emptyProgress();
+  return chapters
+    .map((name): BoardCode => {
+      const x = chapterProgressState(course, name, p);
+      return x.result.done ? (x.lateDone ? 'l' : 'd') : x.started ? 'p' : 'n';
+    })
+    .join('');
+}
+
+export interface BoardSummary {
+  classId: string;
+  count: number;
+  allDone: number;
+  doneSum: number;
+  totalSum: number;
+  /** 沒有應完成單元（或沒有學生）時為 null，畫面顯示「—」。 */
+  averageDone: number | null;
+  requiredTotal: number | null;
+  rates: Record<string, ChapterRate>;
+}
+/** scope current：拿掉已考完的單元（看板）；all：全部已發布單元（AI 工具查詢沿用原範圍）。 */
+export function boardSummary(
+  published: Course,
+  classId: string,
+  base: BoardStates,
+  scope: 'current' | 'all' = 'current',
+): BoardSummary {
+  const course = completionBoardCourse(
+    scope === 'current' ? withoutArchivedChapters(published) : published,
+    classId,
+  );
+  const index = new Map(base.chapters.map((name, i) => [name, i]));
+  const chapters = orderedChapters(course).map(({ name, chapter }) => {
+    const at = index.get(name);
+    if (at === undefined) throw Error('看板的底與目前單元不符');
+    return { name, chapter, at, eligible: chapterCompletion(course, name, emptyProgress()).eligible };
+  });
+  const isDone = (row: BoardRow, at: number) => row.s[at] === 'd' || row.s[at] === 'l';
+  const required = chapters.filter((x) => x.eligible),
+    count = base.rows.length;
+  const done = base.rows.map((row) => required.filter((x) => isDone(row, x.at)).length),
+    doneSum = done.reduce((s, n) => s + n, 0);
+  return {
+    classId,
+    count,
+    allDone: required.length ? done.filter((n) => n === required.length).length : 0,
+    doneSum,
+    totalSum: required.length * count,
+    averageDone: count && required.length ? doneSum / count : null,
+    requiredTotal: required.length,
+    rates: Object.fromEntries(
+      chapters.map(({ name, chapter, at }) => {
+        const n = base.rows.filter((row) => isDone(row, at)).length;
+        return [
+          name,
+          {
+            done: n,
+            total: count,
+            percent: count ? (n / count) * 100 : null,
+            required: !!chapter.required,
+            dueAt: chapter.dueAt || '',
+          },
+        ];
+      }),
+    ),
+  };
+}
+/** 以人數與機會數加總，不平均各班百分比；沒有應完成單元的班級只計人數，不進平均的分母。 */
+export function boardTotal(summaries: BoardSummary[]): BoardSummary {
+  const applicable = summaries.filter((s) => s.requiredTotal),
+    people = applicable.reduce((s, x) => s + x.count, 0),
+    sum = (key: 'count' | 'allDone' | 'doneSum' | 'totalSum') =>
+      summaries.reduce((s, x) => s + x[key], 0);
+  const rates: Record<string, ChapterRate> = {};
+  for (const summary of summaries)
+    for (const [name, rate] of Object.entries(summary.rates)) {
+      const old = rates[name],
+        done = (old?.done || 0) + rate.done,
+        total = (old?.total || 0) + rate.total;
+      rates[name] = {
+        done,
+        total,
+        percent: total ? (done / total) * 100 : null,
+        required: !!old?.required || rate.required,
+        dueAt: !old || old.dueAt === rate.dueAt ? rate.dueAt : '各班不同',
+      };
+    }
+  return {
+    classId: '全部班級',
+    count: sum('count'),
+    allDone: sum('allDone'),
+    doneSum: sum('doneSum'),
+    totalSum: sum('totalSum'),
+    averageDone: people ? sum('doneSum') / people : null,
+    requiredTotal: people ? sum('totalSum') / people : null,
+    rates,
+  };
+}
