@@ -1,16 +1,3 @@
 export function verifyCompletionBoard(
-  screenshots?: boolean,
-): Promise<
-  Array<{
-    width: number;
-    rows: number;
-    weightedRate: string;
-    classRateConsistent: boolean;
-    studentTotalsConsistent: boolean;
-    cache: boolean;
-    filteredCsv: boolean;
-    studentDetail: boolean;
-    overdueFilter: number;
-    errors: string[];
-  }>
->;
+  out?: string,
+): Promise<Array<{ width: number; comparison: string[][]; shots: string[]; errors: string[] }>>;

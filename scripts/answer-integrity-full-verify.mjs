@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import assert from 'node:assert/strict';
@@ -16,7 +17,7 @@ const require = createRequire(new URL('../functions/package.json', import.meta.u
 const out = path.resolve(
   process.argv.includes('--out')
     ? process.argv[process.argv.indexOf('--out') + 1]
-    : '/tmp/answer-integrity-full',
+    : path.join(process.env.RUNNER_TEMP || os.tmpdir(), 'answer-integrity-full'),
 );
 fs.mkdirSync(out, { recursive: true });
 const courseId = 'integrity-full-demo',
@@ -210,8 +211,8 @@ const allowed = new Set([
   'submitAttempt',
   'submitMixedAttempts',
   'getAnswerIntegrityStats',
-  'getClassUsageStats',
-  'getCompletionDaily',
+  'getCompletionBoard',
+  'getCompletion',
   'rebuildStats',
   'recordPracticeLeaves',
   'getHistory',
@@ -272,30 +273,31 @@ try {
   await page.goto(url);
   await page.getByText('平均每題 30 秒 · 第一次作答平均每題 30 秒', { exact: true }).waitFor();
   await page.screenshot({ path: path.join(out, '01-profile-1920.png') });
-  await page.getByRole('button', { name: '使用情況', exact: true }).click();
-  await page.getByRole('button', { name: '查看使用情況', exact: true }).click();
-  await page.getByRole('heading', { name: '最近 10 分鐘有活動：1 人' }).waitFor();
-  await page.screenshot({ path: path.join(out, '05-usage-1920.png'), fullPage: true });
-  await page.getByRole('button', { name: '完成度摘要', exact: true }).click();
-  await page.getByRole('button', { name: '查看班級摘要', exact: true }).click();
-  await page.getByText(/更新時間：/).waitFor();
-  await page.screenshot({ path: path.join(out, '06-completion-daily-1920.png') });
-  await page.getByRole('button', { name: '預覽補算統計', exact: true }).click();
-  await page.getByRole('heading', { name: '補算預覽：A 班' }).waitFor();
+  // 平台設定：完成度與作答時間各自補算。
+  await page.getByRole('button', { name: '平台設定', exact: true }).click();
+  await page.getByRole('button', { name: '重算完成度', exact: true }).click();
+  await page.getByRole('status').filter({ hasText: '完成度已重算' }).waitFor();
+  assert.equal(calls.some((c) => c.name === 'rebuildStats'), false, '重算完成度不連帶補算');
+  await page.getByRole('button', { name: '預覽補算', exact: true }).click();
+  await page.getByText('將更新 4 位學生的時間統計', { exact: false }).waitFor();
   await page.screenshot({ path: path.join(out, '07-rebuild-preview-1920.png') });
-  await page.getByRole('button', { name: '取消補算', exact: true }).click();
-  await page.getByRole('button', { name: '預覽補算統計', exact: true }).click();
-  await page.getByRole('button', { name: '確認補算本班統計', exact: true }).click();
+  await page.getByRole('button', { name: '確認補算', exact: true }).click();
   await page.getByRole('status').filter({ hasText: '補算完成' }).waitFor();
-  await page.getByRole('button', { name: '全班總覽', exact: true }).click();
-  await page.getByRole('button', { name: '查看作答時間' }).click();
-  await page.getByRole('checkbox', { name: '只看有標記' }).waitFor();
-  await page.getByRole('button', { name: /最高有效分數/ }).click();
-  await page.getByRole('checkbox', { name: '只看有標記' }).check();
-  await page.getByRole('button', { name: '⚠ 每題時間平均', exact: true }).hover();
-  await page.getByRole('tooltip').filter({ hasText: '每題時間平均' }).waitFor({ state: 'visible' });
+  assert(calls.filter((c) => c.name === 'rebuildStats').every((c) => c.data.only === 'timing'));
+  // 班級明細的作答提醒與後端統計相同。
+  const openClass = async () => {
+    await page.getByRole('button', { name: '全班總覽', exact: true }).click();
+    await page.getByRole('button', { name: 'A ›', exact: true }).click();
+    await page.getByRole('table', { name: 'A學生單元矩陣' }).waitFor();
+    for (const n of ['● 完成', '○ 未開始', '⊘ 未開放']) await page.getByLabel(n, { exact: true }).check();
+  };
+  await openClass();
+  await page.getByRole('checkbox', { name: '只看有提醒' }).check();
+  assert.equal(await page.locator('tbody tr').count(), 3);
+  await page.getByRole('button', { name: '時間平均 1 類', exact: true }).click();
+  await page.getByRole('dialog').getByText('每題時間平均：', { exact: false }).waitFor();
   await page.screenshot({ path: path.join(out, '02-class-flags-1920.png') });
-  assert.equal(await page.locator('tbody tr').count(), 2);
+  await page.keyboard.press('Escape');
   await page.getByRole('button', { name: '開始完整測驗', exact: true }).click();
   await page.getByRole('button', { name: '完成並提交' }).count();
   await page.getByRole('heading', { name: questions[0].text }).waitFor();
@@ -371,7 +373,7 @@ try {
   await notice.getByRole('status').filter({ hasText: '本模式僅記錄' }).waitFor();
   await notice.getByRole('button', { name: '繼續作答' }).click();
   await page.getByRole('button', { name: '離開閃卡', exact: true }).click();
-  await page.getByRole('button', { name: '查看作答時間' }).waitFor();
+  await page.getByRole('button', { name: '各班比較', exact: true }).or(page.getByRole('heading', { name: '各班比較' })).first().waitFor();
   const sessions = await db.collection(`courses/${courseId}/practiceLeaves`).get();
   assert.equal(sessions.docs.length, 1);
   assert.equal(sessions.docs[0].data().leaveCount, 1);
@@ -379,25 +381,10 @@ try {
     (await db.doc(`courses/${courseId}/progress/${student.uid}`).get()).data().units.u.attempts,
     2,
   );
-  await page.getByRole('button', { name: '查看作答時間' }).click();
-  await page.getByRole('checkbox', { name: '只看有標記' }).check();
-  await page.getByText('1 次未列成績', { exact: true }).waitFor();
-  assert.equal(await page.locator('tbody tr').count(), 3, '篩選須同時保留⚠與未列成績紀錄');
-  await page.getByRole('button', { name: /^平均每題/ }).click();
-  const ascending = await page.locator('tbody tr td:nth-child(4)').allTextContents();
-  const numeric = ascending.map((s) => parseFloat(s));
-  assert.deepEqual(
-    numeric,
-    [...numeric].sort((a, b) => a - b),
-  );
-  await page.getByRole('button', { name: /^平均每題/ }).click();
-  const descending = (await page.locator('tbody tr td:nth-child(4)').allTextContents()).map((s) =>
-    parseFloat(s),
-  );
-  assert.deepEqual(
-    descending,
-    [...numeric].sort((a, b) => b - a),
-  );
+  await openClass();
+  await page.getByRole('checkbox', { name: '只看有提醒' }).check();
+  await page.getByRole('button', { name: '未列成績 1 次', exact: true }).waitFor();
+  assert.equal(await page.locator('tbody tr').count(), 4, '同時保留時間提醒與未列成績的學生');
   // A timer callback must flush the current question, not its initial render closure.
   await page.getByRole('button', { name: '開始完整測驗', exact: true }).click();
   await page.getByRole('heading', { name: questions[0].text }).waitFor();

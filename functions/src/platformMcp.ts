@@ -1,11 +1,12 @@
-import { completionRef, completionStamp } from './statsAggregation';
-import { completionCourse } from './features';
+import { computeBoards } from './completionBoard';
+import { boardSummary } from '../../shared/completionBase';
+import { completionBoardCourse } from '../../shared/completionBoard';
 import { Firestore } from 'firebase-admin/firestore';
 import { HttpsError } from 'firebase-functions/v2/https';
 import { onCall } from './callable';
 import { createHash } from 'node:crypto';
 import { applyDraftOps, operationSummary, courseRevision, projectCourse, type DraftOp } from '../../shared/courseDraft';
-import { Course, forClass, completion, orderedChapters, chapterCompletion } from '../../shared/model';
+import { Course, orderedChapters } from '../../shared/model';
 const fingerprint = (v: unknown) => createHash('sha256').update(JSON.stringify(v,(_key,x)=>x && typeof x==='object' && !Array.isArray(x) ? Object.fromEntries(Object.keys(x).sort().map(k=>[k,x[k]])) : x)).digest('hex');
 export function createPlatformHandlers(
   db: Firestore, identity: (req:any)=>Promise<any>, access:(req:any,id:string,teacher?:boolean)=>Promise<any>,
@@ -29,34 +30,24 @@ export function createPlatformHandlers(
       return {course:projectCourse({...c.draft,features:c.features || c.draft.features || {}}),revision:courseRevision(c)};
     }),
     getCompletionSummary:onCall('getCompletionSummary', options,async req => {
-      const {c} = await access(req,req.data.courseId,true);
+      const {p,c} = await access(req,req.data.courseId,true);
       const classId = req.data.classId;
       if (!c.published || typeof classId !== 'string' || !c.published.classIds.includes(classId)) throw new HttpsError('failed-precondition','班級不存在或課程未發布');
-      const cached=(await completionRef(db,req.data.courseId,classId).get()).data();
-      if(cached?.schema===1&&cached.stamp===completionStamp(c))return {...cached.summary,updatedAt:cached.updatedAt,source:'completionDaily',stale:Date.now()-cached.updatedAt>86400000};
-      const roster = await rosterQuery(req.data.courseId,c).where('classId','==',classId).limit(5001).get();
-      if (roster.size > 5000) throw new HttpsError('resource-exhausted','班級過大，未回傳不完整統計');
-      const course = forClass(completionCourse(c),classId);
-      const enabled = roster.docs.map((d:any) => d.data()).filter((r:any) => r.enabled === true);
-      const byEmail = new Map<string,string>();
-      for (let i=0;i<enabled.length;i+=30) {
-        const profiles = await db.collection('profiles').where('email','in',enabled.slice(i,i+30).map((r:any)=>r.email)).get();
-        profiles.docs.forEach(d => byEmail.set(d.data().email,d.id));
-      }
-      const chapters = orderedChapters(course).map(({name})=>({chapterId:name,completed:0,opportunities:0}));
-      let completedStudents=0,completedRequiredChapters=0,requiredChapterOpportunities=0;
-      for (const row of enabled) {
-        const uid = byEmail.get(row.email);
-        const progress = uid ? (await db.doc(`courses/${req.data.courseId}/progress/${uid}`).get()).data() || {units:{},activities:{}} : {units:{},activities:{}};
-        const count = completion(course,progress as any);
-        completedRequiredChapters += count.done; requiredChapterOpportunities += count.total;
-        if (count.total > 0 && count.done === count.total) completedStudents++;
-        for (const chapter of chapters) {
-          const state = chapterCompletion(course,chapter.chapterId,progress as any);
-          if (state.eligible) {chapter.opportunities++;if (state.done) chapter.completed++;}
-        }
-      }
-      return {students:roster.size,enabledStudents:enabled.length,completedStudents,completedRequiredChapters,requiredChapterOpportunities,chapters};
+      // 純讀：與看板同一套計算，但不存回底，也不寫名冊快取。範圍沿用全部已發布單元（含已考完）。
+      const {results:[board],published,consistent} = await computeBoards(db,rosterQuery,req.data.courseId,c,published => published.classIds.filter(id => id === classId),{write:false,uid:p.uid});
+      // 名冊超過上限重試也沒有用，保留原本的錯誤代碼。
+      if (board?.error instanceof HttpsError && board.error.code === 'resource-exhausted') throw board.error;
+      if (board?.status !== 'ok' || !consistent) throw new HttpsError('unavailable','完成度暫時無法計算，請稍後再試');
+      const s = boardSummary(published,classId,board.base!,'all');
+      return {
+        students:board.rosterCount!,enabledStudents:s.count,completedStudents:s.allDone,
+        completedRequiredChapters:s.doneSum,requiredChapterOpportunities:s.totalSum,
+        chapters:orderedChapters(completionBoardCourse(published,classId)).map(({name}) => {
+          const eligible = board.eligible!.includes(name);
+          return {chapterId:name,completed:eligible ? s.rates[name].done : 0,opportunities:eligible ? s.count : 0};
+        }),
+        updatedAt:board.updatedAt,source:'completionBoard',stale:false,
+      };
     }),
     patchCourseDraft:onCall('patchCourseDraft', options,async req => {
       const p = await identity(req);

@@ -298,6 +298,11 @@
       "indexes": [{ "queryScope": "COLLECTION_GROUP", "order": "ASCENDING" }]
     },
     { "collectionGroup": "platformQuizzes", "fieldPath": "extensions", "indexes": [] },
+    { "collectionGroup": "completionBoard", "fieldPath": "rows", "indexes": [] },
+    { "collectionGroup": "studentUsage", "fieldPath": "days", "indexes": [] },
+    { "collectionGroup": "studentUsage", "fieldPath": "recentEvents", "indexes": [] },
+    { "collectionGroup": "studentUsage", "fieldPath": "lastAt", "indexes": [] },
+    { "collectionGroup": "completionBoard", "fieldPath": "chapters", "indexes": [] },
     { "collectionGroup": "monitor", "fieldPath": "students", "indexes": [] },
     { "collectionGroup": "private", "fieldPath": "items", "indexes": [] },
     { "collectionGroup": "private", "fieldPath": "explanations", "indexes": [] },

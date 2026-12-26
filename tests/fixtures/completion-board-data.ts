@@ -95,8 +95,8 @@ for (const [classId, count] of [
     if (classId === '護二乙' && i < 4)
       score('heart', 90, i === 2 ? fixtureNow : fixtureNow - 2 * day);
     return {
-      name: i === 0 ? '陳盈宥' : `${classId === '護二甲' ? '林' : '謝'}同學${i + 1}`,
-      studentId: `${classId === '護二甲' ? '110510' : '110520'}${String(i + 1).padStart(3, '0')}`,
+      name: i === 0 ? '王小明' : `${classId === '護二甲' ? '林' : '謝'}同學${i + 1}`,
+      studentId: `${classId === '護二甲' ? '999010' : '999020'}${String(i + 1).padStart(3, '0')}`,
       email: `${classId}-${i}@example.test`,
       classId,
       enabled: i !== 6,

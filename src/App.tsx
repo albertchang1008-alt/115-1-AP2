@@ -25,8 +25,10 @@ import { QuizTeacherLinkPage } from './PlatformQuizTeacher';
 import TeachingControl from './TeachingControl';
 import { TeacherAssessments } from './Assessments';
 import CompletionBoard from './CompletionBoard';
+import { StatsMaintenance } from './StatsMaintenance';
 import { ZuvioTab } from './ZuvioExams';
 import { attendanceClassDirectory, onTeacherIdle, quizClassDirectory } from './teacherClassDirectories';
+import { usePlatformOpen } from './platformOpen';
 import { startClassroomWarmup } from './warmCallables';
 import { firestoreSignals, watchLiveSignal, type LiveSignalTransport } from './liveSignals';
 import type { MoodSignal, VersionSignal } from '../shared/liveSignals';
@@ -126,7 +128,7 @@ const tabs = [
   ['bank', '題庫管理', Layers],
   ['roster', '班級名冊', Users],
   ['completion', '完成度看板', CheckCircle2],
-  ['progress', '學習進度', LayoutDashboard],
+  ['progress', '單元開放', LayoutDashboard],
   ['analysis', '題目分析', ChartNoAxesCombined],
   ['zuvio', '試務中心', FileChartColumn],
   ['reports', '報表與結算', FileChartColumn],
@@ -237,6 +239,14 @@ export default function App({
   const currentCourseId = course?.id;
   const attendPath = location.hash.replace(/^#/, '').split('?')[0] === '/attend';
   const attendRoute = !api.preview && !!parseAttendHash(location.hash);
+  // 直接點簽到、小考或處方籤連結進來的學生，記在連結的那門課。
+  const linkedCourseId = api.preview ? undefined
+    : (parseAttendHash(location.hash) || parseQuizHash(location.hash) || parseRxHash(location.hash))?.courseId;
+  usePlatformOpen(
+    api,
+    profile && !profile.teacher ? profile.uid : undefined,
+    linkedCourseId ? courses.find((c) => c.id === linkedCourseId)?.id : currentCourseId,
+  );
   const teacherDashboardActive = Boolean(profile?.teacher && !api.preview && !preview && !attendRoute && !attendPath);
   useEffect(() => {
     if (!teacherDashboardActive) return;
@@ -814,7 +824,7 @@ export default function App({
           ) : !course ? (
             <Empty title="建立第一門課程" detail="請從「課程與教材」建立課程，再匯入名冊及題庫。" />
           ) : tab === 'teaching' && featureEnabled(course, 'teachingConsole') ? (
-            <TeachingControl key={course.id} api={api} course={course} notify={notify} changed={async () => { const data = await api.call('bootstrap'); setCourses(data.courses); }} progress={<CompletionPage course={course} api={api} notify={notify} />} />
+            <TeachingControl key={course.id} api={api} course={course} notify={notify} changed={async () => { const data = await api.call('bootstrap'); setCourses(data.courses); }} progress={<CompletionPage course={course} api={api} notify={notify} onNavigate={nav} />} />
           ) : tab === 'assessments' && featureEnabled(course, 'assessments') ? (
             <TeacherAssessments key={course.id} api={api} course={course} notify={notify} />
           ) : tab === 'attendance' && featureEnabled(course, 'attendance') ? (
@@ -833,7 +843,7 @@ export default function App({
               setCourses(data.courses);
             }} />
           ) : tab === 'completion' ? (
-            <CompletionPage key={course.id} course={course} api={api} notify={notify} />
+            <CompletionPage key={course.id} course={course} api={api} notify={notify} onNavigate={nav} />
           ) : tab === 'progress' ? (
             <ProgressBoard key={course.id} course={course} api={api} notify={notify} changed={async () => { const data = await api.call('bootstrap'); setCourses(data.courses); }} />
           ) : tab === 'analysis' ? (
@@ -1588,8 +1598,8 @@ function RosterTable({
     </div>
   );
 }
-export function CompletionPage({course,api,notify}: {course:Course;api:API;notify:(s:string)=>void}) {
-  return <CompletionBoard course={course} api={api} notify={notify} renderStudentDetail={(visible,student,close)=><StudentDetail course={visible} api={api} student={student} close={close} notify={notify}/>}/>;
+export function CompletionPage({course,api,notify,onNavigate}: {course:Course;api:API;notify:(s:string)=>void;onNavigate?:(tab:string)=>void}) {
+  return <CompletionBoard course={course} api={api} notify={notify} onNavigate={onNavigate} renderStudentDetail={(visible,student,close)=><StudentDetail course={visible} api={api} student={student} close={close} notify={notify}/>}/>;
 }
 export function StudentDetail({
   course,
@@ -2180,6 +2190,7 @@ function SettingsPage({
         </div>
         <p className="muted">不影響學生交卷後的即時完成度。</p>
       </section>
+      {course && <StatsMaintenance key={course.id} api={api} course={course} />}
     </>
   );
 }
