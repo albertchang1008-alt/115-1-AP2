@@ -6,6 +6,7 @@ import {
   classCompletionSummary,
   allClassCompletionSummary,
   matrixCsv,
+  uniqueColumns,
   chapterCellLabel,
 } from '../shared/completionBoard';
 import {
@@ -193,6 +194,22 @@ test('既有getCompletion分頁讀完53人；失敗不回傳部分名單、重�
       ),
     /重新更新到學生端/,
   );
+  // 分頁途中名冊改變：整次作廢並自動重讀一次；仍在變動才回報，不拼出兩版名冊。
+  const paged = (keys: string[]) => {
+    let i = 0;
+    return {
+      preview: false,
+      async call(_name: string, data: any) {
+        const rosterKey = keys[i++];
+        return { course: c, rosterKey, rows: [rows.護二甲[data.after ? 1 : 0]], next: data.after ? null : 'x' } as any;
+      },
+    } as API;
+  };
+  // 只有活動歷史、沒有作答欄位的進度也要能顯示。
+  const historyOnly = { preview: false, call: async () => ({ course: c, rosterKey: 'k', next: null, rows: [{ ...rows.護二甲[0], progress: { activityHistory: {} } }] }) } as unknown as API;
+  assert.deepEqual((await loadCompletionClass(historyOnly, c.id, '護二甲', () => {})).rows[0].progress, { activityHistory: {}, units: {}, activities: {} });
+  assert.equal((await loadCompletionClass(paged(['a', 'b', 'b', 'b']), c.id, '護二甲', () => {})).rows.length, 2);
+  await assert.rejects(() => loadCompletionClass(paged(['a', 'b', 'c', 'd']), c.id, '護二甲', () => {}), /名冊有變動/);
 });
 
 test('選看及不可計分單元不標逾期，也不影響逾期人數與CSV', () => {
@@ -230,4 +247,17 @@ test('有紀錄的 Antigravity 教材：ag1、ag2、多位數 agN 計入；v1、
   for (const version of ['stomach-v1', 'stomachag2', 'ag2', 'stomach-ag', 'stomach-ag2-extra', '', undefined]) {
     assert.equal(recordedMaterial(version), false, String(version));
   }
+});
+
+test('CSV：同名單元或與固定欄位同名時，每個單元都保留一欄', () => {
+  const same = structuredClone(c), names = Object.keys(same.chapters!);
+  same.chapters![names[0]].title = '同名';
+  same.chapters![names[1]].title = '同名';
+  same.chapters![names[2]].title = '應完成';
+  same.classNames = { 護二甲: '甲班' };
+  const before = Object.keys(matrixCsv(c, '護二甲', rows.護二甲, now)[0]), row = matrixCsv(same, '護二甲', rows.護二甲, now)[0];
+  assert.equal(Object.keys(row).length, before.length);
+  assert.equal(row.應完成, matrixCsv(c, '護二甲', rows.護二甲, now)[0].應完成, '固定欄位不被蓋掉');
+  assert.equal(row.班級, '甲班');
+  assert.deepEqual([...uniqueColumns([{ name: 'a', label: '甲' }, { name: 'b', label: '甲' }, { name: 'c', label: '甲（a）' }], ['姓名']).values()], ['甲（a）', '甲（b）', '甲（a）（c）']);
 });

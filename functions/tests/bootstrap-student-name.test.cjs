@@ -6,10 +6,11 @@ const { bootstrap } = require('../lib/functions/src/index.js');
 const { getFirestore } = require('firebase-admin/firestore');
 
 function memoryDb() {
-  const db = getFirestore(), originals = { doc: db.doc, collection: db.collection };
+  const db = getFirestore(), originals = { doc: db.doc, collection: db.collection, runTransaction: db.runTransaction };
   const data = new Map(), reads = [];
   const snapshot = (path) => ({ id: path.split('/').at(-1), exists: data.has(path), data: () => data.get(path) });
-  db.doc = (path) => ({ get: async () => { reads.push(path); return snapshot(path); }, set: async (value) => data.set(path, value) });
+  db.doc = (path) => ({ path, get: async () => { reads.push(path); return snapshot(path); }, set: async (value) => data.set(path, value) });
+  db.runTransaction = (fn) => fn({ get: (ref) => ref.get(), set: (ref, value) => { data.set(ref.path, value); } });
   db.collection = (collection) => {
     const filters = []; let max = Infinity;
     const query = {

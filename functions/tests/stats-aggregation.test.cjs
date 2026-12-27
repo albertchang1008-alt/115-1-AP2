@@ -90,7 +90,7 @@ test('rebuild預設dryRun零寫入、確認與跨權限、分批重試冪等、�
     ctx.restore();
   }
 });
-test('完成度摘要：未登入仍列待完成、MCP優先快取及課程變動失效', async () => {
+test('完成度摘要：未登入仍列待完成、MCP即時計算及課程變動失效', async () => {
   const ctx = memoryDb();
   try {
     seed(ctx);
@@ -105,7 +105,7 @@ test('完成度摘要：未登入仍列待完成、MCP優先快取及課程變�
     assert.equal(s.board.count, 2);
     assert.equal(s.units[0].pending, 2);
     const m = await h.getCompletionSummary.run(req({}));
-    assert.equal(m.source, 'completionDaily');
+    assert.equal(m.source, 'completionBoard');
     assert.equal(m.enabledStudents, 2);
     ctx.data.get('courses/' + cid).published.title = '變動';
     const miss = await h.getCompletionDaily.run(req({}));

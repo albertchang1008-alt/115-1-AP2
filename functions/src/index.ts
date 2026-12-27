@@ -1,7 +1,8 @@
-import { statsRoster } from './statsRoster';
+import { statsHash, statsRoster } from './statsRoster';
 import { drainReports } from './reportDrain';
 import { createAggregationHandlers, readPages } from './statsAggregation';
 import { withoutTiming } from '../../shared/timingStats';
+import { createCompletionBoardHandlers, versionOf } from './completionBoard';
 import { createUsageHandler, millis } from './usageStats';
 import { classifyAttemptIntegrity, validateLeaveMetrics } from '../../shared/answerIntegrity';
 import { createIntegrityHandlers } from './answerIntegrity';
@@ -27,6 +28,7 @@ import { quizSittingId as quizSittingIdPattern } from '../../shared/platformQuiz
 import { createActivityHistoryHandlers } from './activityHistory';
 import { bumpLiveSignal, liveSignalRef, writeSignalInTx } from './liveSignals';
 import { positiveCache } from './learningAccessCache';
+import { createStudentUsageHandlers } from './studentUsage';
 import { initializeApp } from 'firebase-admin/app';
 import { getFirestore, FieldValue, FieldPath, Timestamp } from 'firebase-admin/firestore';
 import { getStorage } from 'firebase-admin/storage';
@@ -127,7 +129,7 @@ function visibleProgress(progress: Progress, course: Course) {
     ? [...chapterPrefixes].some((prefix) => key.startsWith(prefix))
     : ids.has(key.split('_')[0]);
   progress = withoutTiming(progress);
-  return { ...progress, units: Object.fromEntries(Object.entries(progress.units || {}).filter(([id]) => ids.has(id))), activities: Object.fromEntries(Object.entries(progress.activities || {}).filter(([key]) => activityVisible(key))), attempted: Object.fromEntries(Object.entries(progress.attempted || {}).filter(([id]) => ids.has(id))) } as Progress;
+  return { ...progress, ...(progress.activityHistory ? { activityHistory: Object.fromEntries(Object.entries(progress.activityHistory).filter(([key]) => activityVisible(key))) } : {}), units: Object.fromEntries(Object.entries(progress.units || {}).filter(([id]) => ids.has(id))), activities: Object.fromEntries(Object.entries(progress.activities || {}).filter(([key]) => activityVisible(key))), attempted: Object.fromEntries(Object.entries(progress.attempted || {}).filter(([id]) => ids.has(id))) } as Progress;
 }
 function validateDraft(course: Course) {
   try { size(course); validateCourseDraft(course); } catch (error) { fail((error as Error).message); }
@@ -164,7 +166,8 @@ async function identity(req: any) {
     throw new HttpsError('permission-denied', '請使用已驗證的 Google 帳號');
   // 2026-09-15 起不再限制信箱網域（見 shared/model.ts 的 allowedEmail 註解）；
   // 這裡只是基本格式檢查，真正能不能進課程由 access() 比對班級名冊決定。
-  if (!allowedEmail(email, await testStudents()))
+  // 一般信箱不必查測試帳號名單，少一次讀取。
+  if (!allowedEmail(email) && !allowedEmail(email, await testStudents()))
     throw new HttpsError('permission-denied', '信箱格式無效');
   const test = !allowedEmail(email);
   return { uid: req.auth.uid, email, teacher: false, name: t.name || '', studentId: '', classId: '', enabled: true, test } as any;
@@ -209,7 +212,14 @@ async function access(
 }
 export const bootstrap = onCall('bootstrap', options, async (req) => {
   const p = await identity(req);
-  await db.doc(`profiles/${p.uid}`).set(p);
+  const profileRef = db.doc(`profiles/${p.uid}`);
+  // 讀和寫放在同一個交易，兩個視窗同時登入時，較舊的信箱不會蓋掉較新的。
+  await db.runTransaction(async (tx) => {
+    const known = (await tx.get(profileRef)).data();
+    // 第一次登入或換信箱才更新對應時間；名冊快取靠它找出帳號有變的學生。
+    const accountChangedAt = known && known.email === p.email ? known.accountChangedAt : FieldValue.serverTimestamp();
+    tx.set(profileRef, { ...p, ...(accountChangedAt ? { accountChangedAt } : {}) });
+  });
   if (p.teacher) {
     const snap = await db.collection('courses').where('teacherIds', 'array-contains', p.uid).limit(100).get();
     return { profile: p, courses: snap.docs.map((d) => ({ ...d.data().draft, features: courseFeaturesFromRecord(d.data()), id: d.id, revision:courseRevision(d.data()), archived: !!d.data().archived, publishedAt: d.data().published?.publishedAt || 0 })), testEmails: await testStudents(), version: VERSION };
@@ -343,7 +353,7 @@ export const mergeChapter = onCall('mergeChapter', options, async (req) => {
     // All reads precede writes. A concurrent progress update makes Firestore retry this transaction.
     for (const doc of affected) {
       const before = doc.data() as Progress, after = mergedChapterProgress(before, sourceName, targetName, activityIds);
-      if (JSON.stringify(before.activities) !== JSON.stringify(after.activities)) tx.update(doc.ref, { activities: after.activities });
+      if (JSON.stringify(before.activities) !== JSON.stringify(after.activities)) tx.update(doc.ref, { activities: after.activities, completionUpdatedAt: FieldValue.serverTimestamp() });
     }
     tx.update(ref, { revision:courseRevision(data)+1, draft: nextDraft, ...(nextPublished ? { published: nextPublished } : {}) });
     if (sigSnap) writeSignalInTx(tx, sigRef, sigSnap);
@@ -435,7 +445,7 @@ async function writeEnrollments(uid: string, courseId: string, rows: Roster[], m
         if (emailChange) moved++;
         if (oldKey && oldKeySnap?.data()?.email === row.email) tx.delete(oldKey);
       }
-      if (count || moved) tx.update(db.doc(`courses/${courseId}`), { rosterUpdatedAt: Date.now() });
+      if (count || moved) tx.update(db.doc(`courses/${courseId}`), { rosterUpdatedAt: Math.max(Date.now(), (Number(course.data()!.rosterUpdatedAt) || 0) + 1) });
       return { count, moved };
     });
     updated += result.count;
@@ -754,7 +764,7 @@ export const submitAttempt = onCall('submitAttempt', options, async (req) => {
     if (a.mode === 'quiz' && a.full && a.integrity !== 'left-screen' && a.score >= unit.threshold && !next.units[a.unitId]?.passedAt)
       next.units[a.unitId] = { ...next.units[a.unitId], passedAt: Date.now() };
     tx.create(ref, { ...saved, wrongSummary });
-    tx.set(pr, { ...next, uid: p.uid, classId: p.classId });
+    tx.set(pr, { ...next, uid: p.uid, classId: p.classId, completionUpdatedAt: FieldValue.serverTimestamp() });
     return { progress: p.teacher ? next : withoutTiming(next), attempt: a, wrongSummary, duplicate: false };
   });
 });
@@ -810,7 +820,8 @@ export const submitMixedAttempts = onCall('submitMixedAttempts', options, async 
       next = applyAttempt(next, { ...a, receivedAt: at }, unit);
       tx.create(db.doc(`courses/${courseId}/attempts/${a.id}`), { ...a, wrongSummary: summary, uid: p.uid, classId: p.classId, receivedAt: FieldValue.serverTimestamp(), processed: false });
     }
-    tx.set(progressRef, { ...next, uid: p.uid, classId: p.classId });
+    // 整批都是重送時沒有新作答，不更新完成度時間。
+    tx.set(progressRef, { ...next, uid: p.uid, classId: p.classId, ...(old.some((x) => !x.exists) ? { completionUpdatedAt: FieldValue.serverTimestamp() } : {}) });
     return { progress: p.teacher ? next : withoutTiming(next), attempts: prepared, summaries };
   });
 });
@@ -841,6 +852,7 @@ export const saveActivity = onCall('saveActivity', options, async (req) => {
       uid: p.uid,
       classId: p.classId,
       activityUpdatedAt: Date.now(),
+      completionUpdatedAt: FieldValue.serverTimestamp(),
       activities: {
         [chapter ? chapterActivityKey(String(requestedChapter), id(activityId)) : `${code(unitId)}_${id(activityId)}`]: { position, completed, updatedAt: Date.now() },
       },
@@ -879,7 +891,7 @@ export const saveReflection = onCall('saveReflection', options, async (req) => {
     const row = reflectionOrFail(() => buildReflectionResponse({ ...roster, classId: roster.classId, uid: req.auth!.uid }, config, answers, old.exists ? old.data() as any : null, now));
     const progress = reflectionProgress(normalizeProgress(progressDoc.data() as Progress), request.key, now);
     tx.set(responseRef, row);
-    tx.set(progressRef, { ...progress, activityUpdatedAt: now, uid: req.auth!.uid, classId: roster.classId });
+    tx.set(progressRef, { ...progress, activityUpdatedAt: now, uid: req.auth!.uid, classId: roster.classId, completionUpdatedAt: FieldValue.serverTimestamp() });
     return { response: row, progress: withoutTiming(progress) };
   });
 });
@@ -1110,31 +1122,47 @@ export const dailyReports = onSchedule(
   },
 );
 export const getCompletion = onCall('getCompletion', options, async (req) => {
-  const { c } = await access(req, req.data.courseId, true);
-  if (!c.published) fail('請先發布課程再查看完成度');
-  if (!c.published.classIds.includes(req.data.classId)) fail('班級不存在');
-  const roster = await rosterQuery(req.data.courseId, c)
-    .where('classId', '==', req.data.classId)
-    .orderBy('studentId')
-    .startAfter(req.data.after || '')
-    .limit(50)
-    .get();
-  const mapping=await statsRoster(db,rosterQuery,req.data.courseId,c,req.data.classId);
-  const byEmail=new Map<string,string>(Object.entries(mapping.emailToUid||{}));
-  const rows = await Promise.all(
-    roster.docs.map(async (d) => {
-      const uid = byEmail.get(d.data().email);
+  const courseId = req.data.courseId, classId = req.data.classId;
+  let { p, c } = await access(req, courseId, true);
+  const syncedAt = async (course: any) => course.rosterVersion === 2 ? 0 : Number((await db.doc('sync/status').get()).data()?.lastRosterSyncedAt) || 0;
+  let version = versionOf(c, await syncedAt(c));
+  for (let attempt = 1; ; attempt++) {
+    if (!c.published) fail('請先發布課程再查看完成度');
+    if (!c.published.classIds.includes(classId)) fail('班級不存在');
+    const roster = await rosterQuery(courseId, c)
+      .where('classId', '==', classId)
+      .orderBy('studentId')
+      .startAfter(req.data.after || '')
+      .limit(50)
+      .get();
+    const mapping = await statsRoster(db, rosterQuery, courseId, c, classId);
+    const byEmail = new Map<string, string>(Object.entries(mapping.emailToUid || {}));
+    const rows = await Promise.all(
+      roster.docs.map(async (d) => {
+        const uid = byEmail.get(d.data().email);
+        return {
+          ...d.data(),
+          uid: uid || null,
+          progress: normalizeProgress(uid ? (await db.doc(`courses/${courseId}/progress/${uid}`).get()).data() as Progress : undefined),
+        };
+      }),
+    );
+    // 回傳前再確認一次：教師仍有權限，且這一頁的名冊、帳號與課程是同一版。
+    const fresh = (await db.doc(`courses/${code(courseId)}`).get()).data();
+    if (!fresh?.teacherIds?.includes(p.uid)) throw new HttpsError('permission-denied', '未獲授權管理此課程');
+    const now = versionOf(fresh, await syncedAt(fresh));
+    if (now === version)
       return {
-        ...d.data(),
-        uid: uid || null,
-        progress: uid
-          ? (await db.doc(`courses/${req.data.courseId}/progress/${uid}`).get()).data() ||
-            emptyProgress()
-          : emptyProgress(),
+        course: completionCourse(c),
+        // 前端比對各頁的版本；轉班、換信箱或帳號改變都會不同，不同就整班重新載入。
+        rosterKey: statsHash([version, Object.entries(mapping.emailToUid || {}).sort(([a], [b]) => (a < b ? -1 : 1))]),
+        rows,
+        next: roster.size === 50 ? roster.docs.at(-1)!.data().studentId : null,
       };
-    }),
-  );
-  return { course: completionCourse(c), rows, next: roster.size === 50 ? roster.docs.at(-1)!.data().studentId : null };
+    if (attempt >= 3) throw new HttpsError('aborted', '名冊或課程正在變動，請稍後重新讀取');
+    c = fresh;
+    version = now;
+  }
 });
 export const createSnapshot = onCall('createSnapshot', options, async (req) => {
   const { c, p } = await access(req, req.data.courseId, true);
@@ -1569,7 +1597,7 @@ export const saveLearningEvents = onCall('saveLearningEvents', options, async (r
     const key = chapter ? chapterActivityKey(requestedChapter, activityId) : `${unitId}_${activityId}`;
     tx.set(progressRef, {
       uid: p.uid, classId: p.classId,
-      ...(info.completed ? { activityUpdatedAt: at, activities: { [key]: { position: 1, completed: true } } } : {}),
+      ...(info.completed ? { activityUpdatedAt: at, completionUpdatedAt: FieldValue.serverTimestamp(), activities: { [key]: { position: 1, completed: true } } } : {}),
       activityHistory: { [key]: info.history },
     }, { merge: true });
   }, c.features?.singleWindow === true ? readWindowClaim(req.data.window) : undefined);
@@ -1639,6 +1667,12 @@ export const { getAnswerIntegrityStats, recordPracticeLeaves } = createIntegrity
 export const { getStudentUnitAttempts, getActivitySessions, backfillActivityHistory } = createActivityHistoryHandlers(db, access, options);
 
 export const getClassUsageStats = createUsageHandler(db, access, rosterQuery, options);
+
+export const { getCompletionBoard } = createCompletionBoardHandlers(db, access, rosterQuery, options);
+
+export const { recordPlatformOpen, getClassPlatformUsage, getStudentPlatformUsage } = createStudentUsageHandlers(
+  db, (req, courseId, teacher, cached) => access(req, courseId, teacher, cached ? learningAccessCache : undefined), rosterQuery, options,
+);
 
 export const { getCompletionDaily, rebuildStats, dailyStats } = createAggregationHandlers(db, access, rosterQuery, options);
 

@@ -1,8 +1,8 @@
 // A transactional Firestore test double. Reads-after-writes and undefined values fail like Firestore.
-const { getFirestore } = require('firebase-admin/firestore');
+const { getFirestore, Timestamp } = require('firebase-admin/firestore');
 function memoryDb() {
   const db = getFirestore(),
-    originals = { doc: db.doc, collection: db.collection, runTransaction: db.runTransaction };
+    originals = { doc: db.doc, collection: db.collection, runTransaction: db.runTransaction, getAll: db.getAll };
   const data = new Map(),
     transactions = [],
     writes = [];
@@ -13,6 +13,8 @@ function memoryDb() {
     exists: data.has(path),
     data: () => clone(data.get(path)),
     ref: doc(path),
+    // 正式 SDK 的每次讀取都帶讀取時間。
+    readTime: Timestamp.now(),
   });
   const noUndefined = (v) => {
     if (v === undefined) throw Error('undefined write');
@@ -70,13 +72,15 @@ function memoryDb() {
             const result = snapshot(key);
             return fields ? { ...result, data: () => clone(Object.fromEntries(fields.map(f => [f, data.get(key)[f]]))) } : result;
           });
-        return { docs, size: docs.length };
+        return { docs, size: docs.length, readTime: Timestamp.now() };
       },
     };
     return q;
   }
   db.doc = doc;
   db.collection = collection;
+  // 假參照是普通物件，正式 getAll 會誤認為讀取選項而回傳空清單，所以一併替換。
+  db.getAll = (...refs) => Promise.all(refs.map((ref) => ref.get()));
   db.runTransaction = async (fn) => {
     const staged = [];
     let didWrite = false;

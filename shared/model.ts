@@ -200,6 +200,8 @@ export interface Attempt {
 }
 export interface Progress {
   activityUpdatedAt?: number;
+  /** 最近一次可能改變完成度的寫入（Firestore 伺服器時間）；只供教師看板增量查詢，不回傳學生端。 */
+  completionUpdatedAt?: unknown;
   units: Record<
     string,
     { best: number; attempts: number; updatedAt: number; passedAt?: number; fullAttempts?: number; timing?: TimingStats; wrong?: Record<string, Record<string, WrongEntry> | string[]> }
@@ -498,15 +500,29 @@ export function unitCompletion(unit: Unit, p: Progress, formulaVersion = CURRENT
 export function complete(unit: Unit, p: Progress, formulaVersion = CURRENT_COMPLETION_FORMULA_VERSION) {
   return unitCompletion(unit, p, formulaVersion).done;
 }
+/**
+ * 一項活動實際採用的進度紀錄；完成公式、個人明細與單一活動名單共用。
+ * 沒有 chapters 的舊課程才看第一個分類的舊鍵：新鍵完成 → 舊鍵完成 → 新鍵未完成 → 舊鍵未完成。
+ */
+export function activityRecord(course: Course, name: string, activityId: string, p: Progress) {
+  const key = chapterActivityKey(name, activityId);
+  const legacyUnit = !course.chapters ? course.units.find((u) => chapterName(u) === name) : undefined;
+  const legacyKey = legacyUnit ? `${legacyUnit.id}_${activityId}` : '';
+  const current = p.activities?.[key];
+  const legacy = legacyKey ? p.activities?.[legacyKey] : undefined;
+  const record = current?.completed ? current : legacy?.completed ? legacy : current ?? legacy;
+  const own = p.activityHistory?.[key], old = legacyKey ? p.activityHistory?.[legacyKey] : undefined;
+  // 新舊兩個鍵都有歷史時，首次完成時間取較早的，不因換鍵而遺失。
+  const firsts = [own?.firstCompletedAt, old?.firstCompletedAt].filter((t): t is number => !!t);
+  const history = own && old && firsts.length ? { ...own, firstCompletedAt: Math.min(...firsts) } : own ?? old;
+  return { record, history, legacyUnitId: legacyUnit?.id };
+}
 /** Keep the first-unit fallback for courses that still use legacy activity keys. */
 export function chapterRequiredActivityProgress(course: Course, name: string, p: Progress) {
   const chapter = chaptersOf(course)[name];
   if (!chapter) return [];
-  const legacyUnit = !course.chapters ? course.units.find((u) => chapterName(u) === name) : undefined;
   return requiredActivities(chapter).map((activity) => {
-    const current = p.activities?.[chapterActivityKey(name, activity.id)];
-    const legacy = !course.chapters ? p.activities?.[`${legacyUnit?.id}_${activity.id}`] : undefined;
-    const record = current?.completed ? current : legacy?.completed ? legacy : current ?? legacy;
+    const { record } = activityRecord(course, name, activity.id, p);
     return { activity, completed: !!record?.completed, updatedAt: record?.updatedAt };
   });
 }

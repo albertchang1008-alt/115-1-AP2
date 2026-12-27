@@ -258,7 +258,7 @@ export default function TeachingControl({
         )}
         {!api.preview && <button className={panel === 'questions' ? 'primary' : ''} onClick={() => setPanel('questions')}>題目管理</button>}
         <button className={panel === 'flow' ? 'primary' : ''} onClick={() => setPanel('flow')}>
-          學生學習進度
+          單元開放
         </button>
         {featureEnabled(course, 'assessments') && (
           <button className={panel === 'exams' ? 'primary' : ''} onClick={() => setPanel('exams')}>

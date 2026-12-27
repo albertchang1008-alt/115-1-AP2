@@ -70,8 +70,8 @@ async function everywhere(ctx: any, progress: Progress) {
   const snapshotId = 'snap' + Math.random().toString(36).slice(2, 10);
   await f.createSnapshot.run(teacher({ snapshotId }));
   const { meta, rows } = await f.getSnapshots.run(teacher({ snapshotId }));
-  assert.equal(cached.source, 'completionDaily');
-  for (const [name, s] of [['即時', live], ['每日', daily.summary], ['快取', cached]] as const) {
+  assert.equal(cached.source, 'completionBoard');
+  for (const [name, s] of [['即時', live], ['每日', daily.summary], ['再查一次', cached]] as const) {
     assert.deepEqual([s.completedRequiredChapters, s.requiredChapterOpportunities], [expected.done, expected.total], name);
     for (const x of s.chapters) {
       const mine = chapterCompletion(course, x.chapterId, progress);

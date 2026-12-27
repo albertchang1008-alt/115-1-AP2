@@ -4,11 +4,9 @@ import {
   boardStatuses,
   chapterCellState,
   chapterDetailItems,
-  classCompletionSummary,
   completionBoardCourse,
   defaultBoardPreferences,
   detailItemVisible,
-  filteredClassCompletionSummary,
   maskStudentId,
   matrixChapters,
   projectionName,
@@ -30,28 +28,29 @@ test('遮名：姓名中間字改O、學號留末3碼', () => {
   assert.equal(projectionName('Amy'), 'AOy');
   assert.equal(projectionName('林'), 'O');
   assert.equal(projectionName('  '), '');
-  assert.equal(maskStudentId('110510045'), '＊＊＊045');
+  assert.equal(maskStudentId('999010045'), '＊＊＊045');
   assert.equal(maskStudentId('12'), '＊＊＊');
 });
 
-test('偏好只記狀態篩選；預設只勾進行中；storage失敗退回預設', () => {
-  assert.deepEqual(defaultBoardPreferences(), { statuses: ['inProgress'] });
+test('偏好只記狀態篩選；預設四種全勾；storage失敗退回預設', () => {
+  const everything = { statuses: [...boardStatuses] };
+  assert.deepEqual(defaultBoardPreferences(), everything);
   const mem = new Map<string, string>();
   const storage = { getItem: (k: string) => mem.get(k) ?? null, setItem: (k: string, v: string) => void mem.set(k, v) };
-  assert.deepEqual(readBoardPreferences(() => storage), { statuses: ['inProgress'] });
+  assert.deepEqual(readBoardPreferences(() => storage), everything);
   assert.equal(saveBoardPreferences(() => storage, { statuses: ['notStarted', 'inProgress'] }), true);
   assert.deepEqual(readBoardPreferences(() => storage), { statuses: ['inProgress', 'notStarted'] });
   assert.equal([...mem.values()].some((v) => /name|projection|mask/i.test(v)), false, '不記遮名狀態');
   const broken = () => {
     throw Error('blocked');
   };
-  assert.deepEqual(readBoardPreferences(broken), { statuses: ['inProgress'] });
+  assert.deepEqual(readBoardPreferences(broken), everything);
   assert.equal(saveBoardPreferences(broken, { statuses: ['done'] }), false);
   for (const bad of ['{', '{"statuses":[]}', '{"statuses":["x"]}', '{"statuses":"done"}'])
-    assert.deepEqual(readBoardPreferences(() => ({ getItem: () => bad })), { statuses: ['inProgress'] });
+    assert.deepEqual(readBoardPreferences(() => ({ getItem: () => bad })), everything);
 });
 
-test('全部勾選：矩陣、計量與現行完全相同', () => {
+test('全部勾選：矩陣與逐格判定完全相同', () => {
   for (const cl of c.classIds) {
     const course = completionBoardCourse(c, cl),
       m = statusMatrix(course, rows[cl], boardStatuses, now);
@@ -60,13 +59,10 @@ test('全部勾選：矩陣、計量與現行完全相同', () => {
     for (const row of m.rows)
       for (const { name } of m.chapters)
         assert.deepEqual(row.cells.get(name), chapterCellState(course, name, row.student.progress, now));
-    const { matched, ...rest } = filteredClassCompletionSummary(c, cl, rows[cl], boardStatuses, now);
-    assert.deepEqual(rest, classCompletionSummary(c, cl, rows[cl], now));
-    assert.equal(matched, rows[cl].length);
   }
 });
 
-test('只勾進行中：只留進行中的格、列、欄；計量為符合人數占全班', () => {
+test('只勾進行中：只留進行中的格、列、欄', () => {
   const cl = '護二甲',
     course = completionBoardCourse(c, cl),
     m = statusMatrix(course, rows[cl], ['inProgress'], now);
@@ -78,17 +74,6 @@ test('只勾進行中：只留進行中的格、列、欄；計量為符合人�
   for (const row of m.rows) for (const cell of row.cells.values()) assert.equal(cell.state, 'inProgress');
   for (const { name } of m.chapters) assert(m.rows.some((row) => row.cells.has(name)), `${name} 欄應有進行中`);
   assert(m.chapters.length < matrixChapters(course).length, '沒有人進行中的章節整欄隱藏');
-  const s = filteredClassCompletionSummary(c, cl, rows[cl], ['inProgress'], now),
-    full = classCompletionSummary(c, cl, rows[cl], now);
-  assert.equal(s.matched, m.rows.length);
-  assert.equal(s.count, full.count);
-  assert.equal(s.allDone, full.allDone);
-  assert.equal(s.averageDone, full.averageDone);
-  for (const { name } of m.chapters) {
-    const n = m.rows.filter((row) => row.cells.has(name)).length;
-    assert.equal(s.rates[name].done, n);
-    assert.equal(s.rates[name].percent, (100 * n) / rows[cl].length);
-  }
   const overdueOnly = statusMatrix(course, rows[cl], ['inProgress', 'notStarted'], now, true);
   assert(overdueOnly.rows.every((row) => row.overdue > 0), '與只看有逾期取交集');
 });
@@ -139,7 +124,7 @@ test('明細依篩選顯示：已完成需勾完成；未完成勾任一非完�
   assert.equal(detailItemVisible(false, ['notOpen']), true);
 });
 
-test('已考完的單元：預設隱藏、完成度只算看得到的單元，記憶偏好', async () => {
+test('已考完的單元：一律不列入，完成度只算目前單元', async () => {
   const { archivedChapterNames, withoutArchivedChapters } = await import('../shared/completionBoard');
   const archived = { ...c, units: c.units.map((u) => (u.group === c.units[0].group ? { ...u, visibility: 'archived' as const } : u)) };
   const name = archivedChapterNames(archived);
@@ -151,10 +136,7 @@ test('已考完的單元：預設隱藏、完成度只算看得到的單元，�
   const shown = statusMatrix(completionBoardCourse(hidden, '護二甲'), rows['護二甲'], boardStatuses, now).rows[0];
   assert.ok(shown.total < full.total, '完成度分母只算看得到的單元');
   assert.equal(withoutArchivedChapters(c), c, '沒有已考完單元時原樣傳回');
-  const store = new Map<string, string>();
-  const storage = () => ({ getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v) });
-  saveBoardPreferences(storage, { statuses: ['done'], showArchived: true });
-  assert.deepEqual(readBoardPreferences(storage), { statuses: ['done'], showArchived: true });
-  saveBoardPreferences(storage, { statuses: ['done'] });
-  assert.deepEqual(readBoardPreferences(storage), { statuses: ['done'] });
+  // 舊版瀏覽器記住的篩選不帶進新版。
+  const old = new Map([['course-completion-board-display', JSON.stringify({ statuses: ['inProgress'], showArchived: true })]]);
+  assert.deepEqual(readBoardPreferences(() => ({ getItem: (k: string) => old.get(k) ?? null })), defaultBoardPreferences());
 });

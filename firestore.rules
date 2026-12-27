@@ -111,6 +111,8 @@ service cloud.firestore {
     }
     // 錯題處方籤只走 callable（#85）
     match /courses/{courseId}/prescriptions/{document=**} { allow read, write: if false; }
+    // 學生開啟平台的紀錄：學生也讀不到自己的，教師只經由已授權的 callable 讀取。
+    match /courses/{courseId}/studentUsage/{document=**} { allow read, write: if false; }
     match /{document=**} { allow read, write: if false; }
   }
 }

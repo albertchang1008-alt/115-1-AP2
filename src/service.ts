@@ -1,4 +1,5 @@
-import { classifyAttemptIntegrity } from '../shared/answerIntegrity';
+import { classifyAttemptIntegrity, isTestClass } from '../shared/answerIntegrity';
+import { packBoard, rowsSummary } from '../shared/completionBase';
 import { withoutDisabledActivities } from '../shared/features';
 import { courseRevision, assertExpectedRevision } from '../shared/courseDraft';
 import { initializeApp } from 'firebase/app';
@@ -22,6 +23,7 @@ import {
   Report,
   Seen,
   emptyProgress,
+  orderedChapters,
   applyAttempt,
   effectiveWrong,
   updateWrong,
@@ -367,6 +369,22 @@ export function memoryApi(initial = sampleCourse(), bank: Question[] = sampleQue
           break;
         case 'getCompletion':
           result = { course: withoutDisabledActivities(published, draft.features), rows: roster.filter((r) => r.classId === d.classId).map((r) => ({ ...r, progress: emptyProgress() })), next: null };
+          break;
+        case 'getCompletionBoard': {
+          const course = withoutDisabledActivities(published, draft.features),
+            only = d.classId as string | undefined;
+          const classes = (only ? [only] : course.classIds.filter((id) => !isTestClass(id))).map((classId) => ({
+            classId, status: 'ok' as const, updatedAt: Date.now(), duplicateAccounts: 0,
+            summary: rowsSummary(course, classId, roster.filter((r) => r.classId === classId).map(() => ({ progress: emptyProgress() }))),
+          }));
+          result = packBoard({
+            chapters: orderedChapters(course).map(({ name, chapter }) => ({ name, title: chapter.title || name })),
+            classes, incomplete: false, testClasses: course.classIds.filter(isTestClass),
+          }, !only);
+          break;
+        }
+        case 'getClassPlatformUsage':
+          result = { now: Date.now(), startedAt: null, students: {} };
           break;
         case 'updateReports':
           for (const a of attempts.filter((a) => !a.processed)) {

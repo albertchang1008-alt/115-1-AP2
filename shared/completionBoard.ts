@@ -1,7 +1,7 @@
 import {
   Course,
   Progress,
-  chapterActivityKey,
+  activityRecord,
   chapterCompletion,
   chapterName,
   chapterRequiredActivityProgress,
@@ -15,15 +15,25 @@ import {
 } from './model';
 
 export type ChapterCellStatus = 'notOpen' | 'done' | 'inProgress' | 'notStarted';
-/** Display-only: callers pass the course after forClass; v3 completion is unchanged. */
-export function chapterCellState(course: Course, name: string, p: Progress, now = Date.now()) {
+/** 不隨現在時間改變的完成狀態；看板的底與畫面格子共用這一份判定。 */
+export function chapterProgressState(course: Course, name: string, p: Progress) {
   const chapter = chaptersOf(course)[name],
     result = chapterCompletion(course, name, p);
   const units = course.units.filter((u) => chapterName(u) === name);
-  const opens = chapter?.opensAt ? parseCourseTime(chapter.opensAt) : NaN;
   const due = chapter?.dueAt ? parseCourseTime(chapter.dueAt) : NaN;
-  const started =
-    units.some((u) => (p.units?.[u.id]?.attempts || 0) > 0) || result.completedActivities > 0;
+  return {
+    result,
+    due,
+    opens: chapter?.opensAt ? parseCourseTime(chapter.opensAt) : NaN,
+    started:
+      units.some((u) => (p.units?.[u.id]?.attempts || 0) > 0) || result.completedActivities > 0,
+    lateDone:
+      result.eligible && result.done && units.some((u) => (p.units?.[u.id]?.passedAt || 0) > due),
+  };
+}
+/** Display-only: callers pass the course after forClass; v3 completion is unchanged. */
+export function chapterCellState(course: Course, name: string, p: Progress, now = Date.now()) {
+  const { result, due, opens, started, lateDone } = chapterProgressState(course, name, p);
   const state: ChapterCellStatus =
     !result.done && opens > now
       ? 'notOpen'
@@ -35,8 +45,7 @@ export function chapterCellState(course: Course, name: string, p: Progress, now 
   return {
     state,
     overdue: result.eligible && due < now && !result.done,
-    lateDone:
-      result.eligible && result.done && units.some((u) => (p.units?.[u.id]?.passedAt || 0) > due),
+    lateDone,
     eligible: result.eligible,
   };
 }
@@ -55,6 +64,7 @@ export interface CompletionStudent {
   email: string;
   classId: string;
   enabled: boolean;
+  test?: boolean;
   uid?: string | null;
   progress: Progress;
 }
@@ -139,22 +149,45 @@ export function matrixChapters(course: Course) {
     (a, b) => Number(b.chapter.required) - Number(a.chapter.required),
   );
 }
+/** 匯出用的欄名：與固定欄位或別的單元同名時附上單元代碼，不讓後面的欄蓋掉前面的。 */
+export function uniqueColumns(items: { name: string; label: string }[], reserved: readonly string[]) {
+  const used = new Set(reserved),
+    counts = new Map<string, number>();
+  for (const { label } of items) counts.set(label, (counts.get(label) || 0) + 1);
+  return new Map(
+    items.map(({ name, label }) => {
+      const base = counts.get(label)! > 1 || used.has(label) ? `${label}（${name}）` : label;
+      let column = base;
+      for (let i = 2; used.has(column); i++) column = `${base}-${i}`;
+      used.add(column);
+      return [name, column];
+    }),
+  );
+}
+const matrixColumns = ['姓名', '學號', '班級', '已完成', '應完成'];
 export function matrixCsv(
   course: Course,
   classId: string,
   rows: CompletionStudent[],
   now = Date.now(),
+  /** 之後還會加上的欄名，單元欄不得與其相同。 */
+  reserved: readonly string[] = [],
 ): Record<string, string | number>[] {
-  const visible = completionBoardCourse(course, classId);
+  const visible = completionBoardCourse(course, classId),
+    chapters = matrixChapters(visible),
+    columns = uniqueColumns(
+      chapters.map(({ name, chapter }) => ({ name, label: (chapter.title || name) + (chapter.required ? '' : '（選看）') })),
+      [...matrixColumns, ...reserved],
+    );
   return rows.map((r) => ({
     姓名: r.name,
     學號: r.studentId,
-    班級: classId,
+    班級: course.classNames?.[classId] || classId,
     已完成: completion(visible, r.progress).done,
     應完成: completion(visible, r.progress).total,
     ...Object.fromEntries(
-      matrixChapters(visible).map(({ name, chapter }) => [
-        chapter.title || name,
+      chapters.map(({ name }) => [
+        columns.get(name)!,
         chapterCellLabel(chapterCellState(visible, name, r.progress, now)),
       ]),
     ),
@@ -163,9 +196,10 @@ export function matrixCsv(
 
 export const boardStatuses = ['done', 'inProgress', 'notStarted', 'notOpen'] as const;
 /** 只記狀態篩選；遮名不記憶，每次開啟一律遮名（教師 2026-11-05 11:35）。 */
-export type BoardPreferences = { statuses: ChapterCellStatus[]; showArchived?: boolean };
-export const boardPreferenceKey = 'course-completion-board-display';
-export const defaultBoardPreferences = (): BoardPreferences => ({ statuses: ['inProgress'] });
+export type BoardPreferences = { statuses: ChapterCellStatus[] };
+// 新版預設列出全班，舊版記住的篩選不沿用，所以換新的鍵。
+export const boardPreferenceKey = 'course-completion-board-display-v2';
+export const defaultBoardPreferences = (): BoardPreferences => ({ statuses: [...boardStatuses] });
 export function readBoardPreferences(storage: () => Pick<Storage, 'getItem'>): BoardPreferences {
   try {
     const value = JSON.parse(storage().getItem(boardPreferenceKey) ?? 'null');
@@ -175,7 +209,6 @@ export function readBoardPreferences(storage: () => Pick<Storage, 'getItem'>): B
     }
     return {
       statuses: boardStatuses.filter((status) => value.statuses.includes(status)),
-      ...(value.showArchived === true ? { showArchived: true } : {}),
     };
   } catch {
     return defaultBoardPreferences();
@@ -183,7 +216,7 @@ export function readBoardPreferences(storage: () => Pick<Storage, 'getItem'>): B
 }
 export function saveBoardPreferences(storage: () => Pick<Storage, 'setItem'>, value: BoardPreferences) {
   try {
-    storage().setItem(boardPreferenceKey, JSON.stringify({ statuses: value.statuses, ...(value.showArchived ? { showArchived: true } : {}) }));
+    storage().setItem(boardPreferenceKey, JSON.stringify({ statuses: value.statuses }));
     return true;
   } catch {
     return false;
@@ -225,23 +258,6 @@ export function statusMatrix(course: Course, students: CompletionStudent[], stat
   return { rows, chapters: all ? chapters : chapters.filter(({ name }) => rows.some((row) => row.cells.has(name))) };
 }
 
-/**
- * 依狀態篩選的班級摘要。全部勾選時與 classCompletionSummary 完全相同。
- * 篩選時：各章比率改為「符合篩選的格子數／全班人數」；matched 為至少一格符合的人數；
- * overdue 只計符合篩選且逾期者；人數、全部完成、平均完成仍以完整名冊計算（加總權重不變）。
- */
-export function filteredClassCompletionSummary(course: Course, classId: string, rows: CompletionStudent[], statuses: readonly ChapterCellStatus[], now: number) {
-  const full = classCompletionSummary(course, classId, rows, now);
-  if (boardStatuses.every((status) => statuses.includes(status))) return { ...full, matched: full.count };
-  const matrix = statusMatrix(completionBoardCourse(course, classId), rows, statuses, now);
-  const rates: Record<string, ChapterRate> = {};
-  for (const { name, chapter } of matrix.chapters) {
-    const done = matrix.rows.filter((row) => row.cells.has(name)).length;
-    rates[name] = { done, total: rows.length, percent: rows.length ? 100 * done / rows.length : null, required: chapter.required, dueAt: chapter.dueAt };
-  }
-  return { ...full, rates, matched: matrix.rows.length, overdue: matrix.rows.filter((row) => row.overdue > 0).length };
-}
-
 /** 學生章節明細的逐項資料；完成判定與 chapterCompletion 共用。 */
 export function chapterDetailItems(course: Course, name: string, p: Progress) {
   const categories = course.units
@@ -250,12 +266,9 @@ export function chapterDetailItems(course: Course, name: string, p: Progress) {
       const entry = p.units?.[unit.id];
       return { unit, entry, done: !!unit.bankVersion && (entry?.best ?? -1) >= unit.threshold };
     });
-  const legacyUnit = !course.chapters ? course.units.find((u) => chapterName(u) === name) : undefined;
   const activities = chapterRequiredActivityProgress(course, name, p).map((row) => {
-    const key = chapterActivityKey(name, row.activity.id), legacyKey = legacyUnit ? `${legacyUnit.id}_${row.activity.id}` : '';
-    const record = p.activities?.[key] ?? (legacyKey ? p.activities?.[legacyKey] : undefined);
-    const history = p.activityHistory?.[key] ?? (legacyKey ? p.activityHistory?.[legacyKey] : undefined);
-    return { ...row, done: row.completed, position: record?.position || 0, history, legacyUnitId: legacyUnit?.id };
+    const { record, history, legacyUnitId } = activityRecord(course, name, row.activity.id, p);
+    return { ...row, done: row.completed, position: record?.position || 0, history, legacyUnitId };
   });
   return { categories, activities };
 }
@@ -278,6 +291,13 @@ export function archivedChapterNames(course: Course) {
     .filter(({ units }) => units.length > 0 && units.every((u) => unitVisibility(u) === 'archived'))
     .map(({ name }) => name);
 }
+/** 看板的範圍：先套班級，再拿掉該班已全部考完的單元。比較表、學生明細、單一活動與 CSV 共用。 */
+export function currentClassCourse(published: Course, classId: string) {
+  return withoutArchivedChapters(completionBoardCourse(published, classId));
+}
+/** 計入人數的學生：啟用且不是測試標記；尚未登入也算。 */
+export const boardStudents = <T extends { enabled: boolean; test?: boolean }>(rows: T[]) =>
+  rows.filter((r) => r.enabled === true && !r.test);
 /** 看板用：拿掉已考完的單元，完成度只算剩下的單元；不改任何資料。 */
 export function withoutArchivedChapters(course: Course): Course {
   const names = new Set(archivedChapterNames(course));

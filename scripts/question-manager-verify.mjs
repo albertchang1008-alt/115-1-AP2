@@ -73,7 +73,7 @@ try {
   await page.goto(base);
   await page.getByRole('button', { name: '題目管理', exact: true }).click();
   await page.getByRole('textbox', { name: '題目標題', exact: true }).waitFor();
-  assert.equal(await page.getByRole('button', { name: '學生學習進度', exact: true }).count(), 1);
+  assert.equal(await page.getByRole('button', { name: '單元開放', exact: true }).count(), 1);
   assert.equal(await page.getByRole('button', { name: '前測／後測', exact: true }).count(), 1);
   await page.getByText('已有 3 輪作答', { exact: true }).waitFor();
   await page

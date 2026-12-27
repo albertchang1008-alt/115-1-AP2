@@ -1,6 +1,6 @@
 {
   "name": "course-platform-functions",
-  "version": "1.21.0",
+  "version": "1.22.0",
   "private": true,
   "main": "lib/functions/src/index.js",
   "engines": {

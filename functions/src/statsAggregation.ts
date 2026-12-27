@@ -1,7 +1,7 @@
 import { HttpsError } from 'firebase-functions/v2/https';
 import { onCall } from './callable';
 import { onSchedule } from 'firebase-functions/v2/scheduler';
-import type { Firestore } from 'firebase-admin/firestore';
+import { FieldPath, type Firestore } from 'firebase-admin/firestore';
 import {
   forClass,
   orderedChapters,
@@ -145,29 +145,35 @@ export function createAggregationHandlers(
   const rebuildStats = onCall('rebuildStats', { ...options, timeoutSeconds: 540 }, async (req) => {
     const { cid, c, cl } = await validate(req),
       dryRun = req.data.dryRun !== false,
+      only = req.data.only;
+    // 新版看板只補算作答時間；不帶 only 時維持舊版一次補算三種，供退版使用。
+    if (only !== undefined && only !== 'timing') throw new HttpsError('invalid-argument', '補算項目無效');
+    const timingOnly = only === 'timing',
       roster = await statsRoster(db, rosterQuery, cid, c, cl, true, false),
       students = roster.students.sort((a, b) => a.uid.localeCompare(b.uid));
     const today = dayStart(taipeiDay(Date.now())),
       dates = Array.from({ length: 28 }, (_, i) => taipeiDay(today - (27 - i) * 86400000));
     const tasks = [
         ...students.map((s) => ({ kind: 'timing', id: s.uid })),
-        ...dates.map((date) => ({ kind: 'usage', id: date })),
-        { kind: 'completion', id: cl },
+        ...(timingOnly
+          ? []
+          : [...dates.map((date) => ({ kind: 'usage', id: date })), { kind: 'completion', id: cl }]),
       ],
-      planHash = statsHash([cid, cl, completionStamp(c), students, dates]);
+      planHash = statsHash([cid, cl, completionStamp(c), students, dates, ...(timingOnly ? [only] : [])]);
     const plan = {
       planHash,
-      documents: students.length + 28 + 2,
+      documents: timingOnly ? students.length : students.length + 28 + 2,
       timingDocuments: students.length,
-      usageDocuments: 28,
-      completionDocuments: 1,
-      rosterCacheDocuments: 1,
+      usageDocuments: timingOnly ? 0 : 28,
+      completionDocuments: timingOnly ? 0 : 1,
+      rosterCacheDocuments: timingOnly ? 0 : 1,
       tasks: tasks.length,
       readEstimate: {
         rosterPerBatch: roster.reads,
         timingProgress: students.length * 2,
-        completionProgress: students.length,
-        maxSourceDocuments: students.length * 50000 + 28 * (10000 + 2000 + 20000 + 2000),
+        completionProgress: timingOnly ? 0 : students.length,
+        maxSourceDocuments:
+          students.length * 50000 + (timingOnly ? 0 : 28 * (10000 + 2000 + 20000 + 2000)),
         attempts: '全學期逐生分頁，上限每生50000',
         usage: '28日receivedAt範圍＋教材事件＋活動最新進度；每批實際reads回報',
       },
@@ -227,6 +233,15 @@ export function createAggregationHandlers(
             );
           if (nowSignature !== signature)
             throw new HttpsError('aborted', '補算期間新增作答，請重試同一cursor');
+          if (timingOnly) {
+            // 只更新作答時間：活動時間、班級與其他進度欄位都不動。沒有任何紀錄的分類不必補。
+            const patch = Object.entries(timings).flatMap(([id, timing]): unknown[] =>
+              p.units?.[id] ? [new FieldPath('units', id, 'timing'), timing]
+              : timing.attempts ? [new FieldPath('units', id), { best: -1, attempts: 0, updatedAt: 0, timing }] : []);
+            if (current.exists && patch.length)
+              tx.update(ref, patch[0] as FieldPath, patch[1], ...patch.slice(2));
+            return;
+          }
           const us = { ...(p.units || {}) };
           for (const [id, timing] of Object.entries(timings))
             us[id] = { ...(us[id] || { best: -1, attempts: 0, updatedAt: 0 }), timing };

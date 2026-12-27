@@ -41,7 +41,7 @@ let saved = course;
 const api: API = { preview: false, async call<T>(name: string, data?: any) {
   if (name === 'getCompletion') return {
     course: await published(),
-    rows: [{ uid: 'fixture', studentId: 'fixture-1', classId: 'A', name: '測試帳號', progress }],
+    rows: [{ uid: 'fixture', studentId: 'fixture-1', classId: 'A', name: '測試帳號', enabled: true, progress }],
     next: null,
   } as T;
   return mem.call<T>(name, data);

@@ -1,3 +1,4 @@
+import os from 'node:os';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -12,7 +13,8 @@ const require = createRequire(new URL('../functions/package.json', import.meta.u
   { getFirestore, Timestamp } = require('firebase-admin/firestore'),
   db = getFirestore();
 const out = path.resolve(
-  process.argv[process.argv.indexOf('--out') + 1] || '/tmp/stats-aggregation',
+  (process.argv.includes('--out') && process.argv[process.argv.indexOf('--out') + 1])
+    || path.join(process.env.RUNNER_TEMP || os.tmpdir(), 'stats-aggregation'),
 );
 fs.mkdirSync(out, { recursive: true });
 const cid = 'aggregation-demo',
@@ -143,7 +145,7 @@ const stats = await h.getAnswerIntegrityStats.run(req({ unitId: 'u' }));
 assert.equal(stats.reads.attempts, 0);
 assert.equal(stats.reads.progress, 1);
 const summary = await h.getCompletionSummary.run(req());
-assert.equal(summary.source, 'completionDaily');
+assert.equal(summary.source, 'completionBoard');
 assert.equal(summary.enabledStudents, 1);
 const { taipeiDay } = require('../functions/lib/shared/usageStats.js');
 await h.dailyStats.run({ scheduleTime: new Date().toISOString() });

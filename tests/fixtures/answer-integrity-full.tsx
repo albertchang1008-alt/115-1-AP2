@@ -1,10 +1,8 @@
-import { CompletionDailyPanel } from '../../src/CompletionDailyPanel';
-import { ClassUsagePanel } from '../../src/ClassUsagePanel';
+import { StatsMaintenance } from '../../src/StatsMaintenance';
 import { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Quiz } from '../../src/Student';
-import { StudentDetail } from '../../src/App';
-import { AnswerIntegrityOverview } from '../../src/AnswerIntegrityPanel';
+import { CompletionPage, StudentDetail } from '../../src/App';
 import { Flashcards, PracticeSession } from '../../src/PracticeModes';
 import type { API } from '../../src/service';
 import type { Attempt, Progress } from '../../shared/model';
@@ -66,8 +64,7 @@ function Fixture() {
         {[
           ['profile', '個人檔案'],
           ['class', '全班總覽'],
-          ['usage', '使用情況'],
-          ['summary', '完成度摘要'],
+          ['summary', '平台設定'],
           ['quiz', '開始完整測驗'],
           ['flash', '開始閃卡'],
           ['wrong', '錯題練習'],
@@ -94,12 +91,9 @@ function Fixture() {
             notify={setStatus}
           />
         )}
-        {view === 'summary' && <CompletionDailyPanel api={teacher} course={fixture.course} />}
-        {view === 'usage' && (
-          <ClassUsagePanel api={teacher} courseId={fixture.course.id} classId="A" />
-        )}
+        {view === 'summary' && <StatsMaintenance api={teacher} course={fixture.course} />}
         {view === 'class' && (
-          <AnswerIntegrityOverview key={run} course={fixture.course} api={teacher} classId="A" />
+          <CompletionPage key={run} course={fixture.course} api={teacher} notify={setStatus} />
         )}
         {view === 'quiz' && (
           <Quiz

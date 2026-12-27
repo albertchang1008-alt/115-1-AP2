@@ -125,8 +125,7 @@ test('後台分類排序、首尾、欄位、發布與學生端及完成度明�
     assert.deepEqual(await practice.allTextContents(), titles);
 
     await page.evaluate(() => window.categoryOrderTest.mount('completion'));
-    await page.getByRole('button', { name: 'A', exact: true }).click();
-    await page.getByRole('button', { name: '更新', exact: true }).click();
+    await page.getByRole('button', { name: 'A ›', exact: true }).click();
     await page.getByRole('checkbox', { name: /未開始/ }).check();
     const matrix = page.getByRole('table', { name: 'A學生單元矩陣' });
     await matrix.getByRole('button', { name: /消化系統：/ }).click();
