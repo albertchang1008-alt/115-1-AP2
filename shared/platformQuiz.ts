@@ -112,8 +112,11 @@ export function resultVisible(
   const moodRequired = ctx.moodEnabled && session.moodRequired === true && !ctx.moodRecorded &&
     (session.state === 'submitted' || (released && ctx.now < at + MOOD_WINDOW));
   const studentId = ctx.studentId ?? session.studentId ?? '';
-  const block = released && !moodRequired && ctx.attendanceEnabled === true && studentId
-    ? presenceStudentBlock(quiz.presence, session.round, studentId, { attendanceEnabled: true, now: ctx.now })
+  const block = released && !moodRequired && studentId
+    ? presenceStudentBlock(quiz.presence, session.round, studentId, {
+        attendanceEnabled: ctx.attendanceEnabled === true,
+        now: ctx.now,
+      })
     : null;
   return {
     released,

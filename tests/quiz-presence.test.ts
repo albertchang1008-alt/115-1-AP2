@@ -182,6 +182,14 @@ test('applyPresenceMark：自動備註填入與清除、自寫備註保留', () 
   assert.equal(m2.next.noteAuto, false);
   const c2 = applyPresenceMark(m2.next, { mark: 'present' }, 't1', T0 + 500);
   assert.equal(c2.next.note, '教師手動備註');
+
+  // 自動備註原文重存後，noteAuto 維持 true，取消時仍會清除
+  const resaved = applyPresenceMark(m1.next, { note: PRESENCE_AUTO_ABSENT_NOTE }, 't1', T0 + 600);
+  assert.equal(resaved.changed, false);
+  assert.equal(resaved.next.noteAuto, true);
+  const c3 = applyPresenceMark(resaved.next, { mark: 'present' }, 't1', T0 + 700);
+  assert.equal(c3.next.note, undefined);
+  assert.equal(c3.next.noteAuto, undefined);
 });
 
 test('學生端遮分數與逾時安全網（含 legacy 舊場次與補考）', () => {
@@ -219,14 +227,18 @@ test('學生端遮分數與逾時安全網（含 legacy 舊場次與補考）', 
     presenceStudentBlock({ status: 'matched', legacy: true, closedAt, pendingIds: [], absentIds: ['S1'] }, 0, 'S1', { attendanceEnabled: true, now: closedAt + 60_000 }),
     'absent',
   );
-  // 補考與關閉點名功能不受影響
+  // 補考不受影響；關閉點名功能時 pending 照常顯示，但已標不在場仍不顯示
   assert.equal(
     presenceStudentBlock({ status: 'matched', closedAt, pendingIds: ['S1'], absentIds: ['S1'] }, 1, 'S1', { attendanceEnabled: true, now: closedAt + 60_000 }),
     null,
   );
   assert.equal(
-    presenceStudentBlock({ status: 'matched', closedAt, pendingIds: ['S1'], absentIds: ['S1'] }, 0, 'S1', { attendanceEnabled: false, now: closedAt + 60_000 }),
+    presenceStudentBlock({ status: 'matched', closedAt, pendingIds: ['S1'], absentIds: [] }, 0, 'S1', { attendanceEnabled: false, now: closedAt + 60_000 }),
     null,
+  );
+  assert.equal(
+    presenceStudentBlock({ status: 'matched', closedAt, pendingIds: ['S1'], absentIds: ['S1'] }, 0, 'S1', { attendanceEnabled: false, now: closedAt + 60_000 }),
+    'absent',
   );
 
   // resultVisible 整合

@@ -5,6 +5,7 @@
 import { taipeiDate, type AttendanceRecord, type AttendanceSession } from './attendance';
 
 export const PRESENCE_WINDOW_MS = 60 * 60_000;
+export const PRESENCE_MATCH_TIMEOUT_MS = 8_000;
 export const PRESENCE_COMPUTING_TIMEOUT_MS = 30_000;
 export const PRESENCE_NO_ATTENDANCE_WAIT_MS = 10 * 60_000;
 export const PRESENCE_NOTE_MAX = 200;
@@ -104,6 +105,8 @@ export interface QuizPresenceDetail {
   attendanceSessionIds: string[];
   rows: Record<string, QuizPresenceRow>;
   checkedAt: number;
+  /** 本次比對開始的單調時間戳（用來防止晚到的比對結果蓋掉較新的比對）。 */
+  matchStartedAt?: number;
   dismissed?: boolean;
   dismissedAt?: number;
 }
@@ -372,8 +375,10 @@ export function presenceStudentBlock(
   studentId: string,
   ctx: { attendanceEnabled: boolean; now: number },
 ): QuizPresenceStudentBlock {
-  if (!ctx.attendanceEnabled || sessionRound !== 0 || !presence) return null;
+  if (sessionRound !== 0 || !presence) return null;
+  // 已標〔不在場〕者，不論點名功能是否開啟都維持不顯示；只有教師取消才恢復。
   if (presence.absentIds?.includes(studentId)) return 'absent';
+  if (!ctx.attendanceEnabled) return null;
   if (presence.presentIds?.includes(studentId)) return null;
   if (presence.legacy) return null;
   if (presence.status === 'failed') return null;
@@ -437,13 +442,15 @@ export function applyPresenceMark(
   if (input.note !== undefined) {
     const trimmed = input.note.trim();
     const curNote = prev.note || '';
-    if (trimmed !== curNote) changed = true;
-    if (trimmed) {
-      next.note = trimmed;
-      next.noteAuto = false;
-    } else {
-      delete next.note;
-      delete next.noteAuto;
+    if (trimmed !== curNote) {
+      changed = true;
+      if (trimmed) {
+        next.note = trimmed;
+        next.noteAuto = false;
+      } else {
+        delete next.note;
+        delete next.noteAuto;
+      }
     }
   }
 

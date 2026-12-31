@@ -13,6 +13,7 @@ import { taipeiDate, type AttendanceRecord, type AttendanceSession } from '../..
 import { applySittingPresence } from '../../shared/examCenter';
 import { quizSittingId, type QuizControl } from '../../shared/platformQuiz';
 import {
+  PRESENCE_MATCH_TIMEOUT_MS,
   PRESENCE_NOTE_MAX,
   PRESENCE_WINDOW_MS,
   actualExamDate,
@@ -39,6 +40,10 @@ export interface RecomputePresenceOptions {
   /** 僅在教師首次打開上線前舊場次時設為 true，確保待確認不會突然遮蔽舊成績。 */
   legacyIfMissing?: boolean;
   now?: number;
+  /** 比對啟動時間（防止晚到的比對覆蓋較新的比對）。預設使用真實時鐘 Date.now()。 */
+  matchStartedAt?: number;
+  /** 單次比對逾時上限（毫秒），預設 8000ms。 */
+  timeoutMs?: number;
 }
 
 export interface PresenceAttendanceMeta {
@@ -171,14 +176,78 @@ export async function markPresenceFailed(
   db: Firestore,
   courseId: string,
   sittingId: string,
+  timeoutMs = 1500,
 ): Promise<void> {
   const qRef = quizRefFor(db, courseId, sittingId);
-  await db.runTransaction(async (tx) => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const work = db.runTransaction(async (tx) => {
     const snap = await tx.get(qRef);
     const quiz = snap.data() as QuizControl | undefined;
     if (!quiz?.presence || quiz.presence.status !== 'computing') return;
     tx.set(qRef, { ...quiz, presence: { ...quiz.presence, status: 'failed' } });
   });
+  work.catch(() => {});
+  const timeout = new Promise<void>((_, reject) => {
+    timer = setTimeout(() => reject(new Error('markPresenceFailed timeout')), timeoutMs);
+  });
+  try {
+    await Promise.race([work, timeout]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/**
+ * 替單場比對加上限（預設 8 秒）。
+ * - 逾時或失敗時：記警告、盡力標記 `failed`（本身亦有限時）、立即回傳 null，不拖住收卷或點名結束。
+ * - 晚到的比對結果若仍較新，會在內部交易成功寫入；若已有較新的比對，則自動略過。
+ */
+export async function runPresenceMatchWithTimeout(
+  db: Firestore,
+  courseId: string,
+  sittingId: string,
+  opts: RecomputePresenceOptions,
+  runner: (
+    db: Firestore,
+    courseId: string,
+    sittingId: string,
+    opts: RecomputePresenceOptions,
+  ) => Promise<{ detail: QuizPresenceDetail; summary: QuizPresenceSummary; attendance: PresenceAttendanceMeta[] } | null> = recomputeSittingPresence,
+): Promise<{ detail: QuizPresenceDetail; summary: QuizPresenceSummary; attendance: PresenceAttendanceMeta[] } | null> {
+  const timeoutMs = opts.timeoutMs ?? PRESENCE_MATCH_TIMEOUT_MS;
+  const matchStartedAt = opts.matchStartedAt ?? Date.now();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let timedOut = false;
+
+  const work = runner(db, courseId, sittingId, { ...opts, matchStartedAt });
+  // 逾時後 work 仍可能在背景繼續或失敗；接住錯誤避免 UnhandledPromiseRejection。
+  work.catch((err) => {
+    if (timedOut) {
+      logger.warn('quizPresence.late_match_failed', { courseId, sittingId, trigger: opts.trigger, error: String(err) });
+    }
+  });
+  const timeout = new Promise<'__timeout__'>((resolve) => {
+    timer = setTimeout(() => {
+      timedOut = true;
+      resolve('__timeout__');
+    }, timeoutMs);
+  });
+
+  try {
+    const raced = await Promise.race([work, timeout]);
+    if (raced === '__timeout__') {
+      logger.warn('quizPresence.match_timeout', { courseId, sittingId, trigger: opts.trigger, timeoutMs });
+      await markPresenceFailed(db, courseId, sittingId).catch(() => {});
+      return null;
+    }
+    return raced;
+  } catch (err) {
+    logger.warn('quizPresence.match_failed', { courseId, sittingId, trigger: opts.trigger, error: String(err) });
+    await markPresenceFailed(db, courseId, sittingId).catch(() => {});
+    return null;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 /**
@@ -193,6 +262,7 @@ export async function recomputeSittingPresence(
   opts: RecomputePresenceOptions,
 ): Promise<{ detail: QuizPresenceDetail; summary: QuizPresenceSummary; attendance: PresenceAttendanceMeta[] } | null> {
   const now = opts.now ?? Date.now();
+  const matchStartedAt = opts.matchStartedAt ?? Date.now();
   const qRef = quizRefFor(db, courseId, sittingId);
   const pRef = presenceRefFor(db, courseId, sittingId);
 
@@ -257,6 +327,17 @@ export async function recomputeSittingPresence(
     const freshExam = freshExamSnap.data();
     if (!freshQuiz || !freshExam) return null;
     const freshExisting = freshPresenceSnap.data() as QuizPresenceDetail | undefined;
+    // 防止晚到的比對結果覆蓋較新的比對（仍允許晚到結果覆蓋 failed 或首次補寫）。
+    if (
+      typeof freshExisting?.matchStartedAt === 'number' &&
+      freshExisting.matchStartedAt > matchStartedAt
+    ) {
+      logger.info('quizPresence.stale_match_skipped', {
+        courseId, sittingId, trigger: opts.trigger,
+        existingAt: freshExisting.matchStartedAt, currentAt: matchStartedAt,
+      });
+      return null;
+    }
     const legacy = freshExisting
       ? !!freshExisting.legacy
       : freshQuiz.presence?.legacy !== undefined
@@ -278,7 +359,8 @@ export async function recomputeSittingPresence(
       now,
     });
 
-    tx.set(pRef, matched.detail);
+    const detailToSave: QuizPresenceDetail = { ...matched.detail, matchStartedAt };
+    tx.set(pRef, detailToSave);
     tx.set(qRef, { ...freshQuiz, presence: matched.control });
     const sittings = freshExam.sittings || [];
     if (sittings.some((s: any) => s.id === sittingId)) {
@@ -304,7 +386,7 @@ export async function recomputeSittingPresence(
       );
       if (nextSummary) tx.set(sRef, nextSummary);
     }
-    return matched;
+    return { ...matched, detail: detailToSave };
   });
 
   if (!result) return null;
@@ -338,11 +420,7 @@ export async function recomputePresenceForAttendanceSession(
         const winStart = quiz.presence.windowStart ?? ((quiz.presence.openedAt || quiz.openedAt) - PRESENCE_WINDOW_MS);
         const winEnd = quiz.presence.windowEnd ?? ((quiz.presence.actualClosedAt || quiz.closedAt || quiz.releasedAt) + PRESENCE_WINDOW_MS);
         if (!intervalsOverlap(iv.start, iv.end, winStart, winEnd)) continue;
-        try {
-          await recomputeSittingPresence(db, courseId, doc.id, { trigger: 'attendance', now });
-        } catch (err) {
-          logger.warn('quizPresence.recompute_failed', { courseId, sittingId: doc.id, error: String(err) });
-        }
+        await runPresenceMatchWithTimeout(db, courseId, doc.id, { trigger: 'attendance', now });
       }
     } catch (err) {
       logger.warn('quizPresence.attendance_lookup_failed', { courseId, classId, sessionId: session.id, error: String(err) });
@@ -410,9 +488,7 @@ export function createQuizPresenceHandlers(
   const quizPresenceGet = onCall('quizPresenceGet', options, async (req) => {
     const { courseId, sittingId } = identifiers(req.data);
     const { c } = await authenticate(req, courseId, true);
-    if (c.features?.attendance !== true) {
-      return { enabled: false, presence: null, summary: null, attendanceSessions: [], serverAt: nowMs() };
-    }
+    const attendanceEnabled = c.features?.attendance === true;
     const now = nowMs();
     const qRef = quizRefFor(db, courseId, sittingId);
     const pRef = presenceRefFor(db, courseId, sittingId);
@@ -420,23 +496,37 @@ export function createQuizPresenceHandlers(
     const quiz = quizSnap.data() as QuizControl | undefined;
     if (!quiz) reject('找不到小考', 'not-found');
     if (!(c.classIds || []).includes(quiz.classId)) reject('班級不屬於課程', 'permission-denied');
+    const existing = pSnap.data() as QuizPresenceDetail | undefined;
+    // 點名功能關閉時：不重算；但若場次已有比對資料，仍回傳讓教師能查看與取消不在場。
+    if (!attendanceEnabled) {
+      if (!existing) {
+        return { enabled: false, presence: null, summary: null, attendanceSessions: [], serverAt: now };
+      }
+      const { summary } = projectPresence(existing);
+      const attendanceSessions = await readAttendanceMeta(courseId, existing, now);
+      return { enabled: false, hasData: true, presence: existing, summary, attendanceSessions, serverAt: now };
+    }
     if (quiz.releasedRound < 0) {
       return { enabled: true, presence: null, summary: null, attendanceSessions: [], serverAt: now };
     }
-    const existing = pSnap.data() as QuizPresenceDetail | undefined;
     const needsCompute =
       !existing ||
       quiz.presence?.status === 'failed' ||
       quiz.presence?.status === 'computing';
     if (needsCompute) {
       const legacyIfMissing = !quiz.presence;
-      const computed = await recomputeSittingPresence(db, courseId, sittingId, {
+      const computed = await runPresenceMatchWithTimeout(db, courseId, sittingId, {
         trigger: legacyIfMissing ? 'backfill' : 'teacher',
         legacyIfMissing,
         now,
       });
       if (!computed) {
-        return { enabled: false, presence: null, summary: null, attendanceSessions: [], serverAt: now };
+        if (existing) {
+          const { summary } = projectPresence(existing);
+          const attendanceSessions = await readAttendanceMeta(courseId, existing, now);
+          return { enabled: true, presence: existing, summary, attendanceSessions, serverAt: now, matchTimedOut: true };
+        }
+        return { enabled: true, presence: null, summary: null, attendanceSessions: [], serverAt: now, matchTimedOut: true };
       }
       return {
         enabled: true,
@@ -460,11 +550,12 @@ export function createQuizPresenceHandlers(
   /**
    * 教師標記〔在場〕／〔不在場〕（可批次多人）或儲存備註（≤200 字）。
    * 每次變更寫入 auditLog（時間、教師、改前改後），並同步控制文件、考卷清單摘要與成績總表摘要。
+   * 已有比對資料的場次，即使課程點名功能已關閉，教師仍可標記與取消。
    */
   const quizPresenceMark = onCall('quizPresenceMark', options, async (req) => {
     const { courseId, sittingId } = identifiers(req.data);
     const { p, c } = await authenticate(req, courseId, true);
-    if (c.features?.attendance !== true) reject('此課程未開啟點名功能');
+    const attendanceEnabled = c.features?.attendance === true;
     const studentIds: unknown = req.data?.studentIds;
     if (
       !Array.isArray(studentIds) ||
@@ -499,7 +590,8 @@ export function createQuizPresenceHandlers(
     if (quiz0.releasedRound < 0) reject('小考尚未收卷結算');
 
     if (!(await pRef.get()).exists) {
-      await recomputeSittingPresence(db, courseId, sittingId, {
+      if (!attendanceEnabled) reject('此課程未開啟點名功能，且本場沒有簽到比對資料');
+      await runPresenceMatchWithTimeout(db, courseId, sittingId, {
         trigger: 'teacher',
         legacyIfMissing: !quiz0.presence,
         now,

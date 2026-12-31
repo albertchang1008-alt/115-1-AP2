@@ -21,7 +21,7 @@ import {
 } from '../../shared/examCenter';
 import { readWindowClaim, windowIsStale, type WindowClaim } from '../../shared/singleWindow';
 import { PRESENCE_STUDENT_MESSAGES, actualExamDate, type QuizPresenceControl } from '../../shared/quizPresence';
-import { markPresenceFailed, recomputeSittingPresence } from './quizPresence';
+import { runPresenceMatchWithTimeout, type RecomputePresenceOptions } from './quizPresence';
 
 type Paper = ZExamView & { explanations: Record<string, string> };
 type Order = { id: string; options: string[] }[];
@@ -136,7 +136,16 @@ export function preparedQuiz(courseId: string, examId: string, title: string, co
   };
 }
 
-export function createPlatformQuizHandlers(db: Firestore, access: CallAccess, options: any, hooks: Hooks) {
+export function createPlatformQuizHandlers(
+  db: Firestore,
+  access: CallAccess,
+  options: any,
+  hooks: Hooks,
+  deps: {
+    presenceTimeoutMs?: number;
+    recomputePresence?: (db: Firestore, courseId: string, sittingId: string, opts: RecomputePresenceOptions) => Promise<any>;
+  } = {},
+) {
   const transaction: Firestore['runTransaction'] = (update, options) =>
     measure('transactionMs', () => db.runTransaction(update, options));
   const authenticate = featureAccess(access, 'zuvioExams');
@@ -680,12 +689,13 @@ export function createPlatformQuizHandlers(db: Firestore, access: CallAccess, op
     if (priorRevision !== null) {
       if (priorRevision > 1) await hooks.cleanup(exam, ref.id, priorRevision).catch(() => logger.warn('Platform quiz result cleanup deferred'));
       if (runPresenceMatch) {
-        try {
-          await recomputeSittingPresence(db, quiz.courseId, ref.id, { trigger: 'finish', now: Date.now() });
-        } catch (err) {
-          logger.warn('quizPresence.finish_failed', { courseId: quiz.courseId, sittingId: ref.id, error: String(err) });
-          await markPresenceFailed(db, quiz.courseId, ref.id).catch(() => {});
-        }
+        await runPresenceMatchWithTimeout(
+          db,
+          quiz.courseId,
+          ref.id,
+          { trigger: 'finish', now: Date.now(), ...(deps.presenceTimeoutMs !== undefined ? { timeoutMs: deps.presenceTimeoutMs } : {}) },
+          deps.recomputePresence,
+        );
       }
     }
   }

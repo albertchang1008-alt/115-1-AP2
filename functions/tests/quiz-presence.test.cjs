@@ -101,7 +101,11 @@ function setupFull(studentCount = 10, opts = {}) {
 
   let failPresence = false;
   const handlers = {
-    ...createZuvioHandlers(db, access, {}, { now }),
+    ...createZuvioHandlers(db, access, {}, {
+      now,
+      presenceTimeoutMs: opts.presenceTimeoutMs,
+      recomputePresence: opts.recomputePresence,
+    }),
     ...createPrescriptionHandlers(db, access, {}),
     ...createAttendanceHandlers(db, access, {}, {
       now,
@@ -426,4 +430,88 @@ test('情境 7：點名結束觸發比對失敗時不影響點名結束；55 人
   console.log(JSON.stringify({ presenceMatch55: ops }));
   assert.ok(ops.reads < 200, `reads expected < 200, got ${ops.reads}`);
   assert.ok(ops.writes <= 10, `writes expected <= 10, got ${ops.writes}`);
+});
+
+test('情境 8：收卷時比對直接失敗／逾時都不拖住回應，寫 failed 且學生看得到成績', async () => {
+  // 8a: 直接失敗
+  const fFail = setupFull(2, {
+    recomputePresence: async () => { throw new Error('finish match boom'); },
+  });
+  const q1 = await fFail.createQuiz(8, '2026-12-31');
+  await fFail.openQuiz(q1.sittingId);
+  await fFail.answer(fFail.students[0], q1.sittingId, true);
+  await fFail.endQuiz(q1.sittingId);
+  const ctrl1 = fFail.db.data.get(`courses/C/platformQuizzes/${q1.sittingId}`);
+  assert.equal(ctrl1.state, 'released');
+  assert.equal(ctrl1.presence.status, 'failed');
+  assert.equal((await fFail.call('quizGet', fFail.students[0], { sittingId: q1.sittingId })).result.score, 100);
+
+  // 8b: 逾時（設定 50ms 上限，比對掛住 2000ms → 立刻回傳 failed 不轉圈）
+  const tStart = Date.now();
+  const fSlow = setupFull(2, {
+    presenceTimeoutMs: 50,
+    recomputePresence: async () => new Promise((resolve) => setTimeout(() => resolve(null), 2000)),
+  });
+  const q2 = await fSlow.createQuiz(9, '2026-12-31');
+  await fSlow.openQuiz(q2.sittingId);
+  await fSlow.answer(fSlow.students[0], q2.sittingId, true);
+  const beforeEnd = Date.now();
+  await fSlow.endQuiz(q2.sittingId);
+  const elapsed = Date.now() - beforeEnd;
+  assert.ok(elapsed < 1000, `endQuiz should not wait for hung matcher, got ${elapsed}ms`);
+  assert.ok(Date.now() - tStart < 1500);
+  const ctrl2 = fSlow.db.data.get(`courses/C/platformQuizzes/${q2.sittingId}`);
+  assert.equal(ctrl2.state, 'released');
+  assert.equal(ctrl2.presence.status, 'failed');
+  assert.equal((await fSlow.call('quizGet', fSlow.students[0], { sittingId: q2.sittingId })).result.score, 100);
+
+  // 8c: 晚到的比對結果不可覆蓋較新的比對
+  const newer = await recomputeSittingPresence(fFail.db, 'C', q1.sittingId, { trigger: 'teacher', matchStartedAt: 5000, now: fFail.now() });
+  assert.ok(newer);
+  const stale = await recomputeSittingPresence(fFail.db, 'C', q1.sittingId, { trigger: 'teacher', matchStartedAt: 1000, now: fFail.now() });
+  assert.equal(stale, null);
+});
+
+test('情境 9：關閉點名功能後，不在場學生仍看不到分數與處方籤，教師仍可讀取並取消不採計', async () => {
+  const f = setupFull(2, { attendance: true });
+  const { sittingId } = await f.createQuiz(10, '2026-12-31');
+  await f.openQuiz(sittingId);
+  await f.answer(f.students[0], sittingId, false); // 答錯 1 題
+  await f.answer(f.students[1], sittingId, true);
+  await f.endQuiz(sittingId);
+
+  // 學生 0 標〔不在場〕（含自動備註重存仍保持 noteAuto）
+  await f.call('quizPresenceMark', f.teacher, { sittingId, studentIds: ['SIM001'], mark: 'absent' });
+  await f.call('quizPresenceMark', f.teacher, { sittingId, studentIds: ['SIM001'], note: '教師現場點名未到' });
+
+  // 先開處方籤會被拒；假設原本開過也要被拒
+  f.db.data.set(`courses/C/prescriptions/${sittingId}_SIM001`, {
+    sittingId, examId: uuid(10), round: 0, studentId: 'SIM001', uid: 'u1', classId: f.classId,
+    title: '呼吸小考', label: '第1次', openedAt: f.now(), itemCount: 2, wrongCount: 1,
+    plan: { type: 'single', tooLong: false, units: [], focus: [], list: [], reference: [] },
+    codeFlag: false, status: 'opened',
+  });
+
+  // 關閉課程點名功能
+  const course = f.db.data.get('courses/C');
+  course.features.attendance = false;
+
+  // 不在場學生仍看不到分數與處方籤
+  assert.equal((await f.call('quizGet', f.students[0], { sittingId })).result, undefined);
+  assert.equal((await f.call('quizGet', f.students[0], { sittingId })).presenceBlock, 'absent');
+  await assert.rejects(f.call('prescriptionOpen', f.students[0], { sittingId }), /未到場考試/);
+  await assert.rejects(f.call('prescriptionGet', f.students[0], { sittingId }), /未到場考試/);
+  assert.equal((await f.call('prescriptionList', f.students[0], { kind: 'opened' })).opened.length, 0);
+
+  // 另一位學生（非不在場）照常顯示
+  assert.equal((await f.call('quizGet', f.students[1], { sittingId })).result.score, 100);
+
+  // 教師仍可讀取並取消不採計，自動備註一併清除
+  const got = await f.call('quizPresenceGet', f.teacher, { sittingId });
+  assert.equal(got.enabled, false);
+  assert.equal(got.hasData, true);
+  await f.call('quizPresenceMark', f.teacher, { sittingId, studentIds: ['SIM001'], mark: 'present' });
+  assert.equal((await f.call('quizGet', f.students[0], { sittingId })).result.score, 50);
+  const after = await f.call('quizPresenceGet', f.teacher, { sittingId });
+  assert.equal(after.presence.rows.SIM001.note, undefined);
 });

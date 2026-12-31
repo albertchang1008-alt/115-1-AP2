@@ -10,7 +10,7 @@ import { featureAccess } from './features';
 import { liveSignalRef, writeSignalInTx } from './liveSignals';
 import { isTestClass } from '../../shared/answerIntegrity';
 import { createPlatformQuizHandlers, preparedQuiz, assertQuizClassSeparation } from './platformQuiz';
-import { createQuizPresenceHandlers } from './quizPresence';
+import { createQuizPresenceHandlers, type RecomputePresenceOptions } from './quizPresence';
 import { createExamCenterHandlers } from './examCenter';
 import { platformScoreDistribution, quizSignalKey, type QuizControl } from '../../shared/platformQuiz';
 import { reservedQuestionIds } from './assessments';
@@ -59,7 +59,11 @@ export function createZuvioHandlers(
   db: Firestore,
   access: (req: any, id: string, teacher?: boolean) => Promise<any>,
   options: any,
-  deps: { now?: () => number } = {},
+  deps: {
+    now?: () => number;
+    presenceTimeoutMs?: number;
+    recomputePresence?: (db: Firestore, courseId: string, sittingId: string, opts: RecomputePresenceOptions) => Promise<any>;
+  } = {},
 ) {
   const nowMs = () => (deps.now ? deps.now() : Date.now());
   const transaction: Firestore['runTransaction'] = (update, options) =>
@@ -2244,7 +2248,7 @@ export function createZuvioHandlers(
         analysis: analyzeExam(paper, results), computedAt: now,
       }),
       cleanup: (ref, sittingId, revision) => cleanup(ref.collection('results'), sittingId, revision),
-    }),
+    }, { presenceTimeoutMs: deps.presenceTimeoutMs, recomputePresence: deps.recomputePresence }),
     zuvioPool,
     zuvioCreateExam,
     zuvioListExams,
