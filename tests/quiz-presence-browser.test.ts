@@ -14,7 +14,7 @@ const COURSE_ID = 'C_PRESENCE';
 const EVIDENCE_DIR = process.env.EVIDENCE_DIR || path.join(os.tmpdir(), 'quiz-presence-shots');
 
 test(
-  '小考考完簽到 UI：收卷視窗遮名、連按防重、別班點名錯誤、LiveView 重用、不在場／取消、備註變更才送與失敗保留、清單警示、學生端文字與截圖',
+  '小考考完簽到 UI：不透明背景與 inert、對照預設收合、postExamSignin 不重複跳、自動收卷與重整、伺服器校正時間、備註與截圖',
   { timeout: 90_000 },
   async () => {
     fs.mkdirSync(EVIDENCE_DIR, { recursive: true });
@@ -22,6 +22,7 @@ test(
       import React from 'react';
       import { createRoot } from 'react-dom/client';
       import { PlatformQuizTeacher, QuizClassDirectory } from './src/PlatformQuizTeacher';
+      import ZuvioExams from './src/ZuvioExams';
       import { QuizStudentCard } from './src/PlatformQuizStudent';
       import './src/style.css';
       import './src/zuvio-exams.css';
@@ -35,13 +36,21 @@ test(
       document.documentElement.style.setProperty('--font-scale', font === 'xlarge' ? '1.35' : '1');
 
       const BASE_NOW = Date.parse('2026-12-31T15:13:00+08:00');
-      const REAL_START = Date.now();
-      const now = () => BASE_NOW + (Date.now() - REAL_START);
+      const ORIG_DATE_NOW = Date.now.bind(Date);
+      const REAL_START = ORIG_DATE_NOW();
+      // 伺服器真實時間（不受教室電腦時間偏差影響）
+      const now = () => BASE_NOW + (ORIG_DATE_NOW() - REAL_START);
+
+      const clockOffsetMs = Number(params.get('clockOffsetHours') || '0') * 3600_000;
+      if (clockOffsetMs !== 0) {
+        Date.now = () => ORIG_DATE_NOW() + clockOffsetMs;
+      }
 
       const calls: { name: string; req: any }[] = [];
       const state: any = {
         reopenCount: 0,
         blockOtherClass: params.get('otherClass') === '1',
+        quizState: params.get('startOpen') === '1' ? 'open' : 'released',
         failNoteSave: false,
         noteSaveCount: 0,
         liveOpen: false,
@@ -52,6 +61,7 @@ test(
         },
         status: 'matched',
         dismissed: false,
+        postExamSignin: params.get('postExamSignin') === '1',
         absentIds: [],
         pendingIds: ['SIM002', 'SIM003'],
       };
@@ -71,7 +81,8 @@ test(
           openedAt: BASE_NOW - 600_000,
           actualClosedAt: BASE_NOW,
           actualDate: '2026-12-31',
-          dismissed: state.dismissed,
+          ...(state.dismissed ? { dismissed: true } : {}),
+          ...(state.postExamSignin ? { postExamSignin: true } : {}),
           attendanceSessionIds: state.status === 'matched' ? ['att-1'] : [],
           checkedAt: now(),
         };
@@ -83,7 +94,9 @@ test(
         openedAt: BASE_NOW - 600_000, closedAt: BASE_NOW,
         windowStart: BASE_NOW - 4_200_000, windowEnd: BASE_NOW + 3_600_000,
         attendanceSessionIds: state.status === 'matched' ? ['att-1'] : [],
-        rows: state.rows, checkedAt: now(), dismissed: state.dismissed,
+        rows: state.rows, checkedAt: now(),
+        ...(state.dismissed ? { dismissed: true } : {}),
+        ...(state.postExamSignin ? { postExamSignin: true } : {}),
       });
 
       const api: any = {
@@ -96,17 +109,20 @@ test(
               quiz: {
                 courseId: '${COURSE_ID}', examId: '${EXAM_ID}', classId: 'N527',
                 title: '生殖系統小考（合成）', label: '第1次', itemCount: 4,
-                state: 'released', round: 0, ctl: 4, baseSeconds: 600,
+                state: state.quizState, round: 0, ctl: state.quizState === 'open' ? 2 : 4, baseSeconds: 600,
                 extendSeconds: 0, openedAt: BASE_NOW - 600_000, deadline: BASE_NOW, finalDeadline: BASE_NOW,
-                extensions: {}, makeupIds: [], releasedRound: 0, releasedAt: BASE_NOW, releasedAtByRound: { 0: BASE_NOW }, closedAt: BASE_NOW,
-                presence: { status: state.status, closedAt: BASE_NOW, openedAt: BASE_NOW - 600_000, actualClosedAt: BASE_NOW, absentIds: state.absentIds, pendingIds: state.pendingIds, dismissed: state.dismissed },
+                extensions: {}, makeupIds: [], releasedRound: state.quizState === 'released' ? 0 : -1,
+                releasedAt: BASE_NOW, releasedAtByRound: { 0: BASE_NOW }, closedAt: BASE_NOW,
+                presence: state.quizState === 'released'
+                  ? { status: state.status, closedAt: BASE_NOW, openedAt: BASE_NOW - 600_000, actualClosedAt: BASE_NOW, absentIds: state.absentIds, pendingIds: state.pendingIds, ...(state.dismissed ? { dismissed: true } : {}) }
+                  : undefined,
               },
               monitor: {
-                state: 'released', round: 0, ctl: 4, deadline: BASE_NOW, finalDeadline: BASE_NOW, makeupIds: [], prep: 'complete',
+                state: state.quizState, round: 0, ctl: state.quizState === 'open' ? 2 : 4, deadline: BASE_NOW, finalDeadline: BASE_NOW, makeupIds: [], prep: 'complete',
                 students: {
-                  SIM001: { name: '示範甲生', startedRound: 0, submittedRound: 0 },
-                  SIM002: { name: '示範乙生', startedRound: 0, submittedRound: 0 },
-                  SIM003: { name: '示範丙生', startedRound: 0, submittedRound: 0 },
+                  SIM001: { name: '示範甲生', startedRound: 0, submittedRound: state.quizState === 'released' ? 0 : undefined },
+                  SIM002: { name: '示範乙生', startedRound: 0, submittedRound: state.quizState === 'released' ? 0 : undefined },
+                  SIM003: { name: '示範丙生', startedRound: 0, submittedRound: state.quizState === 'released' ? 0 : undefined },
                 },
               },
               scores: [
@@ -125,6 +141,7 @@ test(
               attendanceSessions: [{
                 id: 'att-1', date: '2026-12-31', period: 4, status: 'closed',
                 startedAt: BASE_NOW - 720_000, closedAt: BASE_NOW - 660_000, endsAt: BASE_NOW - 660_000,
+                ...(state.postExamSignin ? { reopenedAt: BASE_NOW + 30_000 } : {}),
                 confirmedAt: BASE_NOW - 650_000, canReopen: true,
               }],
               serverAt: now(),
@@ -159,6 +176,7 @@ test(
           }
           if (name === 'attendanceControl' && req.action === 'end') {
             state.liveOpen = false;
+            state.postExamSignin = true;
             state.rows.SIM002 = { ...state.rows.SIM002, result: 'late_signed', signedAt: BASE_NOW + 90_000 };
             state.pendingIds = ['SIM003'];
             return { session: { id: 'att-1', status: 'closed' } };
@@ -225,6 +243,39 @@ test(
             />
           </div>
         );
+      } else if (mode === 'zuvio-clock') {
+        const closedAgoMin = Number(params.get('closedAgoMin') || '10');
+        const closedAt = BASE_NOW - closedAgoMin * 60_000;
+        const listExams: any[] = [{
+          id: '${EXAM_ID}', title: '生殖系統1', createdAt: BASE_NOW, answerMode: 'platform',
+          sittings: [{
+            id: '${SITTING_ID}', label: '第1次', date: '2026-12-31', classIds: ['N527'], platformState: 'released',
+            results: { matched: 3, revision: 1, average: 75 },
+            presence: {
+              status: 'no_attendance', pendingCount: 0, absentCount: 0, responderCount: 3,
+              pendingPreview: [], absentPreview: [],
+              openedAt: closedAt - 600_000, actualClosedAt: closedAt, actualDate: '2026-12-31',
+              ...(params.get('postExamSignin') === '1' ? { postExamSignin: true } : {}),
+              attendanceSessionIds: [], checkedAt: closedAt,
+            },
+          }],
+        }];
+        const zApi: any = {
+          sample: false,
+          listClassExams: async () => listExams,
+          listClassExamsWithClock: async () => ({ exams: listExams, serverAt: now() }),
+        };
+        const directory = {
+          snapshot: () => [{ classId: 'N527', name: '示範甲班', test: false }],
+          refresh: async () => ({ classes: [{ classId: 'N527', name: '示範甲班', test: false }] }),
+        };
+        location.hash = '#zuvio?course=${COURSE_ID}&sub=classes&classId=N527';
+        root.render(
+          <ZuvioExams
+            api={zApi}
+            platform={{ api, courseId: '${COURSE_ID}', courseTitle: '解剖生理學（合成）', attendanceEnabled: true, directory }}
+          />
+        );
       } else if (mode === 'class-list') {
         const listExams: any[] = [{
           id: '${EXAM_ID}', title: '生殖系統1', createdAt: BASE_NOW, answerMode: 'platform',
@@ -236,7 +287,8 @@ test(
                 status: 'matched', pendingCount: 1, absentCount: 0, responderCount: 3,
                 pendingPreview: [{ studentId: 'SIM003', name: '示範丙生', startedAt: BASE_NOW - 120_000 }],
                 absentPreview: [], openedAt: BASE_NOW - 600_000, actualClosedAt: BASE_NOW, actualDate: '2026-12-31',
-                dismissed: true, attendanceSessionIds: ['att-1'], checkedAt: BASE_NOW,
+                ...(params.get('postExamSignin') === '1' ? { postExamSignin: true } : { dismissed: true }),
+                attendanceSessionIds: ['att-1'], checkedAt: BASE_NOW,
               },
             },
             {
@@ -257,7 +309,8 @@ test(
                 status: 'no_attendance', pendingCount: 0, absentCount: 0, responderCount: 30,
                 pendingPreview: [], absentPreview: [],
                 openedAt: BASE_NOW - 600_000, actualClosedAt: BASE_NOW, actualDate: '2026-12-31',
-                dismissed: true, attendanceSessionIds: [], checkedAt: BASE_NOW,
+                ...(params.get('postExamSignin') === '1' ? { postExamSignin: true } : { dismissed: true }),
+                attendanceSessionIds: [], checkedAt: BASE_NOW,
               },
             },
           ],
@@ -306,7 +359,7 @@ test(
     `;
 
     const buildDir = fs.mkdtempSync(path.join(os.tmpdir(), 'quiz-presence-build-'));
-    const bundle = await build({
+    await build({
       stdin: { contents: entry, resolveDir: process.cwd(), loader: 'tsx' },
       bundle: true,
       format: 'iife',
@@ -315,7 +368,6 @@ test(
       jsx: 'automatic',
       define: { 'process.env.NODE_ENV': '"production"' },
     });
-    void bundle;
     const js = fs.readFileSync(path.join(buildDir, 'bundle.js'), 'utf8');
     const cssPath = path.join(buildDir, 'bundle.css');
     const css = fs.existsSync(cssPath) ? fs.readFileSync(cssPath, 'utf8') : '';
@@ -346,7 +398,7 @@ test(
       assert.match(await pageOther.locator('[data-presence-modal] [role="alert"]').innerText(), /他班/);
       await ctxOther.close();
 
-      // 2) 主流程（1366x768 預設）
+      // 2) 主流程（1366x768 預設）：不透明背景、背後 inert + aria-hidden + hidden、焦點進視窗、預設收合
       const ctx = await browser.newContext({ viewport: { width: 1366, height: 768 } });
       const page = await ctx.newPage();
       page.on('dialog', (d) => d.accept());
@@ -354,6 +406,30 @@ test(
       await page.locator('[data-presence-modal]').waitFor();
       assert.equal(await page.locator('[data-presence-names]').count(), 0, '視窗預設不可列出姓名');
       assert.match(await page.locator('[data-presence-modal]').innerText(), /有 2 人作答了，但還沒簽到/);
+
+      const modalChecks = await page.evaluate(() => {
+        const bd = document.querySelector('.pq-presence-backdrop') as HTMLElement;
+        const bg = document.querySelector('.pq-presence-bg-hidden') as (HTMLElement & { inert?: boolean }) | null;
+        const modal = document.querySelector('[data-presence-modal]') as HTMLElement;
+        return {
+          backdropBg: getComputedStyle(bd).backgroundColor,
+          bgExists: Boolean(bg),
+          bgInert: Boolean(bg?.inert),
+          bgAriaHidden: bg?.getAttribute('aria-hidden'),
+          bgVisibility: bg ? getComputedStyle(bg).visibility : '',
+          focusedInModal: modal.contains(document.activeElement),
+          bodyVisibleText: document.body.innerText,
+        };
+      });
+      assert.equal(modalChecks.backdropBg, 'rgb(15, 23, 42)', '背景必須完全不透明');
+      assert.equal(modalChecks.bgExists, true);
+      assert.equal(modalChecks.bgInert, true, '背後必須 inert');
+      assert.equal(modalChecks.bgAriaHidden, 'true', '背後必須 aria-hidden');
+      assert.equal(modalChecks.bgVisibility, 'hidden', '背後必須不可見');
+      assert.equal(modalChecks.focusedInModal, true, '焦點必須移進視窗');
+      for (const nm of ['示範甲生', '示範乙生', '示範丙生']) {
+        assert.ok(!modalChecks.bodyVisibleText.includes(nm), `視窗開著時可見文字不可含姓名：${nm}`);
+      }
       await page.screenshot({ path: path.join(EVIDENCE_DIR, 'teacher-modal-1366-default.png') });
 
       // 展開名單
@@ -369,9 +445,23 @@ test(
       assert.equal(await page.evaluate(() => (window as any).__TEST__.state.reopenCount), 1, '連按不可開兩次');
       await page.screenshot({ path: path.join(EVIDENCE_DIR, 'teacher-liveview-1366-default.png') });
 
-      // 提前結束 → 回到單場頁，1 人已補簽、1 人待確認
+      // 提前結束 → 回到單場頁，簽到對照預設收合成一行，看不到姓名
       await page.getByRole('button', { name: '提前結束' }).click();
       await page.locator('[data-presence-panel]').waitFor();
+      assert.equal(await page.locator('[data-presence-panel]').getAttribute('data-presence-collapsed'), 'true');
+      const collapsedText = await page.locator('[data-presence-panel]').innerText();
+      assert.match(collapsedText, /簽到對照：待確認 1 人・不在場 0 人/);
+      for (const nm of ['示範甲生', '示範乙生', '示範丙生']) {
+        assert.ok(!collapsedText.includes(nm), `簽到對照收合時不可含姓名：${nm}`);
+      }
+      // 保留〔開放簽到 1 分鐘〕按鈕且 dismissed 仍為 false
+      assert.equal(await page.locator('[data-presence-panel]').getByRole('button', { name: '開放簽到 1 分鐘' }).count(), 1);
+      assert.equal(await page.evaluate(() => (window as any).__TEST__.state.dismissed), false);
+      await page.screenshot({ path: path.join(EVIDENCE_DIR, 'teacher-panel-collapsed-1366-default.png') });
+
+      // 按〔展開〕才出現姓名
+      await page.locator('[data-presence-panel]').getByRole('button', { name: '展開' }).click();
+      assert.equal(await page.locator('[data-presence-panel]').getAttribute('data-presence-collapsed'), 'false');
       assert.match(await page.locator('[data-presence-panel]').innerText(), /考完才簽到/);
 
       // 按〔不在場〕→ 自動填預設句
@@ -400,15 +490,82 @@ test(
       await noteInput.fill('確認中途離場');
       await noteInput.blur();
       await page.locator('.pq-note-saved').waitFor();
-      await page.screenshot({ path: path.join(EVIDENCE_DIR, 'teacher-panel-1366-default.png') });
+      await page.screenshot({ path: path.join(EVIDENCE_DIR, 'teacher-panel-expanded-1366-default.png') });
 
-      // 1366x768 特大字級截圖
+      // 同一頁進 LiveView 再回來，展開狀態保留
+      await page.locator('[data-presence-panel]').getByRole('button', { name: '開放簽到 1 分鐘' }).click();
+      await page.locator('.att-proj').waitFor();
+      await page.getByRole('button', { name: '提前結束' }).click();
+      await page.locator('[data-presence-panel]').waitFor();
+      assert.equal(await page.locator('[data-presence-panel]').getAttribute('data-presence-collapsed'), 'false', '同頁返回須記住展開狀態');
+
+      // 重新開啟頁面（postExamSignin=1）→ 不再跳視窗、對照回到收合、保留開放簽到鈕
+      await page.goto(`${base}?mode=teacher&font=default&postExamSignin=1`);
+      await page.locator('[data-presence-panel]').waitFor();
+      assert.equal(await page.locator('[data-presence-modal]').count(), 0, 'postExamSignin=true 重新整理不可再跳視窗');
+      assert.equal(await page.locator('[data-presence-panel]').getAttribute('data-presence-collapsed'), 'true', '重新開啟須回到收合');
+      assert.equal(await page.locator('[data-presence-panel]').getByRole('button', { name: '開放簽到 1 分鐘' }).count(), 1);
+
+      // 補實測①：重新整理（尚未處理，postExamSignin=0）視窗仍會出現
+      await page.goto(`${base}?mode=teacher&font=default`);
+      await page.locator('[data-presence-modal]').waitFor();
+      assert.equal(await page.locator('[data-presence-modal]').count(), 1, '尚未處理重新整理後視窗仍會出現');
+
+      // 補實測②：時間到自動收卷後視窗會出現（先在作答中，再切換到 released 並觸發重新整理）
+      await page.goto(`${base}?mode=teacher&font=default&startOpen=1`);
+      await page.locator('[data-quiz-live]').waitFor();
+      assert.equal(await page.locator('[data-presence-modal]').count(), 0);
+      await page.evaluate(() => { (window as any).__TEST__.state.quizState = 'released'; });
+      await page.getByRole('button', { name: '重新整理' }).click();
+      await page.locator('[data-presence-modal]').waitFor();
+      assert.equal(await page.locator('[data-presence-modal]').count(), 1, '自動收卷後視窗須出現');
+
+      // 1366x768 特大字級截圖：視窗、收合、展開
       await page.goto(`${base}?mode=teacher&font=xlarge`);
       await page.locator('[data-presence-modal]').waitFor();
       await page.screenshot({ path: path.join(EVIDENCE_DIR, 'teacher-modal-1366-xlarge.png') });
+      await page.goto(`${base}?mode=teacher&font=xlarge&postExamSignin=1`);
+      await page.locator('[data-presence-panel]').waitFor();
+      await page.screenshot({ path: path.join(EVIDENCE_DIR, 'teacher-panel-collapsed-1366-xlarge.png') });
+      await page.locator('[data-presence-panel]').getByRole('button', { name: '展開' }).click();
+      await page.locator('.pq-presence-table').waitFor();
+      await page.screenshot({ path: path.join(EVIDENCE_DIR, 'teacher-panel-expanded-1366-xlarge.png') });
       await ctx.close();
 
-      // 3) 390x844 手機版班級小考清單＋分頁按鈕不直排拆字（預設＋特大）
+      // 3) 教室電腦快 2 小時／慢 2 小時：ZuvioExams 用伺服器時間，視窗與〔開放簽到〕仍正確
+      // 3a) 收卷 50 分前，教室電腦快 2 小時（本機以為已過 170 分，伺服器其實還在 60 分內）→ 必須出現
+      {
+        const cCtx = await browser.newContext({ viewport: { width: 1366, height: 768 } });
+        const cPage = await cCtx.newPage();
+        await cPage.goto(`${base}?mode=zuvio-clock&clockOffsetHours=2&closedAgoMin=50`);
+        await cPage.locator('[data-presence-modal]').waitFor();
+        assert.equal(await cPage.locator('[data-presence-modal]').count(), 1, '電腦快 2h、收卷 50m 前仍須跳出視窗');
+        await cPage.locator('[data-presence-modal]').getByRole('button', { name: '稍後再處理' }).click();
+        assert.equal(await cPage.getByRole('button', { name: '開放簽到' }).count(), 1, '電腦快 2h、收卷 50m 前仍須顯示開放簽到按鈕');
+        await cCtx.close();
+      }
+      // 3b) 收卷 70 分前，教室電腦慢 2 小時（本機以為還沒過期，伺服器其實已超過 60 分）→ 不可出現
+      {
+        const cCtx = await browser.newContext({ viewport: { width: 1366, height: 768 } });
+        const cPage = await cCtx.newPage();
+        await cPage.goto(`${base}?mode=zuvio-clock&clockOffsetHours=-2&closedAgoMin=70`);
+        await cPage.locator('[data-quiz-teacher="class-quizzes"]').waitFor();
+        assert.equal(await cPage.locator('[data-presence-modal]').count(), 0, '電腦慢 2h、收卷 70m 前不可跳出視窗');
+        assert.equal(await cPage.getByRole('button', { name: '開放簽到' }).count(), 0, '電腦慢 2h、收卷 70m 前不可顯示開放簽到按鈕');
+        await cCtx.close();
+      }
+      // postExamSignin=true 時回到清單也不再跳視窗，但〔開放簽到〕按鈕保留
+      {
+        const pCtx = await browser.newContext({ viewport: { width: 1366, height: 768 } });
+        const pPage = await pCtx.newPage();
+        await pPage.goto(`${base}?mode=zuvio-clock&postExamSignin=1`);
+        await pPage.locator('[data-quiz-teacher="class-quizzes"]').waitFor();
+        assert.equal(await pPage.locator('[data-presence-modal]').count(), 0, '清單遇到 postExamSignin=true 不可跳視窗');
+        assert.equal(await pPage.getByRole('button', { name: '開放簽到' }).count(), 1, '清單仍須保留開放簽到按鈕');
+        await pCtx.close();
+      }
+
+      // 4) 390x844 手機版班級小考清單＋分頁按鈕不直排拆字（預設＋特大）
       for (const font of ['default', 'xlarge']) {
         const mCtx = await browser.newContext({ viewport: { width: 390, height: 844 } });
         const mPage = await mCtx.newPage();
@@ -420,7 +577,6 @@ test(
         assert.match(text, /1 人沒簽到卻作答/);
         assert.match(text, /不在場 1 人/);
         assert.match(text, /這場沒有點名紀錄/);
-        // 確認分頁按鈕不拆字成直排（每顆按鈕高度 <= 80）
         const tabHeights = await mPage.locator('.z-tabs button').evaluateAll((els) => els.map((e) => e.getBoundingClientRect().height));
         assert.ok(tabHeights.every((h) => h <= 80), `tabs wrapped vertically: ${tabHeights}`);
         if (font === 'default') {
@@ -429,22 +585,19 @@ test(
           const cancelCalls = await mPage.evaluate(() => (window as any).__TEST__.calls.filter((c: any) => c.name === 'listCancelAbsent'));
           assert.equal(cancelCalls.length, 1);
         }
-        await mPage.screenshot({ path: path.join(EVIDENCE_DIR, `class-list-390-${font}.png`), fullPage: true });
         await mCtx.close();
       }
 
-      // 4) 學生端 390x844（signed_waiting_close＋absent，預設＋特大）
+      // 5) 學生端 390x844（signed_waiting_close＋absent）
       for (const font of ['default', 'xlarge']) {
         const sCtx = await browser.newContext({ viewport: { width: 390, height: 844 } });
         const sPage = await sCtx.newPage();
         await sPage.goto(`${base}?mode=student-waiting&block=signed_waiting_close&font=${font}`);
         assert.match(await sPage.locator('.pq-student').innerText(), /已簽到，點名結束後顯示成績/);
-        await sPage.screenshot({ path: path.join(EVIDENCE_DIR, `student-signed-waiting-390-${font}.png`) });
         await sPage.goto(`${base}?mode=student-waiting&block=absent&font=${font}`);
         const absentText = await sPage.locator('.pq-student').innerText();
         assert.match(absentText, /未到場考試，成績不採計/);
         assert.ok(!absentText.includes('教師現場點名未到'));
-        await sPage.screenshot({ path: path.join(EVIDENCE_DIR, `student-absent-390-${font}.png`) });
         await sCtx.close();
       }
     } finally {

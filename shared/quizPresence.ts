@@ -71,6 +71,8 @@ export interface QuizPresenceSummary {
   actualClosedAt: number;
   actualDate: string;
   dismissed?: boolean;
+  /** 採計的點名中，有任一節在收卷後才開始或再開放（startedAt / reopenedAt ≥ 收卷時間）。 */
+  postExamSignin?: boolean;
   attendanceSessionIds: string[];
   checkedAt: number;
 }
@@ -111,6 +113,8 @@ export interface QuizPresenceDetail {
   matchStartedAt?: number;
   dismissed?: boolean;
   dismissedAt?: number;
+  /** 採計的點名中，有任一節在收卷後才開始或再開放（不寫進 control，避免影響無點名逾時邏輯）。 */
+  postExamSignin?: boolean;
 }
 
 export interface PresenceResponder {
@@ -232,6 +236,7 @@ export function projectPresence(
     actualClosedAt: detail.closedAt,
     actualDate: actualExamDate(detail.openedAt),
     ...(detail.dismissed ? { dismissed: true } : {}),
+    ...(detail.postExamSignin ? { postExamSignin: true } : {}),
     attendanceSessionIds: [...detail.attendanceSessionIds],
     checkedAt: detail.checkedAt,
   };
@@ -266,6 +271,11 @@ export function computePresenceMatch(params: {
     .sort((a, b) => attendanceInterval(a.session).start - attendanceInterval(b.session).start || a.session.id.localeCompare(b.session.id));
 
   const sessionIds = overlapping.map(({ session }) => session.id);
+  const postExamSignin = overlapping.some(
+    ({ session }) =>
+      (typeof session.startedAt === 'number' && session.startedAt >= win.closedAt) ||
+      (typeof session.reopenedAt === 'number' && session.reopenedAt >= win.closedAt),
+  );
   const status: 'no_attendance' | 'matched' = sessionIds.length ? 'matched' : 'no_attendance';
   const prevRows = existing?.rows || {};
 
@@ -361,6 +371,7 @@ export function computePresenceMatch(params: {
     checkedAt: now,
     ...(dismissed ? { dismissed: true } : {}),
     ...(existing?.dismissedAt ? { dismissedAt: existing.dismissedAt } : {}),
+    ...(postExamSignin ? { postExamSignin: true } : {}),
   };
 
   return { detail, ...projectPresence(detail) };

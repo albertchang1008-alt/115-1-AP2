@@ -480,6 +480,20 @@ export function createQuizPresenceHandlers(
       }));
   }
 
+  function withPostExamSignin(
+    summary: QuizPresenceSummary,
+    attendanceSessions: PresenceAttendanceMeta[],
+    closedAt: number,
+  ): QuizPresenceSummary {
+    if (summary.postExamSignin) return summary;
+    const hasPost = attendanceSessions.some(
+      (s) =>
+        (typeof s.startedAt === 'number' && s.startedAt >= closedAt) ||
+        (typeof s.reopenedAt === 'number' && s.reopenedAt >= closedAt),
+    );
+    return hasPost ? { ...summary, postExamSignin: true } : summary;
+  }
+
   /**
    * 教師打開單場頁時讀取簽到對照明細。
    * - 若尚未比對（含上線前舊場次）、或先前比對失敗／卡在整理中，會補算一次。
@@ -504,7 +518,14 @@ export function createQuizPresenceHandlers(
       }
       const { summary } = projectPresence(existing);
       const attendanceSessions = await readAttendanceMeta(courseId, existing, now);
-      return { enabled: false, hasData: true, presence: existing, summary, attendanceSessions, serverAt: now };
+      return {
+        enabled: false,
+        hasData: true,
+        presence: existing,
+        summary: withPostExamSignin(summary, attendanceSessions, existing.closedAt),
+        attendanceSessions,
+        serverAt: now,
+      };
     }
     if (quiz.releasedRound < 0) {
       return { enabled: true, presence: null, summary: null, attendanceSessions: [], serverAt: now };
@@ -524,7 +545,14 @@ export function createQuizPresenceHandlers(
         if (existing) {
           const { summary } = projectPresence(existing);
           const attendanceSessions = await readAttendanceMeta(courseId, existing, now);
-          return { enabled: true, presence: existing, summary, attendanceSessions, serverAt: now, matchTimedOut: true };
+          return {
+            enabled: true,
+            presence: existing,
+            summary: withPostExamSignin(summary, attendanceSessions, existing.closedAt),
+            attendanceSessions,
+            serverAt: now,
+            matchTimedOut: true,
+          };
         }
         return { enabled: true, presence: null, summary: null, attendanceSessions: [], serverAt: now, matchTimedOut: true };
       }
@@ -541,7 +569,7 @@ export function createQuizPresenceHandlers(
     return {
       enabled: true,
       presence: existing,
-      summary,
+      summary: withPostExamSignin(summary, attendanceSessions, existing.closedAt),
       attendanceSessions,
       serverAt: now,
     };

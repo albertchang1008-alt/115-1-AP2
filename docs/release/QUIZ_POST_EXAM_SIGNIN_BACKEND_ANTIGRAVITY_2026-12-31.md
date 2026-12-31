@@ -4,7 +4,9 @@
 
 ## 給 Claude 的摘要
 - 分支：`feature/quiz-post-exam-signin`（基底 `f9c025ab`，worktree `.worktrees/quiz-post-exam-signin`）；未動 `feature/release-1.22.1` 與 `main`，未 push／合併／部署／改版號。
-- 兩段提交：①後端 3 點小修（單獨 commit）`d046b4e3`；②第二段畫面（含 `signed_waiting_close` 與 E2E 測試）見本次 commit。
+- 兩段提交：①後端 3 點小修（單獨 commit）`d046b4e3`；②第二段畫面 `adbe138f`；③畫面返修 3 點（不透明視窗＋預設收合、`postExamSignin` 不重複跳、清單伺服器校正時間）見本次 commit。
+- 畫面返修結果：`functions build` PASS（115）、`functions test` **231/231 PASS**、`npm test` 首輪 532/533（新 fixture hash 與 `Date.now` mock 誤傷已修），重跑 `quiz-presence-browser.test.ts` **1/1** 與 `quiz-presence.test.ts` **7/7 PASS**；`npm run build` PASS（1.22.1，修正 `zuvioApi.ts` 區域變數遮蔽）、`readability:check` **17/17 PASS**（4864 screens、0 issues）、`quiz:emulator` PASS、`quiz-presence-emulator.mjs` PASS（55 人 120 讀 4 寫）。
+- 返修截圖：`/Users/HHC/Documents/ChatGPT/課程平台-驗收證據/2027-01-01/quiz-post-exam-signin-fix/`（保存至 2027-01-08），已目視 6 張（1366×768 視窗／對照收合／對照展開，預設與特大）。
 - 後端 3 點小修全數完成並補測試：①比對加 8 秒逾時（`runPresenceMatchWithTimeout`）＋`matchStartedAt` 防晚到覆蓋較新結果＋`finish()` 失敗／逾時寫 `failed`；②關閉點名功能後仍維持 `absentIds` 遮蔽（含處方籤 5 入口）且已有比對資料仍可讀取／標記／取消；③原文重存保留 `noteAuto`。
 - 畫面完成：`src/PlatformQuizStudent.tsx`（提示行、`signed_waiting_close` 改寫、31s 單次重查）、`src/AttendanceAdmin.tsx`（匯出重用 `LiveView`）、`src/PlatformQuizTeacher.tsx`（收卷視窗預設遮名／1 分鐘／連按防重／別班錯誤、簽到對照表、備註變更才送與失敗保留、班級清單紅灰中性警示＋實際開考日＋取消不採計）、`src/ExamCenterTeacher.tsx`（未到場＋待確認標記）、`src/ZuvioExams.tsx`（報表排除註記＋試題分析含未到場註記）、`src/App.tsx`、`src/platform-quiz.css`、`src/zuvio-exams.css`（分頁不直排拆字）。
 - 檢查結果：`functions build` PASS（115 函式）、`functions test` **230/230 PASS**、`npm test` **532/532 PASS**、`npm run build` PASS（1.22.1）、`npm run readability:check` **17/17 PASS**（4864 screens、0 issues）、`npm run quiz:emulator` PASS、`quiz-presence-emulator.mjs` PASS（55 人 120 讀 4 寫）。
@@ -74,3 +76,19 @@
 - 55 人單次比對 `recomputeSittingPresence`（記憶體＋模擬器）：**120 讀、4 寫**。
 - `grep -rn "/private/tmp\|/Users/" shared/quizPresence.ts functions/src/quizPresence.ts tests/quiz-presence.test.ts tests/quiz-presence-browser.test.ts functions/tests/quiz-presence.test.cjs scripts/quiz-presence-emulator.mjs` → **CLEAN（0 命中）**。
 - `functions/src/platformQuiz.ts` 新增 `signed_waiting_close` 僅對 `pending`/`waiting_signin` 學生最多多 2 讀（`attendanceState/current`＋本人簽到紀錄），已結算顯示成績者 0 額外讀取。
+
+## 六、畫面返修 3 點（2027-01-01，依 `QUIZ_POST_EXAM_SIGNIN_CLAUDE_REVIEW_2_2027-01-01.md`）
+
+| # | 項目 | 修改檔案與作法 | 驗證證據 |
+|---|---|---|---|
+| 1 | 投影幕不外露姓名＋簽到對照預設收合 | `src/platform-quiz.css`（`.pq-presence-backdrop` 改 `#0f172a` 完全不透明且 `z-index: 250` 蓋過側欄、新增 `.pq-presence-bg-hidden`）；`src/PlatformQuizTeacher.tsx`（視窗開啟時背後設 `inert`＋`aria-hidden`＋`visibility: hidden`，`PresenceModal` 掛載時焦點移入 `[data-presence-modal]`；`QuizClassDirectory` 同樣處理；`PresencePanel` 展開狀態提升至 `PlatformQuizTeacher` 預設收合單行 `簽到對照：待確認 n 人・不在場 m 人`＋〔展開〕，同頁進出 `LiveView` 保留、重開頁回到收合） | `tests/quiz-presence-browser.test.ts`、`teacher-modal-1366-{default,xlarge}.png`、`teacher-panel-collapsed-1366-{default,xlarge}.png`、`teacher-panel-expanded-1366-{default,xlarge}.png` |
+| 2 | 開過簽到後不再重複跳視窗（不動 `dismissed`） | `shared/quizPresence.ts`（`QuizPresenceSummary` 與 `QuizPresenceDetail` 加可選 `postExamSignin`，採計點名任一節 `startedAt >= closedAt` 或 `reopenedAt >= closedAt` 即為 `true`）；`functions/src/quizPresence.ts`（`quizPresenceGet` 讀既有 `attendanceSessions` 同步補算，0 額外讀取）；`src/PlatformQuizTeacher.tsx`（單場頁與清單判斷 `!postExamSignin`，並保留〔開放簽到〕／〔開放簽到 1 分鐘〕按鈕） | `tests/quiz-presence.test.ts`、`functions/tests/quiz-presence.test.cjs` 情境 10、`tests/quiz-presence-browser.test.ts`（單場重整與清單皆不跳、按鈕保留、`dismissed` 維持 `false`） |
+| 3 | 清單 60 分鐘改用伺服器校正時間 | `functions/src/zuvioExams.ts`（`zuvioListExams` 支援可選 `includeServerAt: true` 回 `{ exams, serverAt }`，預設仍回陣列相容既有呼叫，0 額外讀取）；`src/zuvioApi.ts`（新增 `listClassExamsWithClock` 相容陣列與物件）；`src/ZuvioExams.tsx`（沿用 `src/serverClock.ts` 的 `captureServerClock`／`readServerClock`／`shouldResyncAfterHidden` 並傳 `now={listNow}` 給 `QuizClassDirectory`，取不到伺服器時間才退回 `Date.now()`） | `functions/tests/quiz-presence.test.cjs` 情境 10、`tests/quiz-presence-browser.test.ts`（電腦快 2h＋收卷 50m 前仍顯示視窗與按鈕；電腦慢 2h＋收卷 70m 前不顯示視窗與按鈕） |
+
+- 補實測（模擬瀏覽器）：時間到自動收卷切換 `released` 後視窗會出現；尚未處理（`postExamSignin=false`）重新整理後視窗仍會出現。
+- 未重跑說明：修正 `tests/quiz-presence-browser.test.ts` fixture 與 `src/zuvioApi.ts` 變數遮蔽後，未再整批重跑 5 分鐘 `npm test`；首輪 `npm test` 532/533（僅上述 fixture 失敗），返修後已重跑 `quiz-presence-browser.test.ts`（1/1）、`quiz-presence.test.ts`（7/7）、`npm run build`、`readability:check`（17/17）與兩項模擬器全過。
+- 路徑自查：10 個改動檔 `grep -rn "/private/tmp\|/Users/"` → **CLEAN（0 命中）**。
+- 新截圖（`/Users/HHC/Documents/ChatGPT/課程平台-驗收證據/2027-01-01/quiz-post-exam-signin-fix/`，保存至 2027-01-08）：
+  - `teacher-modal-1366-default.png`／`teacher-modal-1366-xlarge.png`
+  - `teacher-panel-collapsed-1366-default.png`／`teacher-panel-collapsed-1366-xlarge.png`
+  - `teacher-panel-expanded-1366-default.png`／`teacher-panel-expanded-1366-xlarge.png`

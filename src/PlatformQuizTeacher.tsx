@@ -77,6 +77,10 @@ function PresenceModal({
   onDismiss: () => void;
 }) {
   const [showNames, setShowNames] = useState(false);
+  const modalRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    modalRef.current?.focus();
+  }, []);
   const noAtt = summary.status === 'no_attendance';
   const responderTotal = summary.responderCount ?? summary.pendingCount;
   const headingText = noAtt
@@ -92,7 +96,7 @@ function PresenceModal({
 
   return (
     <div className="pq-presence-backdrop" role="dialog" aria-modal="true" aria-labelledby="pq-presence-modal-title">
-      <div className="pq-presence-modal" data-presence-modal>
+      <div className="pq-presence-modal" data-presence-modal ref={modalRef} tabIndex={-1}>
         <h2 id="pq-presence-modal-title">{headingText}</h2>
         <p className="pq-presence-modal-sub">請先不要讓學生離開。</p>
         {willUnconfirm && (
@@ -208,6 +212,8 @@ function PresencePanel({
   busy,
   error,
   canOpenSignin,
+  expanded,
+  onToggleExpanded,
   onOpenSignin,
   onMark,
   onSaveNote,
@@ -221,11 +227,35 @@ function PresencePanel({
   busy: boolean;
   error: string;
   canOpenSignin: boolean;
+  expanded: boolean;
+  onToggleExpanded: (next: boolean) => void;
   onOpenSignin: () => void;
   onMark: (studentId: string, mark: QuizPresenceMark) => void;
   onSaveNote: (studentId: string, note: string) => Promise<void>;
 }) {
   const [onlyFlagged, setOnlyFlagged] = useState(false);
+  const canOpenNow = canOpenSignin && !detail.legacy && withinSigninWindow(detail.closedAt, now);
+  if (!expanded) {
+    return (
+      <section className="z-card pq-presence-panel pq-presence-collapsed" data-presence-panel data-presence-collapsed="true">
+        <div className="pq-presence-summary-bar">
+          <span className="pq-presence-summary-text">
+            <strong>簽到對照</strong>：待確認 {summary.pendingCount} 人・不在場 {summary.absentCount} 人
+            {detail.status === 'no_attendance' ? '（沒有點名紀錄）' : ''}
+          </span>
+          <span className="z-sp" />
+          {canOpenNow && (
+            <button type="button" className="primary" disabled={busy} onClick={onOpenSignin}>
+              {busy ? '開啟中…' : '開放簽到 1 分鐘'}
+            </button>
+          )}
+          <button type="button" aria-expanded={false} onClick={() => onToggleExpanded(true)}>
+            展開
+          </button>
+        </div>
+      </section>
+    );
+  }
   const allRows = Object.values(detail.rows);
   const isFlagged = (row: QuizPresenceRow) =>
     (row.result === 'pending' && !row.mark) || row.mark === 'absent' || row.lateSignedAfterMark || Boolean(row.note);
@@ -240,13 +270,12 @@ function PresencePanel({
       };
       return rank(a) - rank(b) || a.startedAt - b.startedAt || a.studentId.localeCompare(b.studentId);
     });
-  const canOpenNow = canOpenSignin && !detail.legacy && withinSigninWindow(detail.closedAt, now);
   const attLabel = attendanceSessions.length
     ? attendanceSessions.map((s) => `${shortDate(s.date)} 第 ${s.period} 節`).join('、')
     : '無重疊正式點名';
 
   return (
-    <section className="z-card pq-presence-panel" data-presence-panel>
+    <section className="z-card pq-presence-panel" data-presence-panel data-presence-collapsed="false">
       <div className="pq-presence-head">
         <h3>簽到對照</h3>
         <span className="muted">對照點名：{attLabel}</span>
@@ -260,6 +289,9 @@ function PresencePanel({
             {busy ? '開啟中…' : '開放簽到 1 分鐘'}
           </button>
         )}
+        <button type="button" aria-expanded={true} onClick={() => onToggleExpanded(false)}>
+          收合
+        </button>
       </div>
       {detail.legacy && (
         <p className="muted">上線前場次：待確認僅提醒教師，不影響學生查看成績；只有按〔不在場〕才不採計。</p>
@@ -399,6 +431,27 @@ export function QuizClassDirectory({
 }) {
   const activeClass = classes?.find((row) => row.classId === selected);
   const [modalDismissedLocal, setModalDismissedLocal] = useState<Set<string>>(() => new Set());
+  const bgRef = useRef<HTMLDivElement | null>(null);
+  const rows = activeClass
+    ? (exams || []).flatMap((exam) =>
+        exam.sittings.filter((sitting) => sitting.classIds.includes(selected)).map((sitting) => ({ exam, sitting })))
+        .sort((a, b) =>
+          rowActualDate(b.sitting).localeCompare(rowActualDate(a.sitting)) ||
+          (b.sitting.presence?.openedAt || b.sitting.startsAt || 0) - (a.sitting.presence?.openedAt || a.sitting.startsAt || 0))
+    : [];
+  const promptRow = activeClass && attendanceEnabled
+    ? rows.find(({ sitting }) => {
+        const p = sitting.presence;
+        return p && !p.legacy && !p.dismissed && !p.postExamSignin && !modalDismissedLocal.has(sitting.id) &&
+          (p.status === 'no_attendance' || p.pendingCount > 0) &&
+          withinSigninWindow(p.actualClosedAt, now);
+      })
+    : undefined;
+  const showListModal = Boolean(promptRow?.sitting.presence);
+  useEffect(() => {
+    const el = bgRef.current as (HTMLDivElement & { inert?: boolean }) | null;
+    if (el) el.inert = showListModal;
+  }, [showListModal]);
   if (!activeClass) return <section className="z-card pq-teacher" data-quiz-teacher="classes" data-ui>
     <h3>選擇班級</h3>
     {classes?.length === 0 && <p>目前沒有已發布的班級。</p>}
@@ -408,20 +461,8 @@ export function QuizClassDirectory({
       </button>
     )}</div>
   </section>;
-  const rows = (exams || []).flatMap((exam) =>
-    exam.sittings.filter((sitting) => sitting.classIds.includes(selected)).map((sitting) => ({ exam, sitting })))
-    .sort((a, b) =>
-      rowActualDate(b.sitting).localeCompare(rowActualDate(a.sitting)) ||
-      (b.sitting.presence?.openedAt || b.sitting.startsAt || 0) - (a.sitting.presence?.openedAt || a.sitting.startsAt || 0));
-  const promptRow = attendanceEnabled
-    ? rows.find(({ sitting }) => {
-        const p = sitting.presence;
-        return p && !p.legacy && !p.dismissed && !modalDismissedLocal.has(sitting.id) &&
-          (p.status === 'no_attendance' || p.pendingCount > 0) &&
-          withinSigninWindow(p.actualClosedAt, now);
-      })
-    : undefined;
   return <section className="z-card pq-teacher" data-quiz-teacher="class-quizzes" data-ui>
+    <div ref={bgRef} className={showListModal ? 'pq-presence-bg-hidden' : undefined} aria-hidden={showListModal || undefined}>
     <button type="button" onClick={back}>← 班級列表</button>
     <h3>{activeClass.name}的小考</h3>
     {signinError && <p className="pq-error" role="alert">{signinError}</p>}
@@ -497,6 +538,7 @@ export function QuizClassDirectory({
         )}
       </li>;
     })}</ul>
+    </div>
     {promptRow?.sitting.presence && (
       <PresenceModal
         summary={promptRow.sitting.presence}
@@ -697,6 +739,8 @@ export function PlatformQuizTeacher({ api, live = quizLive, courseId, courseTitl
   const [signinBusy, setSigninBusy] = useState(false);
   const signinLockRef = useRef(false);
   const [modalClosedLocal, setModalClosedLocal] = useState(false);
+  const [presenceExpanded, setPresenceExpanded] = useState(false);
+  const presenceBgRef = useRef<HTMLDivElement | null>(null);
   const [liveProjection, setLiveProjection] = useState<Projection>();
   const liveInFlight = useRef<Promise<void> | undefined>();
   const autoSigninTriggered = useRef(false);
@@ -935,6 +979,25 @@ export function PlatformQuizTeacher({ api, live = quizLive, courseId, courseTitl
   const returnText = backLabel || (backOrigin === 'exams'
     ? (resolvedExamTitle ? `← ${resolvedExamTitle}` : '← 考卷與場次')
     : (resolvedClass ? `← ${resolvedClass}的小考` : '← 返回'));
+  const activePresence = presenceView?.presence || undefined;
+  const activeSummary = presenceView?.summary || undefined;
+  const showPresenceModal = Boolean(
+    data && monitor && state === 'released' &&
+    !liveProjection &&
+    attendanceEnabled &&
+    activePresence &&
+    activeSummary &&
+    !activePresence.legacy &&
+    !activePresence.dismissed &&
+    !activeSummary.postExamSignin &&
+    !modalClosedLocal &&
+    (activePresence.status === 'no_attendance' || activeSummary.pendingCount > 0) &&
+    withinSigninWindow(activePresence.closedAt, now),
+  );
+  useEffect(() => {
+    const el = presenceBgRef.current as (HTMLDivElement & { inert?: boolean }) | null;
+    if (el) el.inert = showPresenceModal;
+  }, [showPresenceModal]);
   if (!data || !monitor || !state) return <section className="z-card pq-teacher" data-ui>
     <button type="button" onClick={back}>{returnText}</button>
     {failure ? <><p role="alert">{failure}</p><button type="button" onClick={() => void read()}>重新整理</button></> : <p>正在讀取場次…</p>}
@@ -1005,20 +1068,8 @@ export function PlatformQuizTeacher({ api, live = quizLive, courseId, courseTitl
       </div>
     );
   }
-  const activePresence = presenceView?.presence || undefined;
-  const activeSummary = presenceView?.summary || undefined;
-  const showPresenceModal = Boolean(
-    state === 'released' &&
-    attendanceEnabled &&
-    activePresence &&
-    activeSummary &&
-    !activePresence.legacy &&
-    !activePresence.dismissed &&
-    !modalClosedLocal &&
-    (activePresence.status === 'no_attendance' || activeSummary.pendingCount > 0) &&
-    withinSigninWindow(activePresence.closedAt, now),
-  );
   return <div className="pq-teacher" data-ui data-quiz-teacher={pre ? 'prepare' : state === 'released' ? 'results' : 'monitor'}>
+    <div ref={presenceBgRef} className={showPresenceModal ? 'pq-presence-bg-hidden' : undefined} aria-hidden={showPresenceModal || undefined}>
     <div ref={quizHeaderRef} className="pq-teacher-actions">
       <button type="button" onClick={back}>{returnText}</button>
       {state !== 'open' && <h3>{examTitle}・{sittingLabel}</h3>}
@@ -1263,6 +1314,8 @@ export function PlatformQuizTeacher({ api, live = quizLive, courseId, courseTitl
           busy={presenceBusy || signinBusy}
           error={presenceError}
           canOpenSignin={attendanceEnabled}
+          expanded={presenceExpanded}
+          onToggleExpanded={setPresenceExpanded}
           onOpenSignin={() => void openSigninOneMinute()}
           onMark={(id, mark) => void markPresence(id, mark)}
           onSaveNote={savePresenceNote}
@@ -1287,18 +1340,19 @@ export function PlatformQuizTeacher({ api, live = quizLive, courseId, courseTitl
         </fieldset>}
       </section>
       <LeaveReport events={data.events || []} name={displayName} />
-      {showPresenceModal && activeSummary && (
-        <PresenceModal
-          summary={activeSummary}
-          attendanceSessions={presenceView?.attendanceSessions || []}
-          now={now}
-          busy={signinBusy}
-          error={presenceError}
-          maskName={effectiveMasked ? (name) => maskStudentName(name).replaceAll('○', 'O') : undefined}
-          onOpenSignin={() => void openSigninOneMinute()}
-          onDismiss={() => void dismissPresence()}
-        />
-      )}
     </>}
+    </div>
+    {state === 'released' && showPresenceModal && activeSummary && (
+      <PresenceModal
+        summary={activeSummary}
+        attendanceSessions={presenceView?.attendanceSessions || []}
+        now={now}
+        busy={signinBusy}
+        error={presenceError}
+        maskName={effectiveMasked ? (name) => maskStudentName(name).replaceAll('○', 'O') : undefined}
+        onOpenSignin={() => void openSigninOneMinute()}
+        onDismiss={() => void dismissPresence()}
+      />
+    )}
   </div>;
 }

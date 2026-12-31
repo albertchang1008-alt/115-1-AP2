@@ -300,17 +300,19 @@ export function createZuvioHandlers(
   // ---------- 考卷與場次 ----------
   const zuvioListExams = onCall('zuvioListExams', options, async (req) => {
     const { courseId, c } = await teacher(req);
-    const { classId, includeArchived } = obj(req.data, ['courseId', 'includeArchived', 'classId'], '請求');
+    const { classId, includeArchived, includeServerAt } = obj(req.data, ['courseId', 'includeArchived', 'classId', 'includeServerAt'], '請求');
     if (includeArchived !== undefined && typeof includeArchived !== 'boolean') bad('includeArchived 需為布林');
+    if (includeServerAt !== undefined && typeof includeServerAt !== 'boolean') bad('includeServerAt 需為布林');
     const exams = db.collection(`courses/${courseId}/zuvioExams`);
     if (classId === undefined) {
       const snap = await exams.orderBy('createdAt', 'desc').limit(200).get();
-      return snap.docs.map((d) => summary(d.id, d.data())).filter((e) => includeArchived || !e.archived);
+      const rows = snap.docs.map((d) => summary(d.id, d.data())).filter((e) => includeArchived || !e.archived);
+      return includeServerAt ? { exams: rows, serverAt: Date.now() } : rows;
     }
     if (typeof classId !== 'string' || !c.published?.classIds?.includes(classId)) bad('班級不在發布名單');
     const snap = await exams.where('classIds', 'array-contains', classId).orderBy('createdAt', 'desc')
       .limit(200).select('title', 'createdAt', 'answerMode', 'source', 'archived', 'sittings').get();
-    return snap.docs.flatMap((d) => {
+    const rows = snap.docs.flatMap((d) => {
       const e = d.data();
       if (e.archived && !includeArchived) return [];
       const sittings = (e.sittings || []).filter((s: any) => s.classIds.includes(classId)).map((s: any) => ({
@@ -323,6 +325,7 @@ export function createZuvioHandlers(
       }));
       return [{ id: d.id, title: e.title, createdAt: e.createdAt, answerMode: e.answerMode || 'zuvio', ...(e.source ? { source: e.source } : {}), sittings }];
     });
+    return includeServerAt ? { exams: rows, serverAt: Date.now() } : rows;
   });
 
   const zuvioGetExam = onCall('zuvioGetExam', options, async (req) => {

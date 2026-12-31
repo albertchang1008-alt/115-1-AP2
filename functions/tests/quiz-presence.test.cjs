@@ -536,3 +536,43 @@ test('情境 9：關閉點名功能後，不在場學生仍看不到分數與處
   const after = await f.call('quizPresenceGet', f.teacher, { sittingId });
   assert.equal(after.presence.rows.SIM001.note, undefined);
 });
+
+test('情境 10：考完重開簽到後 summary.postExamSignin 為 true（dismissed 仍 false），且 zuvioListExams 支援 includeServerAt', async () => {
+  const f = setupFull(2, { attendance: true });
+  const att = await f.call('attendanceStart', f.teacher, { classIds: [f.classId], durationSec: 60 });
+  const attId = att.session.id;
+  await f.call('attendanceControl', f.teacher, { action: 'end' });
+  f.advance(2 * MIN);
+
+  const { sittingId } = await f.createQuiz(11, '2026-12-31');
+  await f.openQuiz(sittingId);
+  await f.answer(f.students[0], sittingId, true);
+  await f.answer(f.students[1], sittingId, true);
+  await f.endQuiz(sittingId);
+
+  const before = await f.call('quizPresenceGet', f.teacher, { sittingId });
+  assert.equal(before.summary.postExamSignin, undefined);
+  assert.equal(before.summary.dismissed, undefined);
+
+  // 收卷後再開放 1 分鐘並結束（不呼叫 dismiss）
+  f.advance(MIN);
+  await f.call('attendanceReopen', f.teacher, { sessionId: attId, minutes: 1 });
+  f.advance(MIN);
+  await f.call('attendanceControl', f.teacher, { action: 'end' });
+
+  const after = await f.call('quizPresenceGet', f.teacher, { sittingId });
+  assert.equal(after.summary.postExamSignin, true);
+  assert.equal(after.summary.dismissed, undefined);
+
+  // 標記後仍保留 postExamSignin，不增加額外讀取
+  const marked = await f.call('quizPresenceMark', f.teacher, { sittingId, studentIds: ['SIM001'], mark: 'present' });
+  assert.equal(marked.summary.postExamSignin, true);
+
+  // zuvioListExams 預設回陣列；includeServerAt 回 { exams, serverAt }
+  const plainList = await f.call('zuvioListExams', f.teacher, { classId: f.classId });
+  assert.ok(Array.isArray(plainList));
+  const clocked = await f.call('zuvioListExams', f.teacher, { classId: f.classId, includeServerAt: true });
+  assert.ok(Array.isArray(clocked.exams));
+  assert.equal(typeof clocked.serverAt, 'number');
+  assert.ok(clocked.serverAt > 0);
+});

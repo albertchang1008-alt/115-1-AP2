@@ -305,3 +305,36 @@ test('成績總表與匯出：未到場與缺考分開、採計分數留空、�
   assert.match(csv.split(/\r?\n/)[0], /未到場"$/);
   assert.match(csv.split(/\r?\n/)[1], /是"$/);
 });
+
+test('postExamSignin：收卷前點名結束為 false；收卷後才開始或再開放為 true', () => {
+  const closedAt = T0 + 10 * MIN;
+  const win = buildPresenceWindow(T0, closedAt);
+  const responders = [{ studentId: 'S1', name: '甲', startedAt: T0 + 1000, submittedAt: closedAt }];
+
+  // 1) 收卷前點名結束 → false
+  const before = computePresenceMatch({
+    sittingId: 'sit-1', examId: 'ex-1', classId: 'N527', window: win, legacy: false, responders,
+    attendance: [{ session: sess({ id: 'a1', startedAt: T0 - 2 * MIN, endsAt: T0 - MIN, closedAt: T0 - MIN }), records: [] }],
+    now: closedAt + MIN,
+  });
+  assert.equal(before.detail.postExamSignin, undefined);
+  assert.equal(before.summary.postExamSignin, undefined);
+
+  // 2) 收卷後再開放（reopenedAt >= closedAt）→ true
+  const reopened = computePresenceMatch({
+    sittingId: 'sit-1', examId: 'ex-1', classId: 'N527', window: win, legacy: false, responders,
+    attendance: [{ session: sess({ id: 'a1', startedAt: T0 - 2 * MIN, reopenedAt: closedAt, endsAt: closedAt + MIN, closedAt: closedAt + MIN }), records: [] }],
+    now: closedAt + 2 * MIN,
+  });
+  assert.equal(reopened.detail.postExamSignin, true);
+  assert.equal(reopened.summary.postExamSignin, true);
+
+  // 3) 收卷後才新開點名（startedAt >= closedAt）→ true
+  const startedAfter = computePresenceMatch({
+    sittingId: 'sit-1', examId: 'ex-1', classId: 'N527', window: win, legacy: false, responders,
+    attendance: [{ session: sess({ id: 'a2', startedAt: closedAt + 30_000, endsAt: closedAt + 90_000, closedAt: closedAt + 90_000 }), records: [] }],
+    now: closedAt + 2 * MIN,
+  });
+  assert.equal(startedAfter.detail.postExamSignin, true);
+  assert.equal(startedAfter.summary.postExamSignin, true);
+});

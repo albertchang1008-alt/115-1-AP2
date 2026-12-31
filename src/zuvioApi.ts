@@ -43,6 +43,7 @@ export interface ZuvioApi {
   createImportedExam(input: { examId: string; title: string; score: number; classIds: string[]; questions: ImportQuestion[]; images?: SceneUpload[]; keepQuestionOrder: boolean; keepOptionOrder: boolean }): Promise<{ examId: string }>;
   listExams(includeArchived?: boolean): Promise<ExamSummary[]>;
   listClassExams(classId: string): Promise<ClassExamSummary[]>;
+  listClassExamsWithClock?(classId: string): Promise<{ exams: ClassExamSummary[]; serverAt?: number }>;
   getExam(examId: string): Promise<{ summary: ExamSummary; view: ZExamView; csv: string | null; classIds: string[]; masked?: number }>;
   /** 匯入卷的情境圖片（base64 JPEG）。 */
   examImage(examId: string, image: string): Promise<{ data: string }>;
@@ -152,6 +153,12 @@ export function sampleZuvioApi(pool: ZPoolEntry[]): ZuvioApi {
       return [...exams.values()].filter((e) => e.classIds.includes(classId) && !e.summary.archived)
         .map(({ summary }) => ({ ...summary, sittings: summary.sittings.filter((s) => s.classIds.includes(classId)) }))
         .sort((a, b) => b.createdAt - a.createdAt);
+    },
+    async listClassExamsWithClock(classId) {
+      const rows = [...exams.values()].filter((e) => e.classIds.includes(classId) && !e.summary.archived)
+        .map(({ summary }) => ({ ...summary, sittings: summary.sittings.filter((s) => s.classIds.includes(classId)) }))
+        .sort((a, b) => b.createdAt - a.createdAt);
+      return { exams: rows, serverAt: Date.now() };
     },
     async getExam(id) { const e = get(id); return { summary: e.summary, view: e.view, csv: e.summary.source === 'import' ? null : examCsv(e.view), classIds: e.classIds }; },
     async examImage(_examId, image) {
@@ -375,6 +382,13 @@ export function cloudZuvioApi(api: { call<T = any>(name: string, data?: any): Pr
     createImportedExam: (input) => api.call('zuvioCreateExam', { courseId, ...input, answerMode: 'platform' }),
     listExams: (includeArchived) => api.call('zuvioListExams', { courseId, ...(includeArchived ? { includeArchived: true } : {}) }),
     listClassExams: (classId) => api.call('zuvioListExams', { courseId, classId }),
+    listClassExamsWithClock: async (classId) => {
+      const res = await api.call<ClassExamSummary[] | { exams: ClassExamSummary[]; serverAt?: number }>(
+        'zuvioListExams',
+        { courseId, classId, includeServerAt: true },
+      );
+      return Array.isArray(res) ? { exams: res } : res;
+    },
     getExam: (examId) => api.call('zuvioGetExam', { courseId, examId }),
     examImage: (examId, image) => api.call('zuvioExamImage', { courseId, examId, image }),
     createSitting: (examId, s) => api.call('zuvioCreateSitting', { courseId, examId, ...s }),

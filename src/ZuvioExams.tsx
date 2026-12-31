@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { allocate, drawItems, optionOrderFor, parseZuvioMatrix, type ZPoolEntry, type ZExamView, type ZItem } from '../shared/zuvio';
 import { fakeZuvioExport } from '../shared/zuvioSample';
 import { readXlsxFirstSheetMatrix } from './pptImportFiles';
@@ -16,6 +16,8 @@ import { ExamPaperPreview } from './ExamPaperPreview';
 import { cachedImages } from './SceneBox';
 import { isImportUnit } from '../shared/examImport';
 import { ExamCenterExport, ExamCenterSummary } from './ExamCenterTeacher';
+import { captureServerClock, readServerClock, shouldResyncAfterHidden, type ServerClockSnapshot } from './serverClock';
+import { useVisibleInterval } from './useVisibleInterval';
 
 type Tab = 'classes' | 'make' | 'exams' | 'report' | 'summary' | 'export';
 const uuid = () => (crypto as any).randomUUID?.() || 'x' + Math.random().toString(16).slice(2);
@@ -71,6 +73,9 @@ export default function ZuvioExams({ api, notify = () => {}, moodEnabled = true,
   const [resolveError, setResolveError] = useState('');
   const [resolveRetry, setResolveRetry] = useState(0);
   const [revision, setRevision] = useState(0);
+  const clockRef = useRef<ServerClockSnapshot | null>(null);
+  const hiddenAtRef = useRef<{ mono: number; local: number } | null>(null);
+  const [listNow, setListNow] = useState(Date.now);
   const resolvedSittingClassId = activeSitting?.classId || activeSitting?.row?.sitting.classIds[0] || classId;
   const className = classes?.find((item) => item.classId === (activeSitting ? resolvedSittingClassId : classId))?.name
     || (activeSitting ? resolvedSittingClassId : classId);
@@ -172,9 +177,16 @@ export default function ZuvioExams({ api, notify = () => {}, moodEnabled = true,
     if (tab !== 'classes' || !platformApi || !classId) return;
     let alive = true;
     setLoadError('');
-    api.listClassExams(classId)
-      .then((result) => {
+    const loadList = api.listClassExamsWithClock
+      ? api.listClassExamsWithClock(classId)
+      : api.listClassExams(classId).then((result) => ({ exams: result, serverAt: undefined }));
+    loadList
+      .then((res) => {
         if (!alive) return;
+        const snap = captureServerClock(res.serverAt);
+        clockRef.current = snap;
+        setListNow(readServerClock(snap));
+        const result = res.exams;
         setExams({ classId, list: result });
         const viewingNonPlatform = activeSitting && (!activeSitting.row || activeSitting.row.exam.answerMode !== 'platform');
         if (!viewingNonPlatform && result.some((exam) => exam.answerMode === 'platform')) {
@@ -184,6 +196,25 @@ export default function ZuvioExams({ api, notify = () => {}, moodEnabled = true,
       .catch((error) => { if (alive) setLoadError(error.message); });
     return () => { alive = false; };
   }, [tab, api, platformApi, classId, revision, activeSitting?.sittingId, activeSitting?.row?.exam.answerMode]);
+  useVisibleInterval(
+    () => setListNow(readServerClock(clockRef.current)),
+    15_000,
+    tab === 'classes' && !activeSitting && Boolean(classId),
+  );
+  useEffect(() => {
+    if (!platformApi || tab !== 'classes' || activeSitting || !classId) return;
+    const onVisibility = () => {
+      if (document.hidden) {
+        hiddenAtRef.current = { mono: performance.now(), local: Date.now() };
+        return;
+      }
+      const hiddenAt = hiddenAtRef.current;
+      hiddenAtRef.current = null;
+      if (shouldResyncAfterHidden(hiddenAt)) reloadDirectory();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, [platformApi, tab, activeSitting, classId]);
   const selectClass = (id: string) => {
     setExams(undefined);
     setLoadError('');
@@ -275,6 +306,7 @@ export default function ZuvioExams({ api, notify = () => {}, moodEnabled = true,
           attendanceEnabled={platform.attendanceEnabled}
           busyKey={listBusyKey}
           signinError={listSigninError}
+          now={listNow}
           select={selectClass} open={openSittingFromClass} back={() => selectClass('')}
           onOpenSignin={(row) => openSittingFromClass(row, true)}
           onDismissSignin={async (row) => {
