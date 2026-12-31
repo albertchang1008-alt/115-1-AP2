@@ -748,13 +748,13 @@ export function createPlatformQuizHandlers(db: Firestore, access: CallAccess, op
       // 切出畫面紀錄（#73）：考試中由教師端即時監聽；結束後改由這裡一次讀回，讓紀錄在批改與公布後仍可查。
       const events = quiz.state === 'open' ? undefined : (await ref.collection('events').orderBy('at').limit(LEAVE_EVENT_LIMIT).get())
         .docs.map((doc) => ({ ...doc.data(), id: doc.id }));
-      return { quiz, monitor, scores, ...(events ? { events } : {}) };
+      return { quiz, monitor, scores, ...(events ? { events } : {}), serverAt: Date.now() };
     }
     const roster = await hooks.roster(courseId, c, [quiz.classId]);
     return { quiz, monitor: {
       state: quiz.state, round: quiz.round, ctl: quiz.ctl, deadline: 0, finalDeadline: 0,
       makeupIds: [], prep: 'none', students: Object.fromEntries(roster.map((row) => [row.studentId, { name: row.name || '未登記姓名' }])),
-    } satisfies QuizMonitor };
+    } satisfies QuizMonitor, serverAt: Date.now() };
   });
 
   type ControlResult = { ok: true; round: number; ctl: number };

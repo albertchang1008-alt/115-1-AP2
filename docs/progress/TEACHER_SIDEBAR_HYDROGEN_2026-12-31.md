@@ -1,18 +1,19 @@
 # 教師端側欄收合與色系／字級移位報告（2026-12-31，Hydrogen）
 
 ## 給 Claude 的摘要
-- 分支與基準：`feature/teacher-sidebar`（worktree `.worktrees/teacher-sidebar`），基準 `origin/main` 1.22.0 `58b980ae`。
-- 改動檔案：`src/sidebarPrefs.ts`（新增）、`src/App.tsx`、`src/style.css`、`src/update-banner.css`、`tests/preview.test.ts`、`tests/teacher-sidebar.test.ts`（新增）。未動 `AttendanceAdmin.tsx`、`PlatformQuizTeacher.tsx`、`platform-quiz.css`、學生端、Functions、rules、版號。
-- 檢查結果：`npm run check` 全過 — 後端建置 113 函式、`npm test` 518/518 PASS、`npm run build` PASS、`functions` 220/220 PASS、`readability:check` 17/17 PASS（4864 screens、0 issues）。
-- 實機截圖：38 張（全用假資料），存於 `課程平台-驗收證據/2026-12-31/teacher-sidebar/`，截圖保存至 2027-01-07。
-- 投影驗證（1366×768）：點名展開/收起/全螢幕皆正常縮放且不中斷；小考 QR（候考／開放中）已無側欄與色系／字級遮擋（`blockedBy: []`）。
-- 偏離／做不到／未驗之處：①未修改 `platform-quiz.css`，但實測發現既有問題：`.pq-qr-overlay` 在 1366×768 因 `flex-wrap: wrap` 配大圖 `min(80vh, 70vw)` 且無 `overflow: auto`，倒數／URL／關閉鈕會折到下方裁掉。②未在真實手機／實體投影機與正式登入環境實點。③夜間模式既有 `.metric` 白卡不在本次範圍。
+- 分支與基準：`feature/teacher-sidebar`（worktree `.worktrees/teacher-sidebar`），第一段 `954c8938`（Claude 已審過），本次接續完成補充任務 A／B／C／D。
+- 上線順序提醒：**須先部署 `quizTeacherGet`、`examCenterSummary` 兩支函式，再發布網站**（舊後端缺 `serverAt` 時前端亦安全相容，沿用本機時間不報錯不提示）。
+- 改動檔案（本段新增）：`src/serverClock.ts`、`src/platformQuizApi.ts`、`src/PlatformQuizTeacher.tsx`、`src/ExamCenterTeacher.tsx`、`src/platform-quiz.css`、`src/style.css`、`functions/src/platformQuiz.ts`、`functions/src/examCenter.ts`、`functions/tests/exam-center.test.cjs`、`tests/preview.test.ts`、`tests/server-clock.test.ts`、`tests/teacher-sidebar-browser.test.ts`。未改 rules、indexes、資料結構、點名與學生計時、版號。
+- 檢查結果：`npm run check` 全過 — 後端建置 113 函式、`npm test` 524/524 PASS、`npm run build` PASS（3.97s）、`functions` 220/220 PASS、`readability:check` 17/17 PASS（4864 screens、0 issues）；`quiz:emulator` 與 `quiz:auto-open` 皆 PASS。
+- 補充驗證：A 時鐘快／慢 2 分皆 0 秒誤差且提示正確（QR 投影不提示）、差 10 秒與無 `serverAt` 不提示、中途調回本機時間不跳動、隱藏 65 秒重呼 1 次；B QR 投影 20/20 視窗完整無捲動；C 學生首頁 4 組 `changes: {}`；D 夜間 `.metric` 對比 8.52–12.80:1、切換兩次保留編輯與捲動且重整還原。
+- 截圖：第一段 38 張＋補充 34 張（student-diff 8＋qr-matrix 20＋clock 3＋metrics 3），全假資料，存至 2027-01-07。
+- 偏離／做不到／未驗：未在實體教室電腦睡眠喚醒、真實手機掃 QR 或實體投影機實測；`platform-quiz.css` 已修畢 `.pq-qr-overlay`，`metric` 夜間白卡已修畢。
 - 建議 Claude 抽查 5 項：
-  1. `src/sidebarPrefs.ts` 與 `src/App.tsx` 收合狀態讀寫、16 項不重複圖示與固定定位提示（不受 `<nav>` `overflow-y: auto` 裁切）。
-  2. `src/style.css` `--sidebar-width`、`@media (min-width: 851px)` 收合作用域、`.topbar .prefs-bar` 與夜間模式 `.topbar` 底色。
-  3. `tests/preview.test.ts` 與 `tests/teacher-sidebar.test.ts` 斷言是否符合新規則。
-  4. `tooltip-hover-nav-collapsed.png`、`tooltip-focus-avatar-collapsed.png`、`update-banner-collapsed.png`。
-  5. `proj-quiz-qr-1366-open.png`（確認是否另開小案修 `platform-quiz.css` 的 QR 滿版排版）。
+  1. `src/serverClock.ts`、`PlatformQuizTeacher.tsx`、`ExamCenterTeacher.tsx` 的單調時鐘推算、隱藏 60 秒重校與誤差提示位置。
+  2. `functions/src/platformQuiz.ts`、`functions/src/examCenter.ts` 只補 `serverAt: Date.now()` 未增 Firestore 讀寫。
+  3. `src/platform-quiz.css` `.pq-qr-overlay` 樣式與 `qr-1146x575-xlarge-open.png`、`qr-390x844-xlarge-open.png`。
+  4. `src/style.css` 學生首頁作用域還原與夜間 `.metric` 修正（`theme-night-metrics-expanded.png`）。
+  5. `tests/server-clock.test.ts`、`tests/teacher-sidebar-browser.test.ts` 與 `functions/tests/exam-center.test.cjs` 斷言。
 
 ## 一、實作內容
 
@@ -71,6 +72,47 @@
 3. `.sidebar-bottom` 加 `flex: 0 0 auto` 與 `.sidebar-identity` `min-width: 0; flex: 1; overflow-wrap: anywhere`，避免較長姓名或特大字級將 `切換帳號`／`登出` 擠出側欄。
 
 ## 四、誠實列出未修既有問題／未驗之處
-1. **既有問題（未動 `platform-quiz.css`／`PlatformQuizTeacher.tsx`，依交辦規則 14）**：`src/platform-quiz.css` 第 218–224 行 `.pq-qr-overlay` 採 `flex-wrap: wrap; gap: 40px; padding: 24px;` 且無 `overflow: auto`，搭配 `img { width: min(80vh, 70vw); }`（1366×768 下為 614px）。右側文字含長網址 `<code>` 時整欄被折到 QR 下方並裁出視窗（如 `proj-quiz-qr-1366-open.png` 下方「剩餘 04:50」被切半、`關閉` 鈕在畫面外）。建議另開小案將 `.pq-qr-overlay` 改為不折行的 `flex-wrap: nowrap`（桌機）或縮小圖片並補 `overflow: auto`。
-2. **既有問題（未動 `.metric` 樣式）**：夜間模式下首頁 `.metric` 統計卡片仍維持白底淺字（`theme-night-collapsed.png` 可見），屬原本樣式範圍外問題。
-3. **未驗之處**：真實 iPhone／Android 手機與實體教室投影機操作、正式登入環境的實際 Firestore 讀寫、Ubuntu 非 root 環境重播（本機為 macOS；本次未動後端與腳本路徑）。
+1. **已於下方「五、補充任務」修畢**：原報告列出的 `.pq-qr-overlay` 折行裁切與夜間模式 `.metric` 白卡兩項皆已修正並驗證通過。
+2. **未驗之處**：真實 iPhone／Android 手機與實體教室投影機操作（含實掃 QR）、正式登入環境實際 Firestore 讀寫、實體電腦睡眠喚醒下的 `visibilitychange`、Ubuntu 非 root 環境重播（本機為 macOS；本次未寫死個人路徑）。
+
+## 五、補充任務（2026-12-31：A 時鐘校正／B QR 裁切／C 學生首頁比對／D 夜間白卡與實測）
+
+> **上線部署順序**：**須先部署 `quizTeacherGet`、`examCenterSummary` 兩支後端函式，再發布網站。** 若網站先上線，舊後端沒有 `serverAt` 時前端會安全沿用本機時間，不出錯也不顯示誤差提示。
+
+### A. 教師端時鐘校正
+- **後端**：`functions/src/platformQuiz.ts`（`quizTeacherGet` 兩個 `return` 分支）與 `functions/src/examCenter.ts`（`examCenterSummary`）於回傳前加 `serverAt: Date.now()`。不新增任何 Firestore 讀寫、不改權限或其他欄位。
+- **共用校正模組** `src/serverClock.ts`：
+  - `captureServerClock`／`readServerClock`：以 `serverAt + Math.max(0, performance.now() - monoAt)` 推算伺服器時間，考試中途電腦自動對時不會跳動。
+  - `clockWarningText`：誤差 `≥30` 秒時回傳「這台電腦的時間快（慢）約 ○ 分 ○ 秒，平台已自動校正，以畫面倒數為準。」；`<30` 秒或無 `serverAt` 時回傳空字串。
+  - `shouldResyncAfterHidden`：同時比較 `performance.now()` 與 `Date.now()` 經過時間，任一 `≥60` 秒即觸發重讀（兼顧電腦睡眠時 `performance.now()` 可能停住）。
+- **前端接入**：
+  - `src/PlatformQuizTeacher.tsx`：`read()` 擷取 `serverAt`，所有使用 `now` 之處（自動開放倒數與 `due`、剩餘時間、QR 投影倒數、`scheduleValid` 與 `min`、學生預覽、已離開秒數）皆改用校正時間；警告只顯示在單場頁，不出現在 `QrOverlay`。
+  - `src/ExamCenterTeacher.tsx`：`ExamCenterSummary` 擷取 `examCenterSummary` 的 `serverAt`（補考監看存在且隱藏 `≥60` 秒回來時重讀一次且保留 `picked`），傳入 `MakeupMonitor` 計算剩餘時間並顯示誤差警告；`ExamCenterExport` 的匯出檔時間未動。
+  - `src/platformQuizApi.ts`：`QuizTeacherView` 型別補 `serverAt?: number`。
+- **實測結果**（`followup/followup-metrics.json`）：
+  - 快 2 分（開放中）：教師 `300s`、QR `300s`、學生對照 `300s`（誤差 0s），顯示快約 2 分 0 秒提示，`QrOverlay` 內警告數 `0`。
+  - 考試中途將 `Date.now()` 調慢 2 分鐘：2.2 秒後倒數 `300 → 298`（未跳動）。
+  - 模擬隱藏 65 秒回來：`quizTeacherGet` 呼叫次數 `1 → 2`（重校 1 次）。
+  - 慢 2 分（候考）：顯示慢約 2 分 0 秒提示，自動開放倒數正確。
+  - 差 10 秒：警告數 `0`。無 `serverAt`：警告數 `0`、0 JS 錯誤。
+  - 補考監看（快 2 分）：顯示 `4 分 00 秒`（`240s`）與預期 `240s` 一致並顯示警告。
+
+### B. 小考 QR 投影（`src/platform-quiz.css`）
+- 只改 `.pq-qr-overlay` 相關樣式：改採 CSS Grid（寬螢幕並排 `minmax(0, auto) minmax(260px, 1fr)`，`≤1023px` 上下堆疊），`img` 依視窗等比例縮小並保留 `padding: clamp(8px, 1.4vh, 14px)` 白色留白（`padLeft ≥ 8px`），`overflow: hidden`。
+- 實測 **20/20 全數通過**（`1920×1080`、`1440×900`、`1366×768`、`1146×575`、`390×844` × `default`／`xlarge` × `announced`／`open`）：QR、倒數、網址、〔關閉（Esc）〕皆完整在視窗內且無捲動。截圖存於 `followup/qr-matrix/`，並已親眼檢視 `1920×1080`、`1366×768`、`1146×575`、`390×844` 關鍵圖。
+
+### C. 學生首頁比對（`origin/main` vs `feature/teacher-sidebar`）
+- 初次比對抓到 2 項外溢差異：① `html:has(.prefs-bar)` 移除後 `scroll-padding-top` 從 `80px` 變 `auto`；② `.prefs-bar` 的 `align-items: center` 與 picker 的 `max-width`/`min-width`/`white-space` 影響到學生首頁 `1280px` 高度（`43→41px`、`50→46px`）。
+- 修正：將新增規則全部限定在 `.topbar` 內，並補回 `html:has(.prefs-bar.student-guide-prefs) { scroll-padding-top: 80px; }`。
+- 複驗結果：`390×844`／`1280×800` × `default`／`xlarge` 四組皆為 `changes: {}`（零差異）。截圖存於 `student-diff/`。
+
+### D. 夜間 `.metric` 卡片與切換側欄實機測試
+- `src/style.css`：`.metric` 底色改 `var(--surface)`，夜間模式補 `.metric > span` 為 `var(--muted)`。實測底色 `rgb(29, 43, 56)`（`#1d2b38`），對比度 `span` 8.52:1、`strong` 12.80:1、`small` 8.52:1；晴空粉外觀不變。截圖：`followup/theme-night-metrics-{expanded,collapsed}.png`、`followup/theme-blossom-metrics-check.png`。
+- 新增 `tests/teacher-sidebar-browser.test.ts`：於真實 Chromium 進入「課程與教材」輸入未儲存文字並捲動，切換側欄兩次（收合→展開）確認文字與 `scrollY` 皆保留，再收合重整確認還原收合狀態，並驗證夜間 `.metric` 底色非白底。
+
+### 補充驗證結果
+- `npm run check`（`CHROME_PATH`）：exit 0 — 後端建置 113 函式、`npm test` 524/524 PASS、`npm run build` PASS（3.97s）、`functions` 220/220 PASS（含 `quizTeacherGet` 與 `examCenterSummary` 的 `serverAt` 斷言）、`readability:check` 17/17 PASS（4864 screens、0 issues）。
+- `npm run quiz:emulator`：exit 0 PASS。
+- `npm run quiz:auto-open`：exit 0 PASS。
+- macOS／個人路徑自查（含新增與修改檔）：`CLEAN`（0 命中）。
+- 截圖總計保存至 2027-01-07（`/Users/HHC/Documents/ChatGPT/課程平台-驗收證據/2026-12-31/teacher-sidebar/`）。

@@ -51,8 +51,9 @@ test('教師色系與字級位於頂端列內且隨頁面捲動，不浮蓋內�
   assert.match(topbar, /<FontSizePicker \/>/);
   assert.doesNotMatch(source, /<>\s*<div className="prefs-bar">/);
   assert.match(css, /\.topbar \{[\s\S]*?flex-wrap:\s*wrap;/);
-  assert.match(css, /\.prefs-bar \{[^}]*display:\s*flex;[^}]*flex-wrap:\s*wrap;/);
+  assert.match(css, /\.topbar \.prefs-bar \{[^}]*flex-wrap:\s*wrap;/);
   assert.doesNotMatch(css, /\.prefs-bar \{[^}]*position:\s*fixed/);
+  assert.match(css, /html:has\(\.prefs-bar\.student-guide-prefs\) \{ scroll-padding-top: 80px; \}/);
 });
 test('教師課程編輯器以 Chapter 編輯並提供題目分類排序與舊資料清理', async () => {
   const source = await readFile(new URL('../src/App.tsx', import.meta.url), 'utf8');

@@ -394,7 +394,7 @@ nav button.active {
   margin-bottom: 26px;
 }
 .metric {
-  background: white;
+  background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 10px;
   padding: 22px 24px;
@@ -1925,10 +1925,12 @@ dd {
 :root[data-theme='night'] { color-scheme: dark; --blue: #85bcff; --nav: #101923; --accent: #e4c37a; --surface: #1d2b38; --page: #121c26; --ink: #ecf2f8; --soft: #293e50; --line: #465b6d; --muted: #b9c9d7; }
 html, body { background: var(--page); color: var(--ink); }
 /* 色系／字級隨教師端頂端列或學生端首頁排版流動，不浮蓋內容。 */
-.prefs-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.topbar .prefs-bar { padding: 0; max-width: 100%; }
-.theme-picker, .fontsize-picker { display: flex; align-items: center; gap: 7px; padding: 5px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--page); font-size: calc(14px * var(--font-scale, 1)); max-width: 100%; min-width: 0; white-space: nowrap; }
-.theme-picker select, .fontsize-picker select { width: auto; max-width: 100%; min-width: 0; padding: 4px; flex: 0 1 auto; }
+.prefs-bar { display: flex; gap: 8px; }
+.topbar .prefs-bar { flex-wrap: wrap; align-items: center; padding: 0; max-width: 100%; }
+.theme-picker, .fontsize-picker { display: flex; align-items: center; gap: 7px; padding: 5px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--page); font-size: calc(14px * var(--font-scale, 1)); }
+.theme-picker select, .fontsize-picker select { width: auto; padding: 4px; }
+.topbar :is(.theme-picker, .fontsize-picker) { max-width: 100%; min-width: 0; white-space: nowrap; }
+.topbar :is(.theme-picker, .fontsize-picker) select { max-width: 100%; min-width: 0; flex: 0 1 auto; }
 .panel, .modal, .class-card, .explanations section { background: var(--surface); color: var(--ink); }
 input, select, textarea, button, .button { color: var(--ink); background-color: var(--surface); border-color: var(--line); }
 button.primary, .button.primary { background: var(--blue); color: #fff; }
@@ -1955,7 +1957,7 @@ button.primary:hover, .button.primary:hover { color: #fff; }
 :root[data-theme='night'] .progress-item-button:hover { background: var(--soft); border-color: var(--blue); }
 :root[data-theme='night'] .progress-item-action { color: var(--blue); }
 :root[data-theme='night'] :is(h1,h2,h3,h4,label,td,th,summary,.metric strong,.field span) { color: var(--ink); }
-:root[data-theme='night'] :is(.muted,small,.metric small) { color: var(--muted); }
+:root[data-theme='night'] :is(.muted,small,.metric > span,.metric small) { color: var(--muted); }
 /* 2026-09-15：選項按鈕原本跟 .workspace 等整頁區塊共用 var(--page) 當底色，
    結果跟頁面背景幾乎同色、只剩一條細邊框，使用者反映夜間模式按鍵看不清楚。
    改成跟其他按鈕一樣用 var(--surface)（比頁面背景亮一階），並且幫「已選擇但
@@ -2319,6 +2321,8 @@ button.completion-usage strong { text-decoration: underline; text-underline-offs
   .update-student-dialog .actions { bottom: -20px; }
 }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+/* Preserve student home scroll-padding while keeping teacher topbar controls in-flow. */
+html:has(.prefs-bar.student-guide-prefs) { scroll-padding-top: 80px; }
 .app button, .app select { scroll-margin-top: 24px; }
 .update-student-dialog .notice { display: block; }
 .progress-row { flex-wrap: wrap; }

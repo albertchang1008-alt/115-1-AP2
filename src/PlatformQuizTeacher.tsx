@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import qrcode from 'qrcode-generator';
 import {
   formatCountdown, formatOpensAt, formatQuizDurationText, quizHash, quizLeaveCsv, summarizeQuizLeaves, taipeiInputValue,
@@ -12,6 +12,9 @@ import type { API } from './service';
 import type { ClassExamSummary, ClassSitting } from './zuvioApi';
 import type { ClassDirectoryEntry } from './teacherClassDirectories';
 import { useVisibleInterval } from './useVisibleInterval';
+import {
+  captureServerClock, clockWarningText, readServerClock, shouldResyncAfterHidden, type ServerClockSnapshot,
+} from './serverClock';
 
 export type ListedQuiz = { exam: ClassExamSummary; sitting: ClassSitting };
 type TeacherAction = 'duration' | 'announce' | 'schedule' | 'withdraw' | 'open' | 'extend' | 'extendStudent' | 'end' | 'makeup';
@@ -266,10 +269,17 @@ export function PlatformQuizTeacher({ api, live = quizLive, courseId, className 
   const [copiedLink, setCopiedLink] = useState(false);
   const [selected, setSelected] = useState<string[]>([]);
   const [monitorVisible, setMonitorVisible] = useState(true);
+  const clockRef = useRef<ServerClockSnapshot | null>(null);
+  const hiddenAtRef = useRef<{ mono: number; local: number } | null>(null);
+  const [clockSnap, setClockSnap] = useState<ServerClockSnapshot | null>(null);
   const [now, setNow] = useState(Date.now);
   const read = useCallback(async () => {
     try {
       const view = await api.call<QuizTeacherView>('quizTeacherGet', { courseId, sittingId });
+      const snap = captureServerClock(view.serverAt);
+      clockRef.current = snap;
+      setClockSnap(snap);
+      setNow(readServerClock(snap));
       setData(view);
       setSeconds(view.quiz.baseSeconds);
       setScheduleInput((typed) => view.quiz.opensAt ? taipeiInputValue(view.quiz.opensAt) : typed);
@@ -279,11 +289,24 @@ export function PlatformQuizTeacher({ api, live = quizLive, courseId, className 
     }
   }, [api, courseId, sittingId]);
   useEffect(() => { void read(); }, [read]);
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.hidden) {
+        hiddenAtRef.current = { mono: performance.now(), local: Date.now() };
+        return;
+      }
+      const hiddenAt = hiddenAtRef.current;
+      hiddenAtRef.current = null;
+      if (shouldResyncAfterHidden(hiddenAt)) void read();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, [read]);
   const subscribed = monitorVisible && data?.quiz.state === 'open';
   const stream = useQuizMonitor(live, courseId, sittingId, subscribed);
   const monitor = data && subscribed && stream.monitor && stream.monitor.ctl >= data.monitor.ctl ? stream.monitor : data?.monitor;
   const state = monitor?.state || data?.quiz.state;
-  useVisibleInterval(() => setNow(Date.now()), 1000, state === 'open' || state === 'announced' || state === 'prepared');
+  useVisibleInterval(() => setNow(readServerClock(clockRef.current)), 1000, state === 'open' || state === 'announced' || state === 'prepared');
   // 預定時間到了就重讀；後端會在讀取時開放。教師電腦時鐘偏快時，每 3 秒再試一次。
   const scheduledAt = state === 'announced' ? data?.quiz.opensAt || 0 : 0;
   const due = scheduledAt > 0 && now >= scheduledAt;
@@ -359,11 +382,13 @@ export function PlatformQuizTeacher({ api, live = quizLive, courseId, className 
     canStart: false,
     ...(scheduledAt ? { opensAt: scheduledAt } : state === 'prepared' && scheduleValid ? { opensAt: scheduleTyped } : {}),
   };
+  const clockWarning = clockWarningText(clockSnap);
   return <div className="pq-teacher" data-ui data-quiz-teacher={pre ? 'prepare' : state === 'released' ? 'results' : 'monitor'}>
     <div className="pq-teacher-actions">
       <button type="button" onClick={back}>{returnText}</button>
       {state !== 'open' && <h3>{examTitle}・{sittingLabel}</h3>}
     </div>
+    {clockWarning && <p className="z-warn pq-clock-warn" role="status">{clockWarning}</p>}
     {(failure || stream.error) && <p className="pq-error" role="alert">{failure || stream.error}</p>}
     {pre && <section className="z-card">
       <dl className="pq-meta-grid">
