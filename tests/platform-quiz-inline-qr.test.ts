@@ -107,11 +107,15 @@ test(
           return { ok: true };
         },
       };
-      const [activeSittingId, setActiveSittingId] = React.useState('${SITTING_ID}');
-      (window as any).__SWITCH_SITTING__ = (id: string) => {
-        state.sittingId = id;
-        setActiveSittingId(id);
-      };
+      function TeacherHost() {
+        const [activeSittingId, setActiveSittingId] = React.useState('${SITTING_ID}');
+        (window as any).__SWITCH_SITTING__ = (id: string) => {
+          state.sittingId = id;
+          setActiveSittingId(id);
+        };
+        return <PlatformQuizTeacher api={api} live={live} courseId="${COURSE_ID}" className="合成甲班"
+          sittingId={activeSittingId} reload={() => {}} back={() => {}} report={() => null} />;
+      }
       (window as any).__TRIGGER_AUTO_OPEN__ = () => {
         state.quizState = 'open';
         state.opensAt = 0;
@@ -166,16 +170,16 @@ test(
         createRoot(document.getElementById('root')!).render(
           <main className="zuvio" style={{ padding: 16 }}>
             <div style={{ height: 320 }}>頂部佔位內容</div>
-            <PlatformQuizTeacher api={api} live={live} courseId="${COURSE_ID}" className="合成甲班"
-              sittingId={activeSittingId} reload={() => {}} back={() => {}} report={() => null} />
+            <TeacherHost />
             <div style={{ height: 600 }}>底部佔位內容</div>
           </main>,
         );
       } else {
         createRoot(document.getElementById('root')!).render(
           <main className="zuvio" style={{ padding: 16 }}>
-            <PlatformQuizTeacher api={api} live={live} courseId="${COURSE_ID}" className="合成甲班"
-              sittingId={activeSittingId} reload={() => {}} back={() => {}} report={() => null} />
+            <TeacherHost />
+            {/* 頁面須比視窗高，否則開放後內容變短，瀏覽器會自行把捲動歸零，量不到「不再捲動」。 */}
+            {mode.endsWith('-open-mask') && <div style={{ height: 600 }}>底部佔位內容</div>}
           </main>,
         );
       }
