@@ -338,6 +338,27 @@ test('情境 4：已開立的處方籤在教師標〔不在場〕後立刻阻擋
   assert.equal(p.presence.rows.SIM001.note, '確認中途離場');
 });
 
+test('情境 4b：學生已簽到但點名尚未結束時，回傳 signed_waiting_close（「已簽到，點名結束後顯示成績」）', async () => {
+  const f = setupFull(2);
+  const { sittingId } = await f.createQuiz(11, '2026-12-31');
+  await f.openQuiz(sittingId);
+  await f.answer(f.students[0], sittingId, true);
+  await f.endQuiz(sittingId);
+  // 還沒開點名時是 waiting_signin
+  assert.equal((await f.call('quizGet', f.students[0], { sittingId })).presenceBlock, 'waiting_signin');
+  // 老師開點名，學生簽到但點名還沒結束
+  const att = await f.call('attendanceStart', f.teacher, { classIds: [f.classId], durationSec: 60 });
+  await f.call('attendanceCheckIn', f.students[0], { code: att.live.code });
+  const waiting = await f.call('quizGet', f.students[0], { sittingId });
+  assert.equal(waiting.result, undefined);
+  assert.equal(waiting.presenceBlock, 'signed_waiting_close');
+  assert.equal(waiting.presenceMessage, '已簽到，點名結束後顯示成績');
+  // 點名結束後立即看到成績
+  f.advance(60_000);
+  await f.call('attendanceControl', f.teacher, { action: 'end' });
+  assert.equal((await f.call('quizGet', f.students[0], { sittingId })).result.score, 100);
+});
+
 test('情境 5：上線前舊場次（無 presence、已補考覆寫 openedAt）→ 補比對只提醒、不遮分數', async () => {
   const f = setupFull(3, { attendance: true });
   const { examId, sittingId } = await f.createQuiz(5, '2026-12-20');

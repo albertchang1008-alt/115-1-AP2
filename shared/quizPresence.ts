@@ -15,7 +15,7 @@ export const PRESENCE_SUMMARY_NAME_LIMIT = 5;
 export type QuizPresenceMatchStatus = 'signed' | 'late_signed' | 'pending' | 'no_attendance';
 export type QuizPresenceMark = 'present' | 'absent';
 export type QuizPresenceSittingStatus = 'computing' | 'no_attendance' | 'matched' | 'failed';
-export type QuizPresenceStudentBlock = 'computing' | 'waiting_signin' | 'pending' | 'absent' | null;
+export type QuizPresenceStudentBlock = 'computing' | 'waiting_signin' | 'signed_waiting_close' | 'pending' | 'absent' | null;
 
 export const PRESENCE_LABELS: Record<QuizPresenceMatchStatus, string> = {
   signed: '已簽到',
@@ -32,6 +32,7 @@ export const PRESENCE_MARK_LABELS: Record<QuizPresenceMark, string> = {
 export const PRESENCE_STUDENT_MESSAGES: Record<Exclude<QuizPresenceStudentBlock, null>, string> = {
   computing: '成績整理中',
   waiting_signin: '請等老師開放簽到',
+  signed_waiting_close: '已簽到，點名結束後顯示成績',
   pending: '尚未簽到，完成簽到後顯示成績。人在教室但無法簽到，請找老師。',
   absent: '未到場考試，成績不採計。有疑問請洽老師。',
 };
@@ -63,6 +64,7 @@ export interface QuizPresenceSummary {
   legacy?: boolean;
   pendingCount: number;
   absentCount: number;
+  responderCount?: number;
   pendingPreview: { studentId: string; name: string; startedAt: number }[];
   absentPreview: { studentId: string; name: string; note?: string }[];
   openedAt: number;
@@ -215,6 +217,7 @@ export function projectPresence(
     ...(detail.legacy ? { legacy: true } : {}),
     pendingCount: pendingRows.length,
     absentCount: absentRows.length,
+    responderCount: allRows.length,
     pendingPreview: pendingRows.slice(0, PRESENCE_SUMMARY_NAME_LIMIT).map((row) => ({
       studentId: row.studentId,
       name: row.name,

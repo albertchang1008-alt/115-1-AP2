@@ -350,7 +350,31 @@ export function createPlatformQuizHandlers(
     if (quiz.round > 0 && !session && !inRound(quiz, p.studentId))
       reject('此小考尚未開放給你的帳號');
     const [paper, mood] = session ? await Promise.all([paperFor(ref).get(), moodFor(quiz, sittingId, p.uid).get()]) : [];
-    return sessionView(ref, quiz, session, paper?.data() as Paper | undefined, !!mood?.exists, c.features?.zuvioMood === true, p.studentId, c.features?.attendance === true);
+    const view = sessionView(ref, quiz, session, paper?.data() as Paper | undefined, !!mood?.exists, c.features?.zuvioMood === true, p.studentId, c.features?.attendance === true);
+    // 學生已在本次簽到完成但點名尚未結束時，不誤顯示「請等老師開放簽到」或「尚未簽到」。
+    if (
+      session &&
+      c.features?.attendance === true &&
+      (view.presenceBlock === 'pending' || view.presenceBlock === 'waiting_signin') &&
+      typeof p.email === 'string' && p.email
+    ) {
+      const attState = (await db.doc(`courses/${courseId}/attendanceState/current`).get()).data() as
+        { openSessionId?: string; active?: { kind?: string; classIds?: string[] } } | undefined;
+      if (
+        attState?.openSessionId &&
+        attState.active?.kind === 'roll' &&
+        (attState.active.classIds || []).includes(quiz.classId)
+      ) {
+        const rec = (
+          await db.doc(`courses/${courseId}/attendance/${attState.openSessionId}/records/${p.email.toLowerCase()}`).get()
+        ).data() as { status?: string } | undefined;
+        if (rec?.status === 'present') {
+          view.presenceBlock = 'signed_waiting_close';
+          view.presenceMessage = PRESENCE_STUDENT_MESSAGES.signed_waiting_close;
+        }
+      }
+    }
+    return view;
   });
 
   /** 情境圖片：只有當下看得到該題（作答中或成績已公布）的學生拿得到。 */

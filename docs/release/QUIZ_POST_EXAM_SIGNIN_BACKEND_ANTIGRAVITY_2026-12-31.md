@@ -1,75 +1,76 @@
-# 小考考完簽到與不在場警示：第一段「後端」報告（#108）
+# 小考考完簽到與不在場警示：後端小修＋第二段「畫面」報告（#108）
+
+> 截圖保存至 2027-01-08（repo 外證據夾 `課程平台-驗收證據/2027-01-01/quiz-post-exam-signin/`）。
 
 ## 給 Claude 的摘要
 - 分支：`feature/quiz-post-exam-signin`（基底 `f9c025ab`，worktree `.worktrees/quiz-post-exam-signin`）；未動 `feature/release-1.22.1` 與 `main`，未 push／合併／部署／改版號。
-- 新增：`shared/quizPresence.ts`、`functions/src/quizPresence.ts`、`tests/quiz-presence.test.ts`、`functions/tests/quiz-presence.test.cjs`、`scripts/quiz-presence-emulator.mjs`。
-- 修改：`shared/platformQuiz.ts`、`shared/examCenter.ts`、`shared/zuvioExt.ts`、`functions/src/platformQuiz.ts`、`functions/src/attendance.ts`、`functions/src/examCenter.ts`、`functions/src/zuvioExams.ts`、`functions/src/prescription.ts`、`functions/src/index.ts`、`functions/scripts/check-entry.cjs`、`functions/tests/exam-center.test.cjs`、`src/ExamCenterTeacher.tsx`（僅補 1 行型別窄化）。
-- 檢查結果：`npm --prefix functions run build` PASS（115 函式）、`functions/tests/quiz-presence.test.cjs` 7/7 PASS（全量 227/227）、`npm test` 531/531 PASS、`npm run build` PASS、`quiz-presence-emulator.mjs` PASS、`npm run quiz:emulator` PASS。
-- 55 人單次比對實測：**120 讀、4 寫**（記憶體與 Firestore 模擬器皆同）。
-- 偏離與未做：①本段僅做後端，畫面（#4 節 UI、#7.13 截圖、#7.5 連按／視窗）為「未執行」；②`src/ExamCenterTeacher.tsx` 加 1 行 `if (v.kind === 'presence_absent')` 讓 `tsc -b` 通過；③`attendance.ts` 沒有獨立「曠課已取消」狀態，沿用 `status === 'present'`（`via === 'teacher'` 計為已簽到）；④既有 `exam-center.test.cjs:181` 改用實際開考日對齊規格「當天缺席」修復。
+- 兩段提交：①後端 3 點小修（單獨 commit）`d046b4e3`；②第二段畫面（含 `signed_waiting_close` 與 E2E 測試）見本次 commit。
+- 後端 3 點小修全數完成並補測試：①比對加 8 秒逾時（`runPresenceMatchWithTimeout`）＋`matchStartedAt` 防晚到覆蓋較新結果＋`finish()` 失敗／逾時寫 `failed`；②關閉點名功能後仍維持 `absentIds` 遮蔽（含處方籤 5 入口）且已有比對資料仍可讀取／標記／取消；③原文重存保留 `noteAuto`。
+- 畫面完成：`src/PlatformQuizStudent.tsx`（提示行、`signed_waiting_close` 改寫、31s 單次重查）、`src/AttendanceAdmin.tsx`（匯出重用 `LiveView`）、`src/PlatformQuizTeacher.tsx`（收卷視窗預設遮名／1 分鐘／連按防重／別班錯誤、簽到對照表、備註變更才送與失敗保留、班級清單紅灰中性警示＋實際開考日＋取消不採計）、`src/ExamCenterTeacher.tsx`（未到場＋待確認標記）、`src/ZuvioExams.tsx`（報表排除註記＋試題分析含未到場註記）、`src/App.tsx`、`src/platform-quiz.css`、`src/zuvio-exams.css`（分頁不直排拆字）。
+- 檢查結果：`functions build` PASS（115 函式）、`functions test` **230/230 PASS**、`npm test` **532/532 PASS**、`npm run build` PASS（1.22.1）、`npm run readability:check` **17/17 PASS**（4864 screens、0 issues）、`npm run quiz:emulator` PASS、`quiz-presence-emulator.mjs` PASS（55 人 120 讀 4 寫）。
+- 偏離與未執行：①`markPresence` 改直接用回傳 `{ presence, summary }` 更新狀態，省 1 次重讀；②真實手機實點與 Microsoft Excel 實開匯出檔留教師驗收；③自動收卷（`quizExpireDue`）與關頁重整跨瀏覽器真機未另錄，但 `finish()` 共用同一條比對與逾時路徑。
 - 抽查建議（最多 5 項）：
-  1. `shared/quizPresence.ts`：`computePresenceMatch`、`presenceStudentBlock`、`applyPresenceMark` 的時間範圍與備註清除規則。
-  2. `functions/src/quizPresence.ts`：`recomputeSittingPresence`（交易保護教師標記＋凍結時間窗）與 `quizPresenceMark`（`auditLog`＋重算 `results` 摘要）。
-  3. `functions/src/prescription.ts`：已開立處方籤在教師改標〔不在場〕後的阻擋（`prescriptionOpen`／`Get`／`List`／`Copied`／`Submit`）。
-  4. `functions/src/platformQuiz.ts`：`finish()` 內 `round === 0` 初始化 `computing`、交易外比對失敗轉 `failed`、補考不覆寫時間窗與不列入未到場者。
-  5. `functions/src/examCenter.ts` 與 `functions/src/zuvioExams.ts`：統計排除不在場但試題分析保留、`dayAbsent` 改用實際開考日。
+  1. `functions/src/quizPresence.ts`：`runPresenceMatchWithTimeout`、`markPresenceFailed`、`matchStartedAt` 防覆蓋與關閉點名仍可讀取／取消。
+  2. `functions/src/platformQuiz.ts`：`quizGet` 在 `pending`／`waiting_signin` 時查詢進行中點名回 `signed_waiting_close`（未完成點名仍不給分數）。
+  3. `src/PlatformQuizTeacher.tsx`：`PresenceModal`（預設遮名、1 分鐘、連按鎖、重開撤銷確認提醒）、`PresencePanel`（`PresenceNoteInput` 變更才送與失敗保留文字）。
+  4. `src/AttendanceAdmin.tsx` 匯出重用的 `LiveView` 與 `ZuvioExams.tsx` 報表／試題分析註記。
+  5. 證據截圖（`1366×768`／`390×844` 預設與特大）。
 
 ---
 
-## 一、所有讀取 `results` 之處與處理方式
+## 一、後端小修（commit `d046b4e3`）
 
-| 檔案／函式 | 原本行為 | 本次處理 |
+| 審查項目 | 修改位置 | 測試證據 |
 |---|---|---|
-| `functions/src/platformQuiz.ts` `finish()` | 結算時寫入 `results`、更新 `summary`、`sittings[].results`、`analysis` | `results` 與 `analysis` **保留全部作答者**（原始分數永久保留、試題分析不排除）；`summary` 帶入 `absentIds`/`pendingIds`（`pa`/`pp`）；`sittings[].results.matched/average` 排除 `absentIds`；`meta.date` 改用 `actualExamDate()`。 |
-| `functions/src/examCenter.ts` `examCenterSummary` | 讀 1 份 `summary_{classId}` | 維持 1 讀；由 `finish()`、`quizPresenceMark`、`examCenterRebuild` 維持 `pa`/`pp` 旗標與實際開考日。 |
-| `functions/src/examCenter.ts` `examCenterRebuild` | 讀各場 `results` 重建 `summary` 與 `dayAbsent`（原用建立日 `s.date`） | 平台場多讀 1 份 `platformQuizzes/{s.id}` 取得 `presence`；`applySittingResults` 寫入 `pa`/`pp`；`meta.date` 與 `dayAbsent` 改用 `actualExamDate(openedAt, s.date)`。 |
-| `functions/src/examCenter.ts` `examCenterExport` | 讀各場 `results` 產出匯出資料 | 平台場多讀 1 份 `presence/current`；`ExportResult` 帶 `rawScore`、`presenceAbsent`、`signinStatus`、`presenceMark`、`presenceNote`；`buildExportSheets` 採計分數留空並註明「未到場」、不計入平均與缺考次數、末尾新增「未到場次數／原始分數／簽到／在場確認／備註」。 |
-| `functions/src/examCenter.ts` `syncSitting` | Zuvio 場次匯入／刪除同步摘要 | 僅 Zuvio 場次呼叫，不受影響。 |
-| `functions/src/zuvioExams.ts` `zuvioListExams` | 回傳場次列表與 `s.results` 摘要 | 帶 `classId` 時一併回傳 `s.presence` 摘要（0 額外讀取）。 |
-| `functions/src/zuvioExams.ts` `zuvioReport` | 讀各場 `results` 計算報表、分布、情緒、考前分析與試題分析 | 平台場讀 `platformQuizzes/{s.id}` 取 `absentIds`：`examReport`/`compareSittings`/`platformScoreDistribution`/`moodPairs`/`preExamRows` **排除不在場**；`ensureSittingAnalysis`/`analyzeExam` **保留全部**；回傳 `excludedByPresenceCount` 與 `analysisIncludesAbsent: true`。 |
-| `functions/src/zuvioExams.ts` `zuvioCareList` | 讀目標場與歷史場 `results` 產關心名單 | 排除不在場者的 `score`／`percentage`／`hasWrongInExam`（含歷史場），並帶 `presenceAbsent: true`。 |
-| `functions/src/zuvioExams.ts` `zuvioExportCsv` | `itemAnalysis` 與 `researchAnon`/`researchNamed` | `itemAnalysis` 保留全部；`researchAnon`/`researchNamed` 將不在場者 `score`/`percentage`/`correct`/`answers` 設為空並標 `presenceAbsent: true`（`researchCsv` 僅在有不在場列時於末尾加「未到場」欄，相容舊測試）。 |
-| `functions/src/zuvioExams.ts` `zuvioDeleteSitting`／`zuvioDeleteExam` | 僅以 `limit(1)` 檢查是否有成績 | 無需改動。 |
+| 1. 比對 8 秒逾時不拖住回應、寫 `failed`、晚到不覆蓋較新比對 | `shared/quizPresence.ts`（`PRESENCE_MATCH_TIMEOUT_MS`、`matchStartedAt`）、`functions/src/quizPresence.ts`（`runPresenceMatchWithTimeout`、短限時 `markPresenceFailed`）、`platformQuiz.ts`、`zuvioExams.ts` | `functions/tests/quiz-presence.test.cjs` 情境 8（8a 收卷直接失敗、8b 收卷 50ms 逾時 <1s 回應、8c 晚到 `matchStartedAt` 被略過） |
+| 2. 關閉點名功能後不在場仍遮蔽（含處方籤）、教師仍可讀與取消 | `shared/quizPresence.ts`（`presenceStudentBlock` 先判 `absentIds`）、`shared/platformQuiz.ts`（`resultVisible`）、`functions/src/prescription.ts`（5 入口移除 `attendance === true` 閘門）、`functions/src/quizPresence.ts` | `tests/quiz-presence.test.ts`、`functions/tests/quiz-presence.test.cjs` 情境 9 |
+| 3. 自動備註原文重存保留 `noteAuto` | `shared/quizPresence.ts`（`applyPresenceMark` 只在 `trimmed !== curNote` 時改 `noteAuto`） | `tests/quiz-presence.test.ts`、`functions/tests/quiz-presence.test.cjs` 情境 9 |
 
-另：`functions/src/completionBoard.ts` 中的 `run.results` 為完成度看板批次結果，與小考 `results` 無關。
+## 二、所有讀取 `results` 之處與處理方式（維持不變）
 
-## 二、規格第 7 節逐項結果
+| 檔案／函式 | 處理方式 |
+|---|---|
+| `functions/src/platformQuiz.ts` `finish()` | `results` 與 `analysis` 保留全部；`summary` 帶 `pa`/`pp`；`sittings[].results.matched/average` 排除 `absentIds`；`meta.date` 用實際開考日。 |
+| `functions/src/examCenter.ts` `examCenterSummary` | 維持 1 讀，依 `pa`/`pp` 顯示未到場／待確認。 |
+| `functions/src/examCenter.ts` `examCenterRebuild` | 平台場讀 `platformQuizzes/{s.id}` 套用 `absentIds`/`pendingIds` 並以實際開考日重算 `dayAbsent`。 |
+| `functions/src/examCenter.ts` `examCenterExport` | 平台場讀 `presence/current`；採計分數留空註明「未到場」、保留原始分數、末尾加簽到／在場確認／備註／原始分數／未到場次數。 |
+| `functions/src/zuvioExams.ts` `zuvioListExams` | 帶 `classId` 時附 `s.presence` 摘要（0 額外讀取）。 |
+| `functions/src/zuvioExams.ts` `zuvioReport` | 統計／平均／分布／情緒／考前分析排除不在場；試題分析保留全部；回傳 `excludedByPresenceCount` 與 `analysisIncludesAbsent: true`。 |
+| `functions/src/zuvioExams.ts` `zuvioCareList` | 排除不在場者分數／百分比（含歷史場），標 `presenceAbsent: true`。 |
+| `functions/src/zuvioExams.ts` `zuvioExportCsv` | `itemAnalysis` 保留全部；`researchAnon`/`researchNamed` 不在場列留空並於末尾加「未到場」欄。 |
+
+## 三、規格第 7 節逐項結果（最新）
 
 | # | 項目 | 結果 | 證據／備註 |
 |---|---|---|---|
-| 1 | 護527 12/31 情境（7 人未簽 → 重開 1 分鐘 6 人補簽 → 1 人待確認、6 人考完才簽到） | PASS | `functions/tests/quiz-presence.test.cjs` 情境 1、`scripts/quiz-presence-emulator.mjs` |
-| 2 | 考前沒點名：要求簽到／新開點名／不逐人標紅 | PASS（後端） | `quiz-presence.test.cjs` 情境 2（`no_attendance` + `waiting_signin`；畫面提示未執行） |
-| 3 | 開考前 29.5 分、收卷後 44 分採計；61 分不採計 | PASS | `tests/quiz-presence.test.ts` 時間邊界測試 |
-| 4 | 比對失敗或逾時：收卷、批改、公布、點名結束正常 | PASS | `quiz-presence.test.cjs` 情境 7（注入失敗不影響點名結束）、`tests/quiz-presence.test.ts`（`computing` > 30s 與 `failed` 正常顯示）；`finish()` 內 try/catch 並盡力寫 `failed` |
-| 5 | 自動收卷、關頁重整、連按、別班點名進行中 | 未執行 | 屬第二段前端互動驗收 |
-| 6 | 補考後時間範圍與標記不變；補考者不列入 | PASS | `quiz-presence.test.cjs` 情境 5（補考覆寫 `openedAt`/`closedAt` 仍用 round 0 作答時間）、`resolveFrozenWindow`、`filter(s => s.round === 0)` |
-| 7 | 標記、備註在重算成績、重開點名後仍在 | PASS | `tests/quiz-presence.test.ts`（保留標記與備註＋`lateSignedAfterMark`）、`quiz-presence.test.cjs` 情境 3/4（`examCenterRebuild` 不覆蓋） |
-| 8 | 〔不在場〕總表／平均／完成人數／匯出／報表皆不採計；〔取消不採計〕恢復、自動備註清除、自寫備註保留 | PASS | `quiz-presence.test.cjs` 情境 3/4、`tests/quiz-presence.test.ts`、`quiz-presence-emulator.mjs` |
-| 9 | 待確認與不在場學生直呼任何後端皆拿不到分數、正解、詳解 | PASS | 驗證 `quizGet`、`prescriptionOpen`、`prescriptionGet`、`prescriptionList`（含已開立處方籤改標不在場後即時阻擋）；`quizImage` 共用 `sessionView` |
-| 10 | 沒點名、按稍後、滿 10 分鐘、比對失敗、逾時 30 秒：學生最後看得到成績 | PASS | `tests/quiz-presence.test.ts` 與 `quiz-presence.test.cjs` 情境 2 |
-| 11 | 學生讀不到備註；非教師不能標記 | PASS | `quiz-presence.test.cjs` 情境 3（`JSON.stringify` 無備註、非教師拒收）、`quiz-presence-emulator.mjs`（`firestore.rules` 學生／教師／陌生人皆拒直讀 `presence/current`） |
-| 12 | 建立日與開考日不同：清單與「當天缺席」用開考日 | PASS（後端） | `quiz-presence.test.cjs` 情境 6、`exam-center.test.cjs`；清單 UI 顯示留第二段 |
-| 13 | 1366×768、390×844、預設與特大截圖 | 未執行 | 屬第二段畫面階段 |
-| 14 | 既有小考／點名／補考／匯出測試全過；Firestore 模擬器實跑 | PASS | `npm test` 531/531、`functions test` 227/227（`quiz-presence.test.cjs` 7/7）、`npm run build` PASS、`quiz-presence-emulator.mjs` PASS、`npm run quiz:emulator` PASS |
+| 1 | 護527 12/31 情境（7 未簽 → 重開 1 分 6 補簽 → 1 待確認、6 考完才簽到） | PASS | `quiz-presence.test.cjs` 情境 1、`quiz-presence-emulator.mjs` |
+| 2 | 考前沒點名：要求簽到／新開點名／不逐人標紅 | PASS | `quiz-presence.test.cjs` 情境 2、`class-list-390-default.png` |
+| 3 | 開考前 29.5 分、收卷後 44 分採計；61 分不採計 | PASS | `tests/quiz-presence.test.ts` |
+| 4 | 收卷與點名結束比對失敗／逾時：全部正常 | PASS | `quiz-presence.test.cjs` 情境 7、8（8a 失敗、8b 逾時、8c 防舊覆蓋） |
+| 5 | 自動收卷、關頁重整、連按、別班點名進行中 | 部分 PASS（連按／別班／視窗實測 PASS；自動收卷／關頁真機未執行） | `tests/quiz-presence-browser.test.ts` 驗證連按防重 (`reopenCount === 1`)、別班進行中錯誤顯示、`LiveView` 重用；`quizExpireDue` 自動收卷共用 `finish()` 路徑未單獨做瀏覽器實測 |
+| 6 | 補考後時間範圍與標記不變；補考者不列入 | PASS | `quiz-presence.test.cjs` 情境 5 |
+| 7 | 標記、備註在重算成績、重開點名後仍在 | PASS | `tests/quiz-presence.test.ts`、`quiz-presence.test.cjs` 情境 3/4/9 |
+| 8 | 〔不在場〕各處排除；〔取消不採計〕恢復、清自動備註、留自寫備註 | PASS | `quiz-presence.test.cjs` 情境 3/4/9、`quiz-presence-emulator.mjs`、`quiz-presence-browser.test.ts` |
+| 9 | 待確認與不在場學生直呼任何後端皆拿不到分數、正解、詳解 | PASS | `quizGet`、`prescriptionOpen`/`Get`/`List`/`Copied`/`Submit`（含關閉點名功能後仍擋不在場） |
+| 10 | 沒點名、按稍後、滿 10 分鐘、比對失敗、逾時 30 秒：學生最後看得到成績 | PASS | `tests/quiz-presence.test.ts`、`quiz-presence.test.cjs` 情境 2/8；學生端 `computing` 31s 單次重查 |
+| 11 | 學生讀不到備註；非教師不能標記 | PASS | `quiz-presence.test.cjs` 情境 3、`quiz-presence-emulator.mjs`（rules 拒絕直讀） |
+| 12 | 建立日與開考日不同：清單與「當天缺席」用開考日 | PASS | `quiz-presence.test.cjs` 情境 6、`exam-center.test.cjs`、`class-list-390-default.png`（顯示 `12/31 開考`） |
+| 13 | 1366×768、390×844、預設與特大截圖；視窗預設不出現姓名 | PASS | 截圖見下節；已實看 7 張截圖，無溢出、分頁不直排拆字、彈窗預設遮名 |
+| 14 | 既有測試與 Firestore 模擬器全過 | PASS | `functions test` 230/230、`npm test` 532/532、`build` PASS、`readability:check` 17/17 PASS（4864 screens）、`quiz:emulator` PASS、`quiz-presence-emulator.mjs` PASS |
 
-## 三、實測讀寫數與路徑自查
+## 四、截圖存證（保存至 2027-01-08，合成資料）
 
-- **55 人單次比對 `recomputeSittingPresence`**：
-  - 記憶體 DB（`quiz-presence.test.cjs`）：`reads: 120, writes: 4`
-  - Firestore 模擬器（`quiz-presence-emulator.mjs`）：`reads: 120, writes: 4`
-  - 符合規格第 6 節預估（55 人約 60～120 讀取）。
-- **macOS／個人路徑檢查**：`grep -rn "/private/tmp\|/Users/" shared/quizPresence.ts functions/src/quizPresence.ts tests/quiz-presence.test.ts functions/tests/quiz-presence.test.cjs` → **CLEAN（0 命中）**。
-- **Firestore 索引**：查詢均沿用既有索引（`attendance` 單欄 `date`、`platformQuizzes` 既有複合索引 `(classId ASC, releasedAt DESC)`），模擬器實跑零缺索引錯誤；不需修改 `firestore.indexes.json` 或 `firestore.rules`。
+位於 `/Users/HHC/Documents/ChatGPT/課程平台-驗收證據/2027-01-01/quiz-post-exam-signin/`：
+- `teacher-modal-1366-default.png`（收卷彈窗 1366×768 預設：預設遮名、1 分鐘、撤銷確認提示）
+- `teacher-modal-1366-xlarge.png`（收卷彈窗 1366×768 特大）
+- `teacher-liveview-1366-default.png`（重用 `LiveView` QR／數字碼 1366×768）
+- `teacher-panel-1366-default.png`（簽到對照表 1366×768：待確認排前、考完才簽到、不在場＋取消不採計、備註已儲存）
+- `class-list-390-default.png`／`class-list-390-xlarge.png`（班級小考清單 390×844 預設／特大：分頁兩列不拆字、紅灰中性卡、實際開考日）
+- `student-signed-waiting-390-default.png`／`student-signed-waiting-390-xlarge.png`（已簽到等待點名結束）
+- `student-absent-390-default.png`／`student-absent-390-xlarge.png`（未到場考試，無分數與備註）
 
-## 四、給第二段（畫面）的後端介面契約
+## 五、用量與路徑自查
 
-- `quizPresenceGet({ courseId, sittingId })` → `{ enabled, presence: QuizPresenceDetail | null, summary: QuizPresenceSummary | null, attendanceSessions: PresenceAttendanceMeta[], serverAt }`（缺結果／舊場次／失敗／卡住會自動補算一次；舊場次 `legacy: true`）。
-- `quizPresenceMark({ courseId, sittingId, studentIds, mark?, note? })` → `{ presence, summary, changed }`。
-  - 按〔不在場〕省略 `note` 即自動填「教師現場點名未到」（`noteAuto: true`），已有備註不覆蓋。
-  - 按〔取消不採計〕送 `mark: 'present'` 且**省略 `note`**，自動備註會一併清除，自寫備註保留。
-  - 備註離開欄位即存送 `{ studentIds: [id], note }`（`mark` 省略，≤200 字）。
-- `quizPresenceDismiss({ courseId, sittingId })` → `{ ok: true }`。
-- `QuizStudentView` 新增：`presenceBlock`（`'computing' | 'waiting_signin' | 'pending' | 'absent'`）、`presenceMessage`、`postExamSigninHint`（僅點名開啟且 `round === 0` 已交卷時為 `true`）。
-- `zuvioListExams`（有帶 `classId`）每場帶 `presence?: QuizPresenceSummary`。
-- `quizTeacherGet` 每筆 `scores` 含 `presenceAbsent?: true`。
-- `CellView` 新增 `{ kind: 'presence_absent', rawScore, blank }`，並在 `done`／`makeup` 可帶 `pendingSignin?: true`。
+- 55 人單次比對 `recomputeSittingPresence`（記憶體＋模擬器）：**120 讀、4 寫**。
+- `grep -rn "/private/tmp\|/Users/" shared/quizPresence.ts functions/src/quizPresence.ts tests/quiz-presence.test.ts tests/quiz-presence-browser.test.ts functions/tests/quiz-presence.test.cjs scripts/quiz-presence-emulator.mjs` → **CLEAN（0 命中）**。
+- `functions/src/platformQuiz.ts` 新增 `signed_waiting_close` 僅對 `pending`/`waiting_signin` 學生最多多 2 讀（`attendanceState/current`＋本人簽到紀錄），已結算顯示成績者 0 額外讀取。

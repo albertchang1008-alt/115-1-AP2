@@ -956,7 +956,8 @@ export default function App({
           ) : tab === 'analysis' ? (
             <Analysis key={course.id} course={course} api={api} notify={notify} />
           ) : tab === 'zuvio' && (api.preview || featureEnabled(course, 'zuvioExams')) ? (
-            <ZuvioTab key={JSON.stringify([teacherUid, course.id])} api={api} courseId={course.id} notify={notify}
+            <ZuvioTab key={JSON.stringify([teacherUid, course.id])} api={api} courseId={course.id} courseTitle={course.title}
+              classNames={course.classNames} attendanceEnabled={featureEnabled(course, 'attendance')} notify={notify}
               classDirectory={classDirectories?.quiz} moodEnabled={api.preview || featureEnabled(course, 'zuvioMood')}
               prescriptionEnabled={featureEnabled(course, 'prescription')} />
           ) : tab === 'reports' ? (

@@ -1,5 +1,6 @@
 import { importUnitId, toBankQuestions, validateImportQuestions, validateSceneImages, type SceneUpload, type ImportQuestion } from '../shared/examImport';
 import type { QuizAnswerMode, QuizState, platformScoreDistribution } from '../shared/platformQuiz';
+import type { QuizPresenceSummary } from '../shared/quizPresence';
 import {
   ZPoolEntry, ZItem, ZExamView, ZParsed, ZResult, ZCounts, examCsv, matchExam, buildResults, examReport, compareSittings,
   eligibility, shuffle, optionOrderFor,
@@ -9,9 +10,9 @@ import {
   type CareListEntry, type ExamItemAnalysis, type MoodCode, type MoodReportSummary, type PreExamDetailReport, type PreExamStatus,
 } from '../shared/zuvioExt';
 
-export interface Sitting { id: string; label: string; date: string; startsAt?: number; classIds: string[]; pendingCleanup?: boolean; platformState?: QuizState; opensAt?: number; round?: number; results?: { importedAt: number; revision: number; matched: number; counts: ZCounts; average?: number | null } }
+export interface Sitting { id: string; label: string; date: string; startsAt?: number; classIds: string[]; pendingCleanup?: boolean; platformState?: QuizState; opensAt?: number; round?: number; presence?: QuizPresenceSummary; results?: { importedAt: number; revision: number; matched: number; counts: ZCounts; average?: number | null } }
 export interface ExamSummary { id: string; title: string; createdAt: number; count: number; score: number; archived: boolean; answerMode?: QuizAnswerMode; source?: 'import'; sittings: Sitting[] }
-export type ClassSitting = Pick<Sitting, 'id' | 'label' | 'date' | 'startsAt' | 'classIds' | 'platformState' | 'opensAt'> & {
+export type ClassSitting = Pick<Sitting, 'id' | 'label' | 'date' | 'startsAt' | 'classIds' | 'platformState' | 'opensAt' | 'presence'> & {
   results?: Pick<NonNullable<Sitting['results']>, 'matched' | 'revision' | 'average'>;
 };
 export type ClassExamSummary = Pick<ExamSummary, 'id' | 'title' | 'createdAt' | 'answerMode' | 'source'> & { sittings: ClassSitting[] };
@@ -26,6 +27,8 @@ export interface FullZuvioReport {
   preExamDetail?: PreExamDetailReport;
   preExamIncomplete?: boolean;
   platformStats?: ReturnType<typeof platformScoreDistribution>;
+  excludedByPresenceCount?: number;
+  analysisIncludesAbsent?: boolean;
 }
 export interface MoodLiveState {
   state: { open: boolean; examId: string; sittingId: string; sittingLabel?: string; classIds: string[]; closesAt: number } | null;

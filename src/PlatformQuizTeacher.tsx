@@ -6,7 +6,13 @@ import {
 } from '../shared/platformQuiz';
 import { parseCourseTime } from '../shared/model';
 import { maskStudentName } from '../shared/zuvioExt';
-import { quizLive, type LiveLeaveEvent, type QuizLive, type QuizTeacherView } from './platformQuizApi';
+import {
+  PRESENCE_LABELS, PRESENCE_MARK_LABELS, PRESENCE_NOTE_MAX, PRESENCE_WINDOW_MS, actualExamDate,
+  type QuizPresenceDetail, type QuizPresenceMark, type QuizPresenceRow, type QuizPresenceSummary,
+} from '../shared/quizPresence';
+import { taipeiDate, taipeiTime } from '../shared/attendance';
+import { quizLive, type LiveLeaveEvent, type PresenceAttendanceMeta, type QuizLive, type QuizPresenceView, type QuizTeacherView } from './platformQuizApi';
+import { LiveView, type LiveData, type Projection } from './AttendanceAdmin';
 import { QuizStudentCard, quizDuration } from './PlatformQuizStudent';
 import type { API } from './service';
 import type { ClassExamSummary, ClassSitting } from './zuvioApi';
@@ -41,11 +47,358 @@ async function copyText(text: string) {
   }
 }
 
-export function QuizClassDirectory({ classes, exams, selected, select, open, back }: {
+const errorText = (e: unknown) => (e as { message?: string })?.message || '操作失敗，請重試';
+const shortDate = (date: string) => {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+  return m ? `${Number(m[2])}/${Number(m[3])}` : date;
+};
+const rowActualDate = (sitting: ClassSitting) =>
+  sitting.presence?.actualDate || actualExamDate(sitting.startsAt, sitting.date);
+const withinSigninWindow = (closedAt: number | undefined, now: number) =>
+  typeof closedAt === 'number' && closedAt > 0 && now <= closedAt + PRESENCE_WINDOW_MS;
+
+function PresenceModal({
+  summary,
+  attendanceSessions = [],
+  now,
+  busy,
+  error,
+  maskName,
+  onOpenSignin,
+  onDismiss,
+}: {
+  summary: QuizPresenceSummary;
+  attendanceSessions?: PresenceAttendanceMeta[];
+  now: number;
+  busy: boolean;
+  error: string;
+  maskName?: (name: string) => string;
+  onOpenSignin: () => void;
+  onDismiss: () => void;
+}) {
+  const [showNames, setShowNames] = useState(false);
+  const noAtt = summary.status === 'no_attendance';
+  const responderTotal = summary.responderCount ?? summary.pendingCount;
+  const headingText = noAtt
+    ? (responderTotal > 0 ? `這場還沒簽到，${responderTotal} 人作答` : '這場還沒簽到，請開放簽到')
+    : `有 ${summary.pendingCount} 人作答了，但還沒簽到`;
+  const today = taipeiDate(now);
+  const latestReopenable = [...attendanceSessions]
+    .filter((s) => s.status === 'closed' && s.date === today)
+    .sort((a, b) => (b.closedAt || b.endsAt || 0) - (a.closedAt || a.endsAt || 0))[0];
+  const willUnconfirm = Boolean(latestReopenable?.confirmedAt);
+  const names = summary.pendingPreview || [];
+  const formatName = (name: string) => (maskName ? maskName(name) : name);
+
+  return (
+    <div className="pq-presence-backdrop" role="dialog" aria-modal="true" aria-labelledby="pq-presence-modal-title">
+      <div className="pq-presence-modal" data-presence-modal>
+        <h2 id="pq-presence-modal-title">{headingText}</h2>
+        <p className="pq-presence-modal-sub">請先不要讓學生離開。</p>
+        {willUnconfirm && (
+          <p className="z-warn" role="status">重開簽到會撤銷該節點名（{latestReopenable.date} 第 {latestReopenable.period} 節）的「已確認」狀態。</p>
+        )}
+        {error && <p className="pq-error" role="alert">{error}</p>}
+        {!noAtt && names.length > 0 && (
+          <div className="pq-presence-names-wrap">
+            <button type="button" aria-expanded={showNames} onClick={() => setShowNames((v) => !v)}>
+              {showNames ? '收起名單' : '看名單'}
+            </button>
+            {showNames && (
+              <ul className="pq-presence-names" data-presence-names>
+                {names.map((item) => (
+                  <li key={item.studentId}>
+                    <strong>{formatName(item.name)}</strong>
+                    <span>{item.startedAt ? `${taipeiTime(item.startedAt)} 開始作答` : ''}</span>
+                  </li>
+                ))}
+                {summary.pendingCount > names.length && (
+                  <li className="muted">還有 {summary.pendingCount - names.length} 人未簽到</li>
+                )}
+              </ul>
+            )}
+          </div>
+        )}
+        <div className="pq-presence-modal-actions">
+          <button type="button" className="primary" disabled={busy} onClick={onOpenSignin}>
+            {busy ? '開啟中…' : '開放簽到 1 分鐘'}
+          </button>
+          <button type="button" disabled={busy} onClick={onDismiss}>稍後再處理</button>
+        </div>
+        <p className="muted">按下後直接顯示簽到 QR。時間到還沒簽到的人，會列出來讓你確認在不在場。</p>
+      </div>
+    </div>
+  );
+}
+
+const PRESENCE_SORT_ORDER: Record<string, number> = {
+  pending: 0,
+  absent_mark: 1,
+  late_signed: 2,
+  signed: 3,
+  no_attendance: 4,
+};
+
+function PresenceNoteInput({
+  studentId,
+  name,
+  savedNote,
+  onSave,
+}: {
+  studentId: string;
+  name: string;
+  savedNote: string;
+  onSave: (studentId: string, note: string) => Promise<void>;
+}) {
+  const [text, setText] = useState(savedNote);
+  const [status, setStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
+  const [errMsg, setErrMsg] = useState('');
+  const lastSavedRef = useRef(savedNote);
+
+  useEffect(() => {
+    if (savedNote !== lastSavedRef.current) {
+      lastSavedRef.current = savedNote;
+      setText(savedNote);
+      setStatus('idle');
+    }
+  }, [savedNote]);
+
+  const handleBlur = async () => {
+    const trimmed = text.trim();
+    // 備註只有內容真的改變才送出（避免自動備註原文重存等無謂請求）。
+    if (trimmed === lastSavedRef.current.trim()) return;
+    setStatus('saving');
+    setErrMsg('');
+    try {
+      await onSave(studentId, trimmed);
+      lastSavedRef.current = trimmed;
+      setText(trimmed);
+      setStatus('saved');
+    } catch (e) {
+      setStatus('error');
+      setErrMsg(errorText(e));
+    }
+  };
+
+  return (
+    <div className="pq-presence-note-cell">
+      <input
+        type="text"
+        maxLength={PRESENCE_NOTE_MAX}
+        value={text}
+        aria-label={`${name} 的備註`}
+        placeholder="輸入備註…"
+        onChange={(e) => { setText(e.target.value); if (status === 'saved') setStatus('idle'); }}
+        onBlur={() => void handleBlur()}
+      />
+      {status === 'saving' && <small className="muted">儲存中…</small>}
+      {status === 'saved' && <small className="pq-note-saved">已儲存</small>}
+      {status === 'error' && <small className="pq-error" role="alert">儲存失敗：{errMsg}</small>}
+    </div>
+  );
+}
+
+function PresencePanel({
+  detail,
+  summary,
+  attendanceSessions,
+  scores,
+  displayName,
+  now,
+  busy,
+  error,
+  canOpenSignin,
+  onOpenSignin,
+  onMark,
+  onSaveNote,
+}: {
+  detail: QuizPresenceDetail;
+  summary: QuizPresenceSummary;
+  attendanceSessions: PresenceAttendanceMeta[];
+  scores: Map<string, { score: number; presenceAbsent?: boolean }>;
+  displayName: (id: string) => string;
+  now: number;
+  busy: boolean;
+  error: string;
+  canOpenSignin: boolean;
+  onOpenSignin: () => void;
+  onMark: (studentId: string, mark: QuizPresenceMark) => void;
+  onSaveNote: (studentId: string, note: string) => Promise<void>;
+}) {
+  const [onlyFlagged, setOnlyFlagged] = useState(false);
+  const allRows = Object.values(detail.rows);
+  const isFlagged = (row: QuizPresenceRow) =>
+    (row.result === 'pending' && !row.mark) || row.mark === 'absent' || row.lateSignedAfterMark || Boolean(row.note);
+  const flaggedCount = allRows.filter(isFlagged).length;
+  const rows = [...allRows]
+    .filter((row) => !onlyFlagged || isFlagged(row))
+    .sort((a, b) => {
+      const rank = (r: QuizPresenceRow) => {
+        if (r.result === 'pending' && !r.mark) return PRESENCE_SORT_ORDER.pending;
+        if (r.mark === 'absent') return PRESENCE_SORT_ORDER.absent_mark;
+        return PRESENCE_SORT_ORDER[r.result] ?? 5;
+      };
+      return rank(a) - rank(b) || a.startedAt - b.startedAt || a.studentId.localeCompare(b.studentId);
+    });
+  const canOpenNow = canOpenSignin && !detail.legacy && withinSigninWindow(detail.closedAt, now);
+  const attLabel = attendanceSessions.length
+    ? attendanceSessions.map((s) => `${shortDate(s.date)} 第 ${s.period} 節`).join('、')
+    : '無重疊正式點名';
+
+  return (
+    <section className="z-card pq-presence-panel" data-presence-panel>
+      <div className="pq-presence-head">
+        <h3>簽到對照</h3>
+        <span className="muted">對照點名：{attLabel}</span>
+        <span className="z-sp" />
+        <label className="z-check">
+          <input type="checkbox" checked={onlyFlagged} onChange={(e) => setOnlyFlagged(e.target.checked)} />
+          只看有提醒或備註的（{flaggedCount}）
+        </label>
+        {canOpenNow && (
+          <button type="button" className="primary" disabled={busy} onClick={onOpenSignin}>
+            {busy ? '開啟中…' : '開放簽到 1 分鐘'}
+          </button>
+        )}
+      </div>
+      {detail.legacy && (
+        <p className="muted">上線前場次：待確認僅提醒教師，不影響學生查看成績；只有按〔不在場〕才不採計。</p>
+      )}
+      {detail.status === 'no_attendance' && (
+        <p className="pq-presence-neutral">這場沒有點名紀錄（全場不逐人標紅）。</p>
+      )}
+      {summary.absentCount > 0 && (
+        <p className="muted">已標不在場 {summary.absentCount} 人：採計成績、平均、完成人數已排除；試題分析仍含未到場 {summary.absentCount} 人。</p>
+      )}
+      {error && <p className="pq-error" role="alert">{error}</p>}
+      <div className="pq-presence-scroll">
+        <table className="z-table pq-presence-table">
+          <thead>
+            <tr>
+              <th>學號</th>
+              <th>姓名</th>
+              <th>點名結果</th>
+              <th>簽到時間</th>
+              <th>開始作答</th>
+              <th>分數</th>
+              <th>系統提醒</th>
+              <th>在場確認</th>
+              <th>備註（自動儲存）</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((row) => {
+              const score = scores.get(row.studentId);
+              const isAbsent = row.mark === 'absent';
+              const isPending = row.result === 'pending' && !row.mark;
+              const reminder = isAbsent && row.lateSignedAfterMark
+                ? '已標不在場後才簽到'
+                : isAbsent
+                  ? '未到場，成績不採計'
+                  : isPending
+                    ? '點名未簽，卻有作答'
+                    : row.mark === 'present'
+                      ? '已確認在場'
+                      : '';
+              return (
+                <tr key={row.studentId} className={isPending ? 'pq-row-pending' : isAbsent ? 'pq-row-absent' : undefined}>
+                  <td>{row.studentId}</td>
+                  <td>{displayName(row.studentId)}</td>
+                  <td className={row.result === 'pending' ? 'pq-res-pending' : row.result === 'signed' ? 'pq-res-signed' : undefined}>
+                    {PRESENCE_LABELS[row.result]}
+                    {row.lateSignedAfterMark && !isAbsent && <small className="muted">（考完才簽到）</small>}
+                  </td>
+                  <td>{row.signedAt ? time(row.signedAt) : '—'}</td>
+                  <td>{row.startedAt ? time(row.startedAt) : '—'}</td>
+                  <td>
+                    {score ? (isAbsent ? <span className="muted">原始 {showScore(score.score)} 分（不採計）</span> : `${showScore(score.score)} 分`) : '—'}
+                  </td>
+                  <td>
+                    {reminder && <span className={isPending ? 'pq-badge-pending' : isAbsent ? 'pq-badge-absent' : 'pq-badge-ok'}>{reminder}</span>}
+                  </td>
+                  <td className="pq-presence-btns">
+                    {isAbsent ? (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => {
+                          if (window.confirm(`確定取消「${displayName(row.studentId)}」的不採計？分數與學生端成績會立即恢復。`)) {
+                            onMark(row.studentId, 'present');
+                          }
+                        }}
+                      >
+                        取消不採計
+                      </button>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          className={row.mark === 'present' ? 'pq-btn-active' : undefined}
+                          disabled={busy}
+                          onClick={() => onMark(row.studentId, 'present')}
+                        >
+                          在場
+                        </button>
+                        <button
+                          type="button"
+                          className="pq-btn-danger"
+                          disabled={busy}
+                          onClick={() => onMark(row.studentId, 'absent')}
+                        >
+                          不在場
+                        </button>
+                      </>
+                    )}
+                  </td>
+                  <td>
+                    <PresenceNoteInput
+                      studentId={row.studentId}
+                      name={displayName(row.studentId)}
+                      savedNote={row.note || ''}
+                      onSave={onSaveNote}
+                    />
+                  </td>
+                </tr>
+              );
+            })}
+            {!rows.length && (
+              <tr><td colSpan={9} className="muted">沒有符合篩選條件的學生。</td></tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+      <p className="muted">只有教師按〔不在場〕才不採計成績；學生看不到備註。</p>
+    </section>
+  );
+}
+
+export function QuizClassDirectory({
+  classes,
+  exams,
+  selected,
+  select,
+  open,
+  back,
+  attendanceEnabled = false,
+  onOpenSignin,
+  onDismissSignin,
+  onCancelAbsent,
+  busyKey = '',
+  signinError = '',
+  now = Date.now(),
+}: {
   classes?: ClassDirectoryEntry[]; exams?: ClassExamSummary[]; selected: string;
-  select: (id: string) => void; open: (row: ListedQuiz) => void; back: () => void;
+  select: (id: string) => void; open: (row: ListedQuiz, autoSignin?: boolean) => void; back: () => void;
+  attendanceEnabled?: boolean;
+  onOpenSignin?: (row: ListedQuiz) => void;
+  onDismissSignin?: (row: ListedQuiz) => Promise<void>;
+  onCancelAbsent?: (row: ListedQuiz, studentId: string) => Promise<void>;
+  busyKey?: string;
+  signinError?: string;
+  now?: number;
 }) {
   const activeClass = classes?.find((row) => row.classId === selected);
+  const [modalDismissedLocal, setModalDismissedLocal] = useState<Set<string>>(() => new Set());
   if (!activeClass) return <section className="z-card pq-teacher" data-quiz-teacher="classes" data-ui>
     <h3>選擇班級</h3>
     {classes?.length === 0 && <p>目前沒有已發布的班級。</p>}
@@ -57,20 +410,109 @@ export function QuizClassDirectory({ classes, exams, selected, select, open, bac
   </section>;
   const rows = (exams || []).flatMap((exam) =>
     exam.sittings.filter((sitting) => sitting.classIds.includes(selected)).map((sitting) => ({ exam, sitting })))
-    .sort((a, b) => b.sitting.date.localeCompare(a.sitting.date) || (b.sitting.startsAt || 0) - (a.sitting.startsAt || 0));
+    .sort((a, b) =>
+      rowActualDate(b.sitting).localeCompare(rowActualDate(a.sitting)) ||
+      (b.sitting.presence?.openedAt || b.sitting.startsAt || 0) - (a.sitting.presence?.openedAt || a.sitting.startsAt || 0));
+  const promptRow = attendanceEnabled
+    ? rows.find(({ sitting }) => {
+        const p = sitting.presence;
+        return p && !p.legacy && !p.dismissed && !modalDismissedLocal.has(sitting.id) &&
+          (p.status === 'no_attendance' || p.pendingCount > 0) &&
+          withinSigninWindow(p.actualClosedAt, now);
+      })
+    : undefined;
   return <section className="z-card pq-teacher" data-quiz-teacher="class-quizzes" data-ui>
     <button type="button" onClick={back}>← 班級列表</button>
     <h3>{activeClass.name}的小考</h3>
+    {signinError && <p className="pq-error" role="alert">{signinError}</p>}
     {exams && !rows.length && <p>這個班級還沒有小考。</p>}
     <ul className="pq-quiz-list">{rows.map((row) => {
       const { exam, sitting } = row;
       const single = sitting.classIds.length === 1;
-      return <li key={sitting.id}><button type="button" onClick={() => open(row)}>
-        <strong>{exam.title}・{sitting.label}</strong>
-        <span>{sitting.date}・{exam.answerMode === 'platform' ? '平台作答' : 'Zuvio 匯入'}・{rowState(row)}</span>
-        {single && sitting.results && <span>完成 {sitting.results.matched} 人・平均 {showScore(sitting.results.average)}</span>}
-      </button></li>;
+      const p = sitting.presence;
+      const displayDate = rowActualDate(sitting);
+      const hasPending = Boolean(p && p.pendingCount > 0);
+      const hasAbsent = Boolean(p && p.absentCount > 0);
+      const noAtt = Boolean(p && p.status === 'no_attendance');
+      const canOpenNow = Boolean(attendanceEnabled && p && !p.legacy && withinSigninWindow(p.actualClosedAt, now));
+      return <li key={sitting.id} className={hasPending ? 'pq-quiz-card pq-quiz-card-pending' : 'pq-quiz-card'}>
+        <button type="button" className="pq-quiz-card-main" onClick={() => open(row)}>
+          <strong>{exam.title}・{sitting.label}</strong>
+          <span>{shortDate(displayDate)} {exam.answerMode === 'platform' && sitting.presence?.openedAt ? '開考' : ''}・{exam.answerMode === 'platform' ? '平台作答' : 'Zuvio 匯入'}・{rowState(row)}</span>
+          {single && sitting.results && <span>完成 {sitting.results.matched} 人・平均 {showScore(sitting.results.average)}</span>}
+        </button>
+        {hasPending && p && (
+          <div className="pq-list-alert pq-list-alert-pending">
+            <div className="pq-list-alert-title">⚠ {p.pendingCount} 人沒簽到卻作答</div>
+            <div className="pq-list-alert-body">
+              <span>
+                {p.pendingPreview.map((x) => `${x.name}・${x.startedAt ? taipeiTime(x.startedAt) + ' 開始作答' : ''}`).join('、')}
+                {p.pendingCount > p.pendingPreview.length ? ` 等 ${p.pendingCount} 人` : ''}
+              </span>
+              <button type="button" className="pq-link-btn" onClick={() => open(row)}>點進去確認</button>
+            </div>
+          </div>
+        )}
+        {hasAbsent && p && (
+          <div className="pq-list-alert pq-list-alert-absent">
+            <div className="pq-list-alert-title">不在場 {p.absentCount} 人</div>
+            <ul className="pq-absent-preview">
+              {p.absentPreview.map((x) => (
+                <li key={x.studentId}>
+                  <span>{x.name}{x.note ? `・${x.note}` : ''}</span>
+                  {onCancelAbsent && (
+                    <button
+                      type="button"
+                      disabled={busyKey === `${sitting.id}:${x.studentId}`}
+                      onClick={() => {
+                        if (window.confirm(`確定取消「${x.name}」的不採計？分數與學生端成績會立即恢復。`)) {
+                          void onCancelAbsent(row, x.studentId);
+                        }
+                      }}
+                    >
+                      取消不採計
+                    </button>
+                  )}
+                </li>
+              ))}
+              {p.absentCount > p.absentPreview.length && (
+                <li className="muted">還有 {p.absentCount - p.absentPreview.length} 人，點進單場頁查看</li>
+              )}
+            </ul>
+          </div>
+        )}
+        {noAtt && !hasPending && (
+          <div className="pq-list-alert pq-list-alert-neutral">
+            <span>這場沒有點名紀錄</span>
+            {canOpenNow && (
+              <button
+                type="button"
+                disabled={busyKey === `signin:${sitting.id}`}
+                onClick={() => (onOpenSignin ? onOpenSignin(row) : open(row, true))}
+              >
+                開放簽到
+              </button>
+            )}
+          </div>
+        )}
+      </li>;
     })}</ul>
+    {promptRow?.sitting.presence && (
+      <PresenceModal
+        summary={promptRow.sitting.presence}
+        now={now}
+        busy={busyKey === `signin:${promptRow.sitting.id}`}
+        error={signinError}
+        onOpenSignin={() => {
+          if (onOpenSignin) onOpenSignin(promptRow);
+          else open(promptRow, true);
+        }}
+        onDismiss={() => {
+          setModalDismissedLocal((old) => new Set([...old, promptRow.sitting.id]));
+          if (onDismissSignin) void onDismissSignin(promptRow);
+        }}
+      />
+    )}
   </section>;
 }
 
@@ -241,14 +683,23 @@ function useQrData(courseId: string, sittingId: string, scale: number) {
   return { url, data };
 }
 
-export function PlatformQuizTeacher({ api, live = quizLive, courseId, className = '', row, sittingId: propSittingId, backLabel, backOrigin, reload, back, report }: {
-  api: API; live?: QuizLive; courseId: string; className?: string; row?: ListedQuiz; sittingId?: string; backLabel?: string; backOrigin?: TeacherQuizOrigin;
+export function PlatformQuizTeacher({ api, live = quizLive, courseId, courseTitle, className = '', classNames, attendanceEnabled = false, autoOpenSignin = false, row, sittingId: propSittingId, backLabel, backOrigin, reload, back, report }: {
+  api: API; live?: QuizLive; courseId: string; courseTitle?: string; className?: string; classNames?: Record<string, string>; attendanceEnabled?: boolean; autoOpenSignin?: boolean; row?: ListedQuiz; sittingId?: string; backLabel?: string; backOrigin?: TeacherQuizOrigin;
   reload: () => void; back: () => void; report: (examId?: string, classId?: string) => React.ReactNode;
 }) {
   const sittingId = propSittingId || row!.sitting.id;
   const [data, setData] = useState<QuizTeacherView>();
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState('');
+  const [presenceView, setPresenceView] = useState<QuizPresenceView>();
+  const [presenceBusy, setPresenceBusy] = useState(false);
+  const [presenceError, setPresenceError] = useState('');
+  const [signinBusy, setSigninBusy] = useState(false);
+  const signinLockRef = useRef(false);
+  const [modalClosedLocal, setModalClosedLocal] = useState(false);
+  const [liveProjection, setLiveProjection] = useState<Projection>();
+  const liveInFlight = useRef<Promise<void> | undefined>();
+  const autoSigninTriggered = useRef(false);
   const [seconds, setSeconds] = useState(0);
   const [scheduleInput, setScheduleInput] = useState('');
   const [custom, setCustom] = useState(2);
@@ -301,6 +752,88 @@ export function PlatformQuizTeacher({ api, live = quizLive, courseId, className 
     lastServerRef.current = {};
     void read(false);
   }, [read]);
+  const loadPresence = useCallback(async () => {
+    try {
+      const res = await api.call<QuizPresenceView>('quizPresenceGet', { courseId, sittingId });
+      setPresenceView(res);
+      setPresenceError('');
+      return res;
+    } catch (e) {
+      setPresenceError(errorText(e));
+      return undefined;
+    }
+  }, [api, courseId, sittingId]);
+  const stateForPresence = data?.quiz.state;
+  useEffect(() => {
+    if (stateForPresence !== 'released') return;
+    void loadPresence();
+  }, [stateForPresence, loadPresence]);
+  const openSigninOneMinute = useCallback(async () => {
+    if (signinLockRef.current || signinBusy) return;
+    const targetClassId = data?.quiz.classId || row?.sitting.classIds[0] || '';
+    if (!targetClassId) return;
+    signinLockRef.current = true;
+    setSigninBusy(true);
+    setPresenceError('');
+    try {
+      const today = taipeiDate(readServerClock(clockRef.current));
+      const latest = [...(presenceView?.attendanceSessions || [])]
+        .filter((s) => s.status === 'closed' && s.date === today)
+        .sort((a, b) => (b.closedAt || b.endsAt || 0) - (a.closedAt || a.endsAt || 0))[0];
+      if (latest) {
+        const { session } = await api.call<{ session: LiveData['session'] }>('attendanceReopen', {
+          courseId, sessionId: latest.id, minutes: 1,
+        });
+        setLiveProjection({ session });
+      } else {
+        const { session, live: liveSnap } = await api.call<{ session: LiveData['session']; live: LiveData }>('attendanceStart', {
+          courseId, classIds: [targetClassId], durationSec: 60,
+        });
+        setLiveProjection({ session, live: { ...liveSnap, receivedAt: performance.now() } });
+      }
+      setModalClosedLocal(true);
+    } catch (e) {
+      setPresenceError(errorText(e));
+    } finally {
+      signinLockRef.current = false;
+      setSigninBusy(false);
+    }
+  }, [api, courseId, data?.quiz.classId, row?.sitting.classIds, presenceView?.attendanceSessions, signinBusy]);
+  useEffect(() => {
+    if (!autoOpenSignin || autoSigninTriggered.current || stateForPresence !== 'released' || !presenceView) return;
+    autoSigninTriggered.current = true;
+    void openSigninOneMinute();
+  }, [autoOpenSignin, stateForPresence, presenceView, openSigninOneMinute]);
+  const dismissPresence = useCallback(async () => {
+    setModalClosedLocal(true);
+    try {
+      await api.call('quizPresenceDismiss', { courseId, sittingId });
+      await loadPresence();
+      reload();
+    } catch (e) {
+      setPresenceError(errorText(e));
+    }
+  }, [api, courseId, sittingId, loadPresence, reload]);
+  const markPresence = useCallback(async (studentId: string, mark: QuizPresenceMark) => {
+    if (presenceBusy) return;
+    setPresenceBusy(true);
+    setPresenceError('');
+    try {
+      // 省略 note：標不在場時後端自動填預設句，取消不採計時自動清除預設句並保留自寫備註。
+      const res = await api.call<{ presence: QuizPresenceDetail; summary: QuizPresenceSummary }>('quizPresenceMark', { courseId, sittingId, studentIds: [studentId], mark });
+      setPresenceView((old) => old ? { ...old, presence: res.presence, summary: res.summary } : old);
+      await read(true);
+      reload();
+    } catch (e) {
+      setPresenceError(errorText(e));
+    } finally {
+      setPresenceBusy(false);
+    }
+  }, [api, courseId, sittingId, presenceBusy, loadPresence, read, reload]);
+  const savePresenceNote = useCallback(async (studentId: string, note: string) => {
+    await api.call('quizPresenceMark', { courseId, sittingId, studentIds: [studentId], note });
+    await loadPresence();
+  }, [api, courseId, sittingId, loadPresence]);
   useEffect(() => {
     const onVisibility = () => {
       if (document.hidden) {
@@ -446,6 +979,45 @@ export function PlatformQuizTeacher({ api, live = quizLive, courseId, className 
     ...(scheduledAt ? { opensAt: scheduledAt } : state === 'prepared' && scheduleValid ? { opensAt: scheduleTyped } : {}),
   };
   const clockWarning = clockWarningText(clockSnap);
+  if (liveProjection) {
+    return (
+      <div className="pq-teacher" data-ui data-quiz-teacher="signin-live">
+        <LiveView
+          api={api}
+          course={{ id: courseId, title: courseTitle || courseId, classNames }}
+          notify={(msg) => setPresenceError(msg)}
+          initial={liveProjection}
+          inFlight={liveInFlight}
+          backLabel="← 回到本場小考"
+          onEnded={() => {
+            setLiveProjection(undefined);
+            void loadPresence();
+            void read(true);
+            reload();
+          }}
+          onBack={() => {
+            setLiveProjection(undefined);
+            void loadPresence();
+            void read(true);
+            reload();
+          }}
+        />
+      </div>
+    );
+  }
+  const activePresence = presenceView?.presence || undefined;
+  const activeSummary = presenceView?.summary || undefined;
+  const showPresenceModal = Boolean(
+    state === 'released' &&
+    attendanceEnabled &&
+    activePresence &&
+    activeSummary &&
+    !activePresence.legacy &&
+    !activePresence.dismissed &&
+    !modalClosedLocal &&
+    (activePresence.status === 'no_attendance' || activeSummary.pendingCount > 0) &&
+    withinSigninWindow(activePresence.closedAt, now),
+  );
   return <div className="pq-teacher" data-ui data-quiz-teacher={pre ? 'prepare' : state === 'released' ? 'results' : 'monitor'}>
     <div ref={quizHeaderRef} className="pq-teacher-actions">
       <button type="button" onClick={back}>{returnText}</button>
@@ -680,12 +1252,29 @@ export function PlatformQuizTeacher({ api, live = quizLive, courseId, className 
       <h3>正在批改</h3><p>成績會在結算後公布。</p><button type="button" onClick={() => void read()}>重新檢查</button>
     </section>}
     {state === 'released' && <>
+      {activePresence && activeSummary && (
+        <PresencePanel
+          detail={activePresence}
+          summary={activeSummary}
+          attendanceSessions={presenceView?.attendanceSessions || []}
+          scores={scoreById}
+          displayName={displayName}
+          now={now}
+          busy={presenceBusy || signinBusy}
+          error={presenceError}
+          canOpenSignin={attendanceEnabled}
+          onOpenSignin={() => void openSigninOneMinute()}
+          onMark={(id, mark) => void markPresence(id, mark)}
+          onSaveNote={savePresenceNote}
+        />
+      )}
+      {!activePresence && presenceError && <p className="pq-error" role="alert">{presenceError}</p>}
       {report(examId, data.quiz.classId)}
       <section className="z-card">
         <h3>班級成績</h3>
         <ul>{students.map(([id]) => {
           const score = scoreById.get(id);
-          return <li key={id}>{displayName(id)}・{score ? showScore(score.score) + ' 分' : '缺考'}
+          return <li key={id}>{displayName(id)}・{score ? (score.presenceAbsent ? `原始 ${showScore(score.score)} 分・未到場不採計` : showScore(score.score) + ' 分') : '缺考'}
             {score?.blankStart && '・全卷空白'}{score?.makeup ? '・補考' : ''}
             {score?.extendedSeconds ? '・個別延長 ' + score.extendedSeconds / 60 + ' 分鐘' : ''}
           </li>;
@@ -698,6 +1287,18 @@ export function PlatformQuizTeacher({ api, live = quizLive, courseId, className 
         </fieldset>}
       </section>
       <LeaveReport events={data.events || []} name={displayName} />
+      {showPresenceModal && activeSummary && (
+        <PresenceModal
+          summary={activeSummary}
+          attendanceSessions={presenceView?.attendanceSessions || []}
+          now={now}
+          busy={signinBusy}
+          error={presenceError}
+          maskName={effectiveMasked ? (name) => maskStudentName(name).replaceAll('○', 'O') : undefined}
+          onOpenSignin={() => void openSigninOneMinute()}
+          onDismiss={() => void dismissPresence()}
+        />
+      )}
     </>}
   </div>;
 }
