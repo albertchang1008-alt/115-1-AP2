@@ -13,6 +13,7 @@ import { validateReflectionConfig, validateReflectionAnswers, reflectionActivity
 import { normalizeCourseFeatures, courseFeaturesFromRecord, courseFeaturesEqual } from '../../shared/features';
 import { createClassroomHandlers } from './classroom';
 import { createAttendanceHandlers } from './attendance';
+import { recomputePresenceForAttendanceSession } from './quizPresence';
 import { createTeachingHandlers } from './teaching';
 import { createAssessmentHandlers, assertPracticeBank, storeAssessmentSources } from './assessments';
 import { createZuvioHandlers } from './zuvioExams';
@@ -1707,6 +1708,7 @@ export const {
   zuvioCareList,
   zuvioExportCsv,
   quizGet, quizImage, quizRecentMood, quizStart, quizSave, quizMood, quizLeave, quizTeacherGet, quizControl, quizExpireDue,
+  quizPresenceGet, quizPresenceMark, quizPresenceDismiss,
   examCenterMakeup, examCenterSummary, examCenterRebuild, examCenterExport,
 } = createZuvioHandlers(db, classroomAccess, options);
 // 錯題處方籤（#85 第一段，features.prescription）
@@ -1714,7 +1716,9 @@ export const {
   prescriptionOpen, prescriptionList, prescriptionGet, prescriptionCopied, prescriptionSubmit,
   prescriptionTeacherList, prescriptionTeacherBatchGet,
 } = createPrescriptionHandlers(db, classroomAccess, options);
-export const { attendanceRunSchedules, attendanceSchedules, attendanceScheduleSave, attendanceScheduleDelete, attendanceClassCards, attendanceDeleteSession, attendanceRestoreSession, attendancePurgeDeleted, attendanceStart, attendanceControl, attendanceReopen, attendanceLive, attendanceCheckIn, attendanceCurrent, attendanceMine, attendanceSessions, attendanceRoster, attendanceSetStatus, attendanceBackfill, attendanceSummary, attendanceGroups, attendanceGroupsSave, attendanceGroupsDelete, attendanceAuditLog, attendanceExport, attendanceMailConfig, attendanceConfirm, attendanceNotifyDrafts, attendanceMarkNotified, attendanceUndoNotified } = createAttendanceHandlers(db, classroomAccess, options);
+export const { attendanceRunSchedules, attendanceSchedules, attendanceScheduleSave, attendanceScheduleDelete, attendanceClassCards, attendanceDeleteSession, attendanceRestoreSession, attendancePurgeDeleted, attendanceStart, attendanceControl, attendanceReopen, attendanceLive, attendanceCheckIn, attendanceCurrent, attendanceMine, attendanceSessions, attendanceRoster, attendanceSetStatus, attendanceBackfill, attendanceSummary, attendanceGroups, attendanceGroupsSave, attendanceGroupsDelete, attendanceAuditLog, attendanceExport, attendanceMailConfig, attendanceConfirm, attendanceNotifyDrafts, attendanceMarkNotified, attendanceUndoNotified } = createAttendanceHandlers(db, classroomAccess, options, {
+  onPresenceChange: (courseId, session) => recomputePresenceForAttendanceSession(db, courseId, session),
+});
 /** 作業上傳 P1；測試可用 assignmentHandlersFor 注入記憶體 Storage。 */
 export function assignmentHandlersFor(bucket: () => AssignmentBucket) {
   return createAssignmentHandlers(db, access, enrollmentRef, rosterQuery, options, bucket);

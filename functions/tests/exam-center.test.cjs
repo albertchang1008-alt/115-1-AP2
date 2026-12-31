@@ -2,6 +2,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { setupPlatform, uuid } = require('./helpers/zuvio-memory.cjs');
 const { buildExportSheets, cellView } = require('../lib/shared/examCenter.js');
+const { taipeiDate } = require('../lib/shared/attendance.js');
 
 const pad = (i) => String(i).padStart(3, '0');
 const S = (i) => ({ uid: 'u' + i, teacher: false, studentId: 'T' + pad(i), classId: '甲', email: `s${i}@ctcn.edu.tw` });
@@ -177,7 +178,7 @@ test('重建總表：對照點名標出「當天缺席」（每一節都缺席�
   f.db.data.get('courses/C').features.attendance = true;
   const { sittings: [s1] } = await platformExam(f, 54, 1);
   await runSitting(f, s1.id, [2, 3]);
-  const day = f.db.data.get(`courses/C/zuvioExams/${uuid(54)}`).sittings[0].date;
+  const day = taipeiDate(f.db.data.get(`courses/C/platformQuizzes/${s1.id}`).openedAt);
   for (const [sid, statuses] of [['R1', { T002: 'absent', T003: 'absent' }], ['R2', { T002: 'absent', T003: 'present' }]]) {
     f.db.data.set(`courses/C/attendance/${sid}`, { kind: 'roll', status: 'closed', date: day, classIds: ['甲'] });
     for (const [studentId, status] of Object.entries(statuses))

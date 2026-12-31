@@ -9,6 +9,10 @@ import {
   absentAllDay, applySittingResults, emptySummary, removeSitting, type ClassSummary, type ExportPayload, type ExportResult, type ExportSitting,
   type ResultRow, type SummarySitting,
 } from '../../shared/examCenter';
+import {
+  PRESENCE_LABELS, PRESENCE_MARK_LABELS, actualExamDate,
+  type QuizPresenceControl, type QuizPresenceDetail,
+} from '../../shared/quizPresence';
 
 type Teacher = (req: any) => Promise<{ c: any; courseId: string; p: any }>;
 type Deps = {
@@ -83,12 +87,21 @@ export function createExamCenterHandlers(db: Firestore, options: any, deps: Deps
         }
         if (!s.results?.gen) continue;
         const rows = (await currentRows(doc.ref, s)).filter((r) => !r.classId || r.classId === classId);
-        if (e.answerMode === 'platform') await fillMakeupTimes(courseId, s.id, rows);
+        let presence: QuizPresenceControl | undefined;
+        if (e.answerMode === 'platform') {
+          await fillMakeupTimes(courseId, s.id, rows);
+          presence = (await db.doc(`courses/${courseId}/platformQuizzes/${s.id}`).get()).data()?.presence;
+        }
+        const openedAt = e.answerMode === 'platform' ? (presence?.openedAt || s.startsAt || 0) : (s.startsAt || 0);
         const meta: SummarySitting = {
-          examId: doc.id, title: e.title || '', label: s.label || '', date: s.date || '', startsAt: s.startsAt || 0,
+          examId: doc.id, title: e.title || '', label: s.label || '',
+          date: e.answerMode === 'platform' ? actualExamDate(openedAt, s.date || '') : (s.date || ''),
+          startsAt: openedAt,
           max: (e.score || 0) * (e.items || []).length, mode: e.answerMode === 'platform' ? 'platform' : 'zuvio',
         };
-        summary = applySittingResults(summary, classId, s.id, meta, rows as ResultRow[], now);
+        summary = applySittingResults(summary, classId, s.id, meta, rows as ResultRow[], now, presence ? {
+          absentIds: presence.absentIds || [], pendingIds: presence.pendingIds || [],
+        } : undefined);
       }
     }
     summary.pending = keepPending;
@@ -142,20 +155,38 @@ export function createExamCenterHandlers(db: Firestore, options: any, deps: Deps
       for (const sittingId of sittingIds) {
         const s = (e.sittings || []).find((x: any) => x.id === sittingId);
         if (!s || !(s.classIds || []).includes(classId)) fail('場次不屬於這個班級');
+        const isPlatform = e.answerMode === 'platform';
+        const presenceDetail = isPlatform
+          ? ((await db.doc(`courses/${courseId}/platformQuizzes/${s.id}/presence/current`).get()).data() as QuizPresenceDetail | undefined)
+          : undefined;
+        const sittingDate = isPlatform
+          ? actualExamDate(presenceDetail?.openedAt || s.startsAt, s.date || '')
+          : (s.date || '');
         sittings.push({
-          id: s.id, examId, title: e.title || '', label: s.label || '', date: s.date || '',
-          mode: e.answerMode === 'platform' ? 'platform' : 'zuvio', max: (e.score || 0) * items.length, items,
+          id: s.id, examId, title: e.title || '', label: s.label || '', date: sittingDate,
+          mode: isPlatform ? 'platform' : 'zuvio', max: (e.score || 0) * items.length, items,
         });
         if (!s.results?.gen) continue;
         const rows = (await currentRows(ref, s)).filter((r) => !r.classId || r.classId === classId);
-        if (e.answerMode === 'platform') await fillMakeupTimes(courseId, s.id, rows);
-        for (const r of rows) results.push({
-          sittingId: s.id, studentId: r.studentId, score: r.score, correct: r.correct, answers: r.answers || {},
-          ...(r.makeup ? { makeup: r.makeup } : {}), ...(r.startedAt ? { startedAt: r.startedAt } : {}),
-          ...(r.submittedAt ? { submittedAt: r.submittedAt } : {}), ...(r.extendedSeconds ? { extendedSeconds: r.extendedSeconds } : {}),
-          ...(r.blankStart ? { blankStart: true } : {}), ...(typeof r.leaves === 'number' ? { leaves: r.leaves } : {}),
-          ...(typeof r.multiWindow === 'number' ? { multiWindow: r.multiWindow } : {}),
-        });
+        if (isPlatform) await fillMakeupTimes(courseId, s.id, rows);
+        for (const r of rows) {
+          const pRow = presenceDetail?.rows?.[r.studentId];
+          const isAbsent = pRow?.mark === 'absent';
+          results.push({
+            sittingId: s.id, studentId: r.studentId, score: r.score, correct: r.correct, answers: r.answers || {},
+            ...(r.makeup ? { makeup: r.makeup } : {}), ...(r.startedAt ? { startedAt: r.startedAt } : {}),
+            ...(r.submittedAt ? { submittedAt: r.submittedAt } : {}), ...(r.extendedSeconds ? { extendedSeconds: r.extendedSeconds } : {}),
+            ...(r.blankStart ? { blankStart: true } : {}), ...(typeof r.leaves === 'number' ? { leaves: r.leaves } : {}),
+            ...(typeof r.multiWindow === 'number' ? { multiWindow: r.multiWindow } : {}),
+            ...(pRow ? {
+              rawScore: r.score,
+              ...(isAbsent ? { presenceAbsent: true } : {}),
+              signinStatus: PRESENCE_LABELS[pRow.result] || '',
+              ...(pRow.mark ? { presenceMark: PRESENCE_MARK_LABELS[pRow.mark] } : {}),
+              ...(pRow.note ? { presenceNote: pRow.note } : {}),
+            } : {}),
+          });
+        }
         if (withAnalysis) {
           const cached = (await ref.collection('analysis').doc(s.id).get()).data();
           if (cached?.analysis && cached.gen === s.results.gen)

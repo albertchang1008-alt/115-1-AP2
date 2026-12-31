@@ -20,6 +20,8 @@ import {
   type SummarySitting,
 } from '../../shared/examCenter';
 import { readWindowClaim, windowIsStale, type WindowClaim } from '../../shared/singleWindow';
+import { PRESENCE_STUDENT_MESSAGES, actualExamDate, type QuizPresenceControl } from '../../shared/quizPresence';
+import { markPresenceFailed, recomputeSittingPresence } from './quizPresence';
 
 type Paper = ZExamView & { explanations: Record<string, string> };
 type Order = { id: string; options: string[] }[];
@@ -286,7 +288,7 @@ export function createPlatformQuizHandlers(db: Firestore, access: CallAccess, op
 
   function sessionView(
     ref: DocumentReference, quiz: QuizControl, session: Session | undefined, paper: Paper | undefined,
-    moodRecorded: boolean, moodEnabled: boolean, studentId: string,
+    moodRecorded: boolean, moodEnabled: boolean, studentId: string, attendanceEnabled = false,
   ): QuizStudentView {
     const now = Date.now();
     const deadline = studentDeadline(quiz, studentId, session);
@@ -300,9 +302,16 @@ export function createPlatformQuizHandlers(db: Firestore, access: CallAccess, op
       ? 'expired' : session.state;
     out.round = session.round;
     out.session = { state: visibleState, seq: session.seq, answers: session.answers };
+    if (attendanceEnabled && session.round === 0 && visibleState !== 'active') out.postExamSigninHint = true;
     if (visibleState === 'active' && paper) out.questions = orderedQuestions(paper, session.order);
-    const { moodRequired, visible } = resultVisible(quiz, session, { moodEnabled, moodRecorded, now });
+    const { moodRequired, presenceBlock, visible } = resultVisible(quiz, session, {
+      moodEnabled, moodRecorded, attendanceEnabled, studentId, now,
+    });
     if (moodRequired) out.moodRequired = true;
+    if (presenceBlock) {
+      out.presenceBlock = presenceBlock;
+      out.presenceMessage = PRESENCE_STUDENT_MESSAGES[presenceBlock];
+    }
     if (visible && paper) {
       const row = grade(paper, session);
       const answer = new Map(paper.items.map((item) => [item.questionId, item.answer]));
@@ -332,7 +341,7 @@ export function createPlatformQuizHandlers(db: Firestore, access: CallAccess, op
     if (quiz.round > 0 && !session && !inRound(quiz, p.studentId))
       reject('此小考尚未開放給你的帳號');
     const [paper, mood] = session ? await Promise.all([paperFor(ref).get(), moodFor(quiz, sittingId, p.uid).get()]) : [];
-    return sessionView(ref, quiz, session, paper?.data() as Paper | undefined, !!mood?.exists, c.features?.zuvioMood === true, p.studentId);
+    return sessionView(ref, quiz, session, paper?.data() as Paper | undefined, !!mood?.exists, c.features?.zuvioMood === true, p.studentId, c.features?.attendance === true);
   });
 
   /** 情境圖片：只有當下看得到該題（作答中或成績已公布）的學生拿得到。 */
@@ -346,7 +355,7 @@ export function createPlatformQuizHandlers(db: Firestore, access: CallAccess, op
     qualify(p, quiz, session);
     const paper = paperDoc.data() as Paper | undefined;
     const mood = session && session.state !== 'active' && (await moodFor(quiz, sittingId, p.uid).get()).exists;
-    const view = sessionView(ref, quiz, session, paper, !!mood, c.features?.zuvioMood === true, p.studentId);
+    const view = sessionView(ref, quiz, session, paper, !!mood, c.features?.zuvioMood === true, p.studentId, c.features?.attendance === true);
     const shown = (view.questions || view.result?.questions || []).find((q) => q.scene?.image && q.scene.image.id === req.data.image);
     const item = shown && paper?.items.find((it) => it.questionId === shown.id);
     if (!item) reject('目前不能看這張圖片', 'permission-denied');
@@ -427,7 +436,7 @@ export function createPlatformQuizHandlers(db: Firestore, access: CallAccess, op
     });
     await mirrorSession(ref, session);
     const mood = session.state !== 'active' && (await moodFor(quiz, sittingId, p.uid).get()).exists;
-    return sessionView(ref, quiz, session, paper, mood, c.features?.zuvioMood === true, p.studentId);
+    return sessionView(ref, quiz, session, paper, mood, c.features?.zuvioMood === true, p.studentId, c.features?.attendance === true);
   });
 
   const quizSave = onCall('quizSave', { ...options, ...studentBurstOptions }, async (req) => {
@@ -500,7 +509,7 @@ export function createPlatformQuizHandlers(db: Firestore, access: CallAccess, op
       await closeIfAllDone(ref, quiz.round).catch(() => logger.warn('Makeup auto-close deferred'));
     }
     const mood = finished && (await moodFor(quiz, sittingId, p.uid).get()).exists;
-    const view = sessionView(ref, quiz, session, undefined, mood, c.features?.zuvioMood === true, p.studentId);
+    const view = sessionView(ref, quiz, session, undefined, mood, c.features?.zuvioMood === true, p.studentId, c.features?.attendance === true);
     return { ...view, savedSeq: session.seq };
   });
 
@@ -607,35 +616,77 @@ export function createPlatformQuizHandlers(db: Firestore, access: CallAccess, op
     const gen = randomUUID();
     const now = Date.now();
     const summary = summaryFor(quiz.courseId, quiz.classId);
+    const courseRef = db.doc('courses/' + quiz.courseId);
+    let runPresenceMatch = false;
     const priorRevision = await transaction(async (tx) => {
-      const [currentDoc, examDoc, summaryDoc] = await tx.getAll(ref, exam, summary);
+      const [currentDoc, examDoc, summaryDoc, courseDoc] = await tx.getAll(
+        ref, exam, summary, ...(quiz.round === 0 ? [courseRef] : []),
+      );
       const current = readQuiz(currentDoc.data());
       if (current.state !== 'closing' || current.round !== quiz.round || current.ctl !== quiz.ctl) return null;
       const examData = examDoc.data();
       const sitting = examData?.sittings.find((s: any) => s.id === ref.id);
       if (!sitting) reject('找不到場次');
+      const attendanceEnabled = courseDoc?.data()?.features?.attendance === true;
+      const absentIds = current.presence?.absentIds || [];
+      const absentSet = new Set(absentIds);
+      const actualOpenedAt = current.round === 0
+        ? (current.openedAt || sitting.startsAt || now)
+        : (current.presence?.openedAt || sitting.startsAt || 0);
+      const actualClosedAt = current.round === 0
+        ? (current.closedAt || now)
+        : (current.presence?.actualClosedAt || current.closedAt || now);
       const meta: SummarySitting = {
-        examId: quiz.examId, title: examData!.title || quiz.title, label: sitting.label || quiz.label, date: sitting.date || '',
-        startsAt: sitting.startsAt || current.openedAt || now, max: paper.score * paper.items.length, mode: 'platform',
+        examId: quiz.examId, title: examData!.title || quiz.title, label: sitting.label || quiz.label,
+        date: actualExamDate(actualOpenedAt, sitting.date || ''),
+        startsAt: actualOpenedAt || now, max: paper.score * paper.items.length, mode: 'platform',
       };
-      tx.set(summary, applySittingResults(summaryDoc.data(), quiz.classId, ref.id, meta, rows, now));
+      tx.set(summary, applySittingResults(summaryDoc.data(), quiz.classId, ref.id, meta, rows, now, {
+        absentIds, pendingIds: current.presence?.pendingIds || [],
+      }));
       const revision = (sitting.results?.revision || 0) + 1;
       for (const row of rows)
         tx.set(exam.collection('results').doc(gen + '_' + row.studentId), { ...row, sittingId: ref.id, gen, revision });
       const counts = { notInRoster: 0, disabled: 0, wrongClass: 0, needTextId: 0, duplicate: 0 };
-      const results = { gen, revision, matched: rows.length, importedAt: now, counts, average: rows.length
-        ? rows.reduce((sum, row) => sum + row.score, 0) / rows.length : null };
+      const countedRows = rows.filter((row) => !absentSet.has(row.studentId));
+      const results = {
+        gen, revision, matched: countedRows.length, importedAt: now, counts,
+        average: countedRows.length ? countedRows.reduce((sum, row) => sum + row.score, 0) / countedRows.length : null,
+      };
       tx.update(exam, { sittings: examData!.sittings.map((s: any) => s.id === ref.id
         ? { ...s, results, platformState: 'released', round: quiz.round } : s) });
+      // 試題分析不排除未到場學生（規格第 5 之二節）
       tx.set(exam.collection('analysis').doc(ref.id), hooks.analysis(paper, rows, revision, gen, now));
-      mirrorControl(tx, ref, { ...current, state: 'released', ctl: current.ctl + 1, releasedRound: current.round, releasedAt: now,
+      const nextPresence: QuizPresenceControl | undefined =
+        current.round === 0 && attendanceEnabled
+          ? {
+              status: 'computing',
+              closedAt: actualClosedAt,
+              openedAt: actualOpenedAt,
+              actualClosedAt,
+              absentIds: [...absentIds],
+              ...(current.presence?.dismissed ? { dismissed: true } : {}),
+            }
+          : current.presence;
+      runPresenceMatch = current.round === 0 && attendanceEnabled;
+      mirrorControl(tx, ref, {
+        ...current, state: 'released', ctl: current.ctl + 1, releasedRound: current.round, releasedAt: now,
         releasedAtByRound: { ...current.releasedAtByRound, [current.round]: now },
+        ...(nextPresence ? { presence: nextPresence } : {}),
       });
       return revision;
     });
     if (priorRevision !== null && personalTiming(quiz)) await clearInbox(quiz, ref.id).catch(() => logger.warn('Makeup inbox cleanup deferred'));
     if (priorRevision !== null) {
       if (priorRevision > 1) await hooks.cleanup(exam, ref.id, priorRevision).catch(() => logger.warn('Platform quiz result cleanup deferred'));
+      if (runPresenceMatch) {
+        try {
+          await recomputeSittingPresence(db, quiz.courseId, ref.id, { trigger: 'finish', now: Date.now() });
+        } catch (err) {
+          logger.warn('quizPresence.finish_failed', { courseId: quiz.courseId, sittingId: ref.id, error: String(err) });
+          await markPresenceFailed(db, quiz.courseId, ref.id).catch(() => {});
+        }
+      }
     }
   }
 
@@ -740,10 +791,14 @@ export function createPlatformQuizHandlers(db: Firestore, access: CallAccess, op
         if (complete) shown.submittedRound = session.round;
       }
       const paper = quiz.releasedRound >= 0 ? readPaper((await paperFor(ref).get()).data()) : null;
+      const absentSet = new Set(quiz.presence?.absentIds || []);
       const scores = paper ? sessions.filter((session) => session.round <= quiz.releasedRound)
         .map((session) => {
           const { studentId, score, makeup, extendedSeconds, blankStart } = grade(paper, session);
-          return { studentId, score, makeup: makeup || 0, extendedSeconds: extendedSeconds || 0, blankStart: !!blankStart };
+          return {
+            studentId, score, makeup: makeup || 0, extendedSeconds: extendedSeconds || 0, blankStart: !!blankStart,
+            ...(absentSet.has(studentId) ? { presenceAbsent: true } : {}),
+          };
         }) : [];
       // 切出畫面紀錄（#73）：考試中由教師端即時監聽；結束後改由這裡一次讀回，讓紀錄在批改與公布後仍可查。
       const events = quiz.state === 'open' ? undefined : (await ref.collection('events').orderBy('at').limit(LEAVE_EVENT_LIMIT).get())
@@ -828,6 +883,8 @@ export function createPlatformQuizHandlers(db: Firestore, access: CallAccess, op
           if (!Array.isArray(ids) || !ids.length || ids.length > LIMITS.students ||
               ids.some((id) => !studentKey(id) || !rosterDoc.data()?.ids?.includes(id)) || new Set(ids).size !== ids.length)
             reject('請選擇本場缺考學生', 'invalid-argument');
+          if (ids.some((id) => current.presence?.absentIds?.includes(id as string)))
+            reject('未到場學生預設不可補考');
           const existing = await tx.getAll(...ids.map((id) => sessionFor(ref, id)));
           if (existing.some((doc) => doc.exists)) reject('只能選擇未開始過的學生');
           if (ids.some((id) => !emails!.get(id))) reject('名冊缺少學生信箱，無法通知補考');

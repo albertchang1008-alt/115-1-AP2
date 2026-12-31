@@ -63,7 +63,11 @@ import {
   validateScheduleInput,
 } from '../../shared/attendanceSchedule';
 
-type Deps = { now?: () => number; random?: (n: number) => Buffer };
+type Deps = {
+  now?: () => number;
+  random?: (n: number) => Buffer;
+  onPresenceChange?: (courseId: string, session: AttendanceSession) => Promise<void>;
+};
 type Member = { email: string; studentId: string; name: string; classId: string };
 
 const bad = (message: string): never => {
@@ -364,6 +368,11 @@ export function createAttendanceHandlers(
       closed || ((await sessionRef(courseId, sid).get()).data() as AttendanceSession | undefined);
     if (s && s.status === 'closed' && !s.deletedAt && s.settled !== true)
       await materialize(courseId, c, s);
+    if (closed && closed.kind === 'roll' && !closed.deletedAt && deps.onPresenceChange) {
+      await deps.onPresenceChange(courseId, closed).catch((err) =>
+        logger.warn('quizPresence.attendance_settle_failed', { courseId, sessionId: sid, error: String(err) }),
+      );
+    }
     return !!closed;
   };
   const readState = async (courseId: string) =>
@@ -1486,6 +1495,11 @@ export function createAttendanceHandlers(
         });
         if (did) changed++;
       }
+      if (changed > 0 && deps.onPresenceChange) {
+        await deps.onPresenceChange(courseId, s).catch((err) =>
+          logger.warn('quizPresence.attendance_edit_failed', { courseId, sessionId: s.id, error: String(err) }),
+        );
+      }
       return { changed };
     }),
     /** 補建漏開的點名：全班預設未到，再逐一改。 */
@@ -1535,10 +1549,14 @@ export function createAttendanceHandlers(
         return session;
       });
       await materialize(courseId, c, s);
+      const saved = (await sessionRef(courseId, s.id).get()).data() as AttendanceSession;
+      if (deps.onPresenceChange) {
+        await deps.onPresenceChange(courseId, saved).catch((err) =>
+          logger.warn('quizPresence.attendance_backfill_failed', { courseId, sessionId: saved.id, error: String(err) }),
+        );
+      }
       return {
-        session: publicSession(
-          (await sessionRef(courseId, s.id).get()).data() as AttendanceSession,
-        ),
+        session: publicSession(saved),
       };
     }),
     attendanceDeleteSession: onCall('attendanceDeleteSession', options, async (req) => {
@@ -1550,12 +1568,12 @@ export function createAttendanceHandlers(
       const reason = String(d.reason || '').trim();
       await current(courseId, c);
       const ref = sessionRef(courseId, d.sessionId);
-      return transaction(async (tx) => {
+      const result = await transaction(async (tx) => {
         const s = (await tx.get(ref)).data() as AttendanceSession | undefined;
         if (!s || s.kind !== 'roll') throw new HttpsError('not-found', '找不到這筆點名');
         if (s.status !== 'closed')
           throw new HttpsError('failed-precondition', '點名還在進行中，請先結束');
-        if (s.deletedAt) return { session: publicSession(s) };
+        if (s.deletedAt) return s;
         const t = now();
         const next = { ...s, deletedAt: t, deletedBy: p.uid, deletedReason: reason };
         tx.set(ref, next);
@@ -1569,19 +1587,25 @@ export function createAttendanceHandlers(
           by: p.uid,
           byName: String(p.name || p.email || ''),
         });
-        return { session: publicSession(next) };
+        return next;
       });
+      if (deps.onPresenceChange) {
+        await deps.onPresenceChange(courseId, result).catch((err) =>
+          logger.warn('quizPresence.attendance_delete_failed', { courseId, sessionId: result.id, error: String(err) }),
+        );
+      }
+      return { session: publicSession(result) };
     }),
     attendanceRestoreSession: onCall('attendanceRestoreSession', options, async (req) => {
       const { p } = await teacher(req);
       const d = input(req.data, ['sessionId']);
       const courseId = req.data.courseId;
       const ref = sessionRef(courseId, d.sessionId);
-      return transaction(async (tx) => {
+      const result = await transaction(async (tx) => {
         const s = (await tx.get(ref)).data() as AttendanceSession | undefined;
         if (!s || s.kind !== 'roll') throw new HttpsError('not-found', '找不到這筆點名');
         const t = now();
-        if (!s.deletedAt) return { session: publicSession(s) };
+        if (!s.deletedAt) return s;
         if (t - s.deletedAt >= ATTENDANCE_RESTORE_MS)
           throw new HttpsError('failed-precondition', '已超過 180 天，無法復原');
         const { deletedAt, deletedBy, deletedReason, ...rest } = s;
@@ -1595,8 +1619,14 @@ export function createAttendanceHandlers(
           by: p.uid,
           byName: String(p.name || p.email || ''),
         });
-        return { session: publicSession(rest) };
+        return rest;
       });
+      if (deps.onPresenceChange) {
+        await deps.onPresenceChange(courseId, result).catch((err) =>
+          logger.warn('quizPresence.attendance_restore_failed', { courseId, sessionId: result.id, error: String(err) }),
+        );
+      }
+      return { session: publicSession(result) };
     }),
     attendanceSummary: onCall('attendanceSummary', options, async (req) => {
       const { c } = await teacher(req);

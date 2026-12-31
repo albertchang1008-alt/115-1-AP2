@@ -934,6 +934,7 @@ export interface ResearchCsvRow {
   answers: Record<string, string>;
   itemPreExam?: Record<string, ItemPreExamStatus>;
   makeup?: number;
+  presenceAbsent?: boolean;
 }
 
 const fmtTaipeiTime = (ms: number | null | undefined) =>
@@ -946,6 +947,7 @@ export function researchCsv(
   rows: ResearchCsvRow[],
   deidentified: boolean,
 ): string {
+  const includePresenceAbsent = rows.some((r) => r.presenceAbsent);
   const headers = [
     ...(deidentified ? ['研究代碼'] : ['學號', '姓名']),
     '班級',
@@ -962,6 +964,7 @@ export function researchCsv(
     '答對題數',
     ...view.items.flatMap((_, i) => [`Q${i + 1}_作答`, `Q${i + 1}_對錯`, `Q${i + 1}_考前練習`]),
     '補考',
+    ...(includePresenceAbsent ? ['未到場'] : []),
   ];
   const data = rows.map((r) => [
     ...(deidentified ? [r.researchId || ''] : [r.studentId || '', r.name || '']),
@@ -985,6 +988,7 @@ export function researchCsv(
       return [ans, isRight, itemSt];
     }),
     r.makeup || '',
+    ...(includePresenceAbsent ? [r.presenceAbsent ? '是' : ''] : []),
   ]);
   return formatCsvLines(headers, data);
 }

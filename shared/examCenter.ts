@@ -35,6 +35,10 @@ export interface SummaryCell {
   t?: number;
   /** 全卷空白 */
   b?: 1;
+  /** 教師標記〔不在場〕（未到場，成績不採計；原始分數仍保留於 s） */
+  pa?: 1;
+  /** 考完簽到狀態為待確認（分數仍採計，總表加註提醒） */
+  pp?: 1;
 }
 
 export interface ClassSummary {
@@ -76,10 +80,18 @@ function readSummary(raw: unknown, classId: string): ClassSummary {
 
 /** 以一場的最新成績取代該場所有格子，並清掉該場所有「補考中」（結算後該場已沒有進行中的補考輪）。 */
 export function applySittingResults(
-  raw: unknown, classId: string, sittingId: string, meta: SummarySitting, rows: ResultRow[], now: number,
+  raw: unknown,
+  classId: string,
+  sittingId: string,
+  meta: SummarySitting,
+  rows: ResultRow[],
+  now: number,
+  presence?: { absentIds?: Iterable<string>; pendingIds?: Iterable<string> },
 ): ClassSummary {
   const out = readSummary(raw, classId);
   out.sittings[sittingId] = meta;
+  const absentSet = presence?.absentIds ? new Set(presence.absentIds) : null;
+  const pendingSet = presence?.pendingIds ? new Set(presence.pendingIds) : null;
   for (const cells of Object.values(out.cells)) delete cells[sittingId];
   for (const [id, map] of Object.entries(out.pending)) {
     delete map[sittingId];
@@ -93,7 +105,43 @@ export function applySittingResults(
     }
     if (row.submittedAt) cell.t = row.submittedAt;
     if (row.blankStart) cell.b = 1;
+    if (absentSet?.has(row.studentId)) cell.pa = 1;
+    else if (pendingSet?.has(row.studentId)) cell.pp = 1;
     (out.cells[row.studentId] ??= {})[sittingId] = cell;
+  }
+  out.updatedAt = now;
+  return out;
+}
+
+/** 只更新總表中該場各學生的不在場／待確認旗標（不重寫成績與其他場次）。 */
+export function applySittingPresence(
+  raw: unknown,
+  classId: string,
+  sittingId: string,
+  presence: { absentIds: Iterable<string>; pendingIds: Iterable<string>; actualDate?: string; openedAt?: number },
+  now: number,
+): ClassSummary | null {
+  const out = readSummary(raw, classId);
+  const meta = out.sittings[sittingId];
+  if (!meta) return null;
+  const absentSet = new Set(presence.absentIds);
+  const pendingSet = new Set(presence.pendingIds);
+  for (const [studentId, cells] of Object.entries(out.cells)) {
+    const cell = cells[sittingId];
+    if (!cell) continue;
+    const next: SummaryCell = { ...cell };
+    delete next.pa;
+    delete next.pp;
+    if (absentSet.has(studentId)) next.pa = 1;
+    else if (pendingSet.has(studentId)) next.pp = 1;
+    cells[sittingId] = next;
+  }
+  if (meta.mode === 'platform' && presence.actualDate) {
+    out.sittings[sittingId] = {
+      ...meta,
+      date: presence.actualDate,
+      ...(presence.openedAt && !meta.startsAt ? { startsAt: presence.openedAt } : {}),
+    };
   }
   out.updatedAt = now;
   return out;
@@ -120,8 +168,9 @@ export function markPending(raw: unknown, classId: string, sittingId: string, id
 }
 
 export type CellView =
-  | { kind: 'done'; score: number; blank: boolean }
-  | { kind: 'makeup'; score: number; round: number; submittedAt?: number; startedAt?: number; blank: boolean }
+  | { kind: 'done'; score: number; blank: boolean; pendingSignin?: boolean }
+  | { kind: 'makeup'; score: number; round: number; submittedAt?: number; startedAt?: number; blank: boolean; pendingSignin?: boolean }
+  | { kind: 'presence_absent'; rawScore: number; blank: boolean }
   | { kind: 'pending'; round: number }
   | { kind: 'absent' };
 
@@ -130,8 +179,19 @@ export function cellView(summary: ClassSummary, studentId: string, sittingId: st
   if (pending) return { kind: 'pending', round: pending };
   const cell = summary.cells[studentId]?.[sittingId];
   if (!cell) return { kind: 'absent' };
-  if (cell.m) return { kind: 'makeup', score: cell.s, round: cell.m, submittedAt: cell.t, startedAt: cell.st, blank: !!cell.b };
-  return { kind: 'done', score: cell.s, blank: !!cell.b };
+  if (cell.pa) return { kind: 'presence_absent', rawScore: cell.s, blank: !!cell.b };
+  if (cell.m) {
+    return {
+      kind: 'makeup',
+      score: cell.s,
+      round: cell.m,
+      submittedAt: cell.t,
+      startedAt: cell.st,
+      blank: !!cell.b,
+      ...(cell.pp ? { pendingSignin: true } : {}),
+    };
+  }
+  return { kind: 'done', score: cell.s, blank: !!cell.b, ...(cell.pp ? { pendingSignin: true } : {}) };
 }
 
 export function orderedSittings(summary: ClassSummary) {
@@ -207,6 +267,16 @@ export interface ExportResult {
   blankStart?: boolean;
   leaves?: number;
   multiWindow?: number;
+  /** 原始分數（即使教師標〔不在場〕仍保留）。 */
+  rawScore?: number;
+  /** 教師標記〔不在場〕，採計分數留空並註明未到場。 */
+  presenceAbsent?: boolean;
+  /** 簽到比對結果（已簽到／考完才簽到／待確認／沒有點名紀錄）。 */
+  signinStatus?: string;
+  /** 教師在場確認（在場／不在場）。 */
+  presenceMark?: string;
+  /** 教師備註（只出現在教師匯出檔）。 */
+  presenceNote?: string;
 }
 export interface ExportPayload {
   courseId: string;
@@ -254,18 +324,41 @@ export function buildExportSheets(data: ExportPayload, keys: ExportSheetKey[], e
       '格式版本', '課程代碼', '班級', '學號', '姓名',
       ...sittings.flatMap((s) => [meta(s) + ' 分數', meta(s) + ' 補考']),
       '平均', '缺考次數', '匯出時間',
+      '未到場次數',
+      ...sittings.flatMap((s) => [
+        meta(s) + ' 原始分數',
+        meta(s) + ' 簽到',
+        meta(s) + ' 在場確認',
+        meta(s) + ' 備註',
+      ]),
     ]];
     for (const st of data.students) {
       const scores: number[] = [];
       let absent = 0;
+      let presenceAbsentCount = 0;
       const cells = sittings.flatMap((s) => {
         const r = byKey.get(s.id + '\u0000' + st.studentId);
         if (!r) { absent++; return ['缺考', '']; }
+        if (r.presenceAbsent) { presenceAbsentCount++; return ['', '未到場']; }
         scores.push(r.score);
         return [r.score, r.makeup ? '是' : ''];
       });
+      const extraCells = sittings.flatMap((s) => {
+        const r = byKey.get(s.id + '\u0000' + st.studentId);
+        if (!r) return ['', '', '', ''];
+        const raw = typeof r.rawScore === 'number' ? r.rawScore : r.score;
+        return [
+          raw,
+          textCell(r.signinStatus || ''),
+          textCell(r.presenceMark || ''),
+          textCell(r.presenceNote || ''),
+        ];
+      });
       const avg = scores.length ? Math.round((scores.reduce((a, b) => a + b, 0) / scores.length) * 100) / 100 : '';
-      rows.push([EXAM_CENTER_FORMAT, textCell(data.courseId), textCell(data.className), textCell(st.studentId), textCell(st.name), ...cells, avg, absent, at]);
+      rows.push([
+        EXAM_CENTER_FORMAT, textCell(data.courseId), textCell(data.className), textCell(st.studentId), textCell(st.name),
+        ...cells, avg, absent, at, presenceAbsentCount, ...extraCells,
+      ]);
     }
     sheets.push({ name: '成績總表', rows });
   }
@@ -273,15 +366,26 @@ export function buildExportSheets(data: ExportPayload, keys: ExportSheetKey[], e
     const rows: Matrix = [[
       '格式版本', '課程代碼', '班級', '學號', '姓名', '場次ID', '日期', '考卷名稱', '場次名稱', '來源', '分數', '滿分', '答對題數',
       '補考', '補考輪次', '補考開始', '交卷時間', '延長秒數', '切出畫面次數', '多視窗次數', '全卷空白', '匯出時間',
+      '原始分數', '狀態', '簽到', '在場確認', '備註',
     ]];
     for (const st of data.students) for (const s of sittings) {
       const r = byKey.get(s.id + '\u0000' + st.studentId);
       const base = [EXAM_CENTER_FORMAT, textCell(data.courseId), textCell(data.className), textCell(st.studentId), textCell(st.name),
         s.id, s.date, textCell(s.title), textCell(s.label), s.mode === 'platform' ? '平台' : 'Zuvio'];
-      if (!r) { rows.push([...base, '缺考', s.max, '', '', '', '', '', '', '', '', '', at]); continue; }
-      rows.push([...base, r.score, s.max, r.correct, r.makeup ? '是' : '否', r.makeup || '',
+      if (!r) {
+        rows.push([...base, '缺考', s.max, '', '', '', '', '', '', '', '', '', at, '', '缺考', '', '', '']);
+        continue;
+      }
+      const raw = typeof r.rawScore === 'number' ? r.rawScore : r.score;
+      const countedScore = r.presenceAbsent ? '' : r.score;
+      const countedCorrect = r.presenceAbsent ? '' : r.correct;
+      rows.push([
+        ...base, countedScore, s.max, countedCorrect, r.makeup ? '是' : '否', r.makeup || '',
         r.makeup ? formatTime(r.startedAt) : '', formatTime(r.submittedAt), r.extendedSeconds || 0,
-        r.leaves ?? '', r.multiWindow ?? '', r.blankStart ? '是' : '', at]);
+        r.leaves ?? '', r.multiWindow ?? '', r.blankStart ? '是' : '', at,
+        raw, r.presenceAbsent ? '未到場' : '', textCell(r.signinStatus || ''),
+        textCell(r.presenceMark || ''), textCell(r.presenceNote || ''),
+      ]);
     }
     sheets.push({ name: '成績明細', rows });
   }
