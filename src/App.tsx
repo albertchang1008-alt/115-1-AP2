@@ -59,6 +59,13 @@ import {
   FileChartColumn,
   CheckCircle2,
   PanelLeftClose,
+  PanelLeftOpen,
+  UserCheck,
+  LockOpen,
+  MessagesSquare,
+  ClipboardList,
+  Stethoscope,
+  FlaskConical,
   Search,
   Upload,
   RefreshCw,
@@ -118,23 +125,24 @@ import {
 import Student from './Student';
 import ThemePicker from './ThemePicker';
 import FontSizePicker from './FontSizePicker';
+import { readSidebarCollapsed, writeSidebarCollapsed } from './sidebarPrefs';
 const tabs = [
   ['teaching', '授課控制台', Presentation],
   ['assessments', '正式測驗', ListChecks],
-  ['classroom', '課堂互動', ListChecks],
-  ['attendance', '點名', Users],
+  ['classroom', '課堂互動', MessagesSquare],
+  ['attendance', '點名', UserCheck],
   ['overview', '教學總覽', LayoutDashboard],
   ['courses', '課程與教材', BookOpen],
   ['bank', '題庫管理', Layers],
   ['roster', '班級名冊', Users],
   ['completion', '完成度看板', CheckCircle2],
-  ['progress', '單元開放', LayoutDashboard],
+  ['progress', '單元開放', LockOpen],
   ['analysis', '題目分析', ChartNoAxesCombined],
-  ['zuvio', '試務中心', FileChartColumn],
+  ['zuvio', '試務中心', ClipboardList],
   ['reports', '報表與結算', FileChartColumn],
   ['settings', '平台設定', Settings],
-  ['diagnostics', '教材診斷', ChartNoAxesCombined],
-  ['research', '解析研究資料', FileChartColumn],
+  ['diagnostics', '教材診斷', Stethoscope],
+  ['research', '解析研究資料', FlaskConical],
 ] as const;
 function download(name: string, data: any[]) {
   const csv =
@@ -215,6 +223,8 @@ export default function App({
     [toast, setToast] = useState(''),
     [loading, setLoading] = useState(false),
     [mobile, setMobile] = useState(false),
+    [sidebarCollapsed, setSidebarCollapsed] = useState(() => readSidebarCollapsed()),
+    [sidebarTip, setSidebarTip] = useState<{ label: string; top: number; left: number } | null>(null),
     [deleting, setDeleting] = useState(false),
     [unsavedIds, setUnsavedIds] = useState<Set<string>>(new Set()),
     [creating, setCreating] = useState(false),
@@ -248,6 +258,37 @@ export default function App({
     linkedCourseId ? courses.find((c) => c.id === linkedCourseId)?.id : currentCourseId,
   );
   const teacherDashboardActive = Boolean(profile?.teacher && !api.preview && !preview && !attendRoute && !attendPath);
+  useEffect(() => {
+    if (!sidebarCollapsed) {
+      setSidebarTip(null);
+      return;
+    }
+    const clear = () => setSidebarTip(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') clear();
+    };
+    window.addEventListener('resize', clear);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('resize', clear);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [sidebarCollapsed]);
+  const toggleSidebar = () => {
+    setSidebarTip(null);
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      writeSidebarCollapsed(next);
+      return next;
+    });
+  };
+  const showSidebarTip = (el: HTMLElement, label: string) => {
+    if (!sidebarCollapsed || window.innerWidth <= 850) return;
+    const rect = el.getBoundingClientRect();
+    const top = Math.min(Math.max(rect.top + rect.height / 2, 24), window.innerHeight - 24);
+    setSidebarTip({ label, top, left: rect.right + 10 });
+  };
+  const hideSidebarTip = () => setSidebarTip(null);
   useEffect(() => {
     if (!teacherDashboardActive) return;
     return startClassroomWarmup(api);
@@ -675,42 +716,91 @@ export default function App({
         {toast && <div className="toast">{toast}</div>}
       </>
     );
+  const teacherName = api.preview ? '操作示例' : profile.name;
+  const teacherMeta = `${api.preview ? '本次頁面暫存' : '教師帳號'} · v${VERSION}`;
+  const avatarTip = `${teacherName} · ${teacherMeta}`;
   return (
-    <>
-      <div className="prefs-bar"><ThemePicker /><FontSizePicker /></div>
-    <div className="app">
+    <div className={sidebarCollapsed ? 'app sidebar-collapsed' : 'app'}>
       <aside className={mobile ? 'sidebar open' : 'sidebar'}>
-        <div className="brand">
-          <GraduationCap size={28} />
-          <div>
-            課序<small>教師工作空間</small>
+        <div className="sidebar-head">
+          <div className="brand">
+            <GraduationCap size={28} />
+            <div className="brand-text">
+              課序<small>教師工作空間</small>
+            </div>
           </div>
+          <button
+            type="button"
+            className="sidebar-collapse"
+            aria-expanded={!sidebarCollapsed}
+            aria-label={sidebarCollapsed ? '展開側欄' : '收合側欄'}
+            onClick={toggleSidebar}
+            onMouseEnter={(e) => showSidebarTip(e.currentTarget, '展開側欄')}
+            onMouseLeave={hideSidebarTip}
+            onFocus={(e) => showSidebarTip(e.currentTarget, '展開側欄')}
+            onBlur={hideSidebarTip}
+          >
+            {sidebarCollapsed ? <PanelLeftOpen size={19} /> : <PanelLeftClose size={19} />}
+          </button>
         </div>
         <div className="workspace-label">TEACHING WORKSPACE</div>
-        <nav>
+        <nav onScroll={hideSidebarTip}>
           {tabs.filter(([id]) => id !== 'settings').filter(([id]) => (id !== 'assessments' || featureEnabled(course, 'assessments')) && (id !== 'teaching' || featureEnabled(course, 'teachingConsole')) && (id !== 'classroom' || featureEnabled(course, 'classroomInteraction')) && (id !== 'attendance' || featureEnabled(course, 'attendance')) && (id !== 'zuvio' || api.preview || featureEnabled(course, 'zuvioExams'))).map(([id, label, Icon]) => (
-            <button className={tab === id ? 'active' : ''} key={id} onClick={() => nav(id)}>
+            <button
+              className={tab === id ? 'active' : ''}
+              key={id}
+              aria-label={label}
+              onClick={() => nav(id)}
+              onMouseEnter={(e) => showSidebarTip(e.currentTarget, label)}
+              onMouseLeave={hideSidebarTip}
+              onFocus={(e) => showSidebarTip(e.currentTarget, label)}
+              onBlur={hideSidebarTip}
+            >
               <Icon size={19} />
-              {label}
-              {tab === id && <ChevronRight size={14} />}
+              <span className="sidebar-label">{label}</span>
+              {tab === id && <ChevronRight className="sidebar-chevron" size={14} />}
             </button>
           ))}
         </nav>
-        <button className={'sidebar-settings' + (tab === 'settings' ? ' active' : '')} onClick={() => nav('settings')}>
+        <button
+          className={'sidebar-settings' + (tab === 'settings' ? ' active' : '')}
+          aria-label="平台設定"
+          onClick={() => nav('settings')}
+          onMouseEnter={(e) => showSidebarTip(e.currentTarget, '平台設定')}
+          onMouseLeave={hideSidebarTip}
+          onFocus={(e) => showSidebarTip(e.currentTarget, '平台設定')}
+          onBlur={hideSidebarTip}
+        >
           <Settings size={19} />
-          平台設定
-          {tab === 'settings' && <ChevronRight size={14} />}
+          <span className="sidebar-label">平台設定</span>
+          {tab === 'settings' && <ChevronRight className="sidebar-chevron" size={14} />}
         </button>
         <div className="sidebar-bottom">
-          <div className="avatar">師</div>
-          <div>
-            <strong>{api.preview ? '操作示例' : profile.name}</strong>
-            <small>
-              {api.preview ? '本次頁面暫存' : '教師帳號'} · v{VERSION}
-            </small>
+          <div
+            className="avatar"
+            role="img"
+            aria-label={avatarTip}
+            tabIndex={sidebarCollapsed ? 0 : undefined}
+            onMouseEnter={(e) => showSidebarTip(e.currentTarget, avatarTip)}
+            onMouseLeave={hideSidebarTip}
+            onFocus={(e) => showSidebarTip(e.currentTarget, avatarTip)}
+            onBlur={hideSidebarTip}
+          >
+            師
+          </div>
+          <div className="sidebar-identity">
+            <strong>{teacherName}</strong>
+            <small>{teacherMeta}</small>
           </div>
           {!api.preview && (
-            <button aria-label="切換帳號" onClick={doSwitchAccount}>
+            <button
+              aria-label="切換帳號"
+              onClick={doSwitchAccount}
+              onMouseEnter={(e) => showSidebarTip(e.currentTarget, '切換帳號')}
+              onMouseLeave={hideSidebarTip}
+              onFocus={(e) => showSidebarTip(e.currentTarget, '切換帳號')}
+              onBlur={hideSidebarTip}
+            >
               <RefreshCw size={17} />
             </button>
           )}
@@ -723,11 +813,24 @@ export default function App({
                 setCourses([]);
               } else void logout();
             }}
+            onMouseEnter={(e) => showSidebarTip(e.currentTarget, '登出')}
+            onMouseLeave={hideSidebarTip}
+            onFocus={(e) => showSidebarTip(e.currentTarget, '登出')}
+            onBlur={hideSidebarTip}
           >
             <LogOut size={17} />
           </button>
         </div>
       </aside>
+      {sidebarTip && (
+        <div
+          className="sidebar-tooltip"
+          role="tooltip"
+          style={{ top: sidebarTip.top, left: sidebarTip.left }}
+        >
+          {sidebarTip.label}
+        </div>
+      )}
       <main>
         <div className="topbar">
           <button
@@ -749,6 +852,10 @@ export default function App({
                 預覽前台
               </button>
             )}
+            <div className="prefs-bar">
+              <ThemePicker />
+              <FontSizePicker />
+            </div>
           </div>
         </div>
         <div className="workspace">
@@ -869,7 +976,7 @@ export default function App({
           <button onClick={() => setToast('')}>×</button>
         </div>
       )}
-    </div></>
+    </div>
   );
 }
 function Overview({
