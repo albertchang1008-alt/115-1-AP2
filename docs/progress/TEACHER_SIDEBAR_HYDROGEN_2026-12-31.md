@@ -1,18 +1,17 @@
-# 教師端側欄收合與色系／字級移位報告（2026-12-31，Hydrogen／Helium 返修）
+# 教師端側欄收合與色系／字級移位報告（2026-12-31，Hydrogen／Helium 返修二）
 
 ## 給 Claude 的摘要
-- 分支與接續：`feature/teacher-sidebar`（worktree `.worktrees/teacher-sidebar`），接續 `954c8938`（第一段）與 `51e60c37`（補充任務），本次由 Helium 完成 11:36 教師定案返修 A–F。
-- 上線順序提醒：**須先部署 `quizTeacherGet`、`examCenterSummary` 兩支函式，再發布網站**（後端在本次返修未再更動）。
-- 返修改動檔案：`src/PlatformQuizTeacher.tsx`、`src/ExamCenterTeacher.tsx`、`src/platform-quiz.css`、`tests/platform-quiz-routes.test.ts`、`tests/platform-quiz-inline-qr.test.ts`（新增）、`scripts/platform-quiz-browser.mjs`。未動後端、學生端、點名、版號。
-- 檢查結果：`npm run check` 全過 — 後端建置 113 函式、`npm test` **525/525 PASS**、`npm run build` PASS（3.93s）、`functions` **220/220 PASS**、`readability:check` **17/17 PASS**（4864 screens、0 issues）；`platform-quiz-browser.mjs` **57/57 PASS**、`quiz:emulator` **PASS**。
-- QR 解碼與截圖：20 張完整教師頁截圖（含收合側欄與頂端列、34 人假資料），存於 `課程平台-驗收證據/2026-12-31/teacher-sidebar/helium-fix/`（保存至 2027-01-07）；OpenCV 解碼 10 張放大 QR，**10/10 與學生連結完全相符**。
-- 誠實說明差異／未驗：①`1366×768` 放大 QR 時，實機保留既有「試務中心」標題、分頁列與返回鈕（佔上方約 280px），故 `scrollH=996`（需略捲才能看到最底列 3 顆學生名、`已交卷 14` 與 `點一下縮回`）；`1920×1080` 可完整一屏（`6×3`）。②未在真實手機掃 QR、實體投影機與真實睡眠喚醒環境實測。
-- 建議 Claude 抽查 5 項：
-  1. `src/PlatformQuizTeacher.tsx`：`InlineQrButton`（4 格留白）、`effectiveMasked` 自動遮名、`preserveEdits` 背景重讀保護、`useEffect` 切換場次／狀態重設放大。
-  2. `src/ExamCenterTeacher.tsx`：`examCenterSummary` 回傳當下立即擷取 `serverAt`（不等 `examCenterRebuild`）。
-  3. `src/platform-quiz.css`：移除 `.pq-qr-overlay`、新增 `.zuvio:has(.pq-live)` 展開全寬與 `≤1023px` 單列排版、純白 QR 底色覆寫。
-  4. `tests/platform-quiz-inline-qr.test.ts`、`tests/platform-quiz-routes.test.ts`、`scripts/platform-quiz-browser.mjs`。
-  5. `helium-fix/1366x768-default-open-normal.png`、`helium-fix/1366x768-default-open-zoomed.png`、`helium-fix/1920x1080-default-open-zoomed.png` 與 `pq-browser/teacher-qr-1920.png`。
+- 分支與接續：`feature/teacher-sidebar`（worktree `.worktrees/teacher-sidebar`），接續 `954c8938`、`51e60c37`、`fd8efc39`，本次由 Helium 完成返修二兩項補強。
+- 上線順序提醒：**須先部署 `quizTeacherGet`、`examCenterSummary` 兩支函式，再發布網站**（後端在返修／返修二未再更動）。
+- 返修二改動檔案：`src/PlatformQuizTeacher.tsx`、`tests/platform-quiz-inline-qr.test.ts`。未動後端、學生端、點名、版號。
+- **測試執行狀態（依教師 12:30 指示）**：本次 **未執行** `npm run check`、`npm test`、`npm run build`、emulator 與整套瀏覽器檢查；新增測試案例已寫入 `tests/platform-quiz-inline-qr.test.ts`，留待 Claude 看完程式後一併執行。**不可視為已通過。**
+- 獨立截圖驗證（`fix2/`，未跑測試套件）：34 人假資料、18 人作答中、只點一下 QR 不手動捲動 — `1366×768`（`scrollY=228`）與 `1366×650`（`scrollY=302`）皆完整顯示標題列、400×400 QR、`點一下縮回`、倒數、現在時間、人數、需要注意與 **全部 18 顆遮名學生按鈕（`clippedChips: 0`、`overflowPx: 0`）**。
+- 截圖存於 `課程平台-驗收證據/2026-12-31/teacher-sidebar/fix2/`（保存至 2027-01-07）。
+- 建議 Claude 抽查 4 項：
+  1. `src/PlatformQuizTeacher.tsx`：`qrZoomState = { key: sittingKey, on }` 與 `qrAllowed = state === 'announced' || state === 'open'`（確保 `announced → open` 逐次 render 皆維持放大與遮名，零真名閃現；換場次、撤回、結束、公布立即收合）。
+  2. `src/PlatformQuizTeacher.tsx`：`zoomQr`／`unzoomQr` 的捲動保存、避開 `.platform-update-banner` 定位捲動（`behavior: 'auto'`）與還原邏輯（`announced → open` 不再捲動）。
+  3. `tests/platform-quiz-inline-qr.test.ts` 新增的第 4–6 段測試（自動開放／手動開放 `MutationObserver` 零真名、換場次／結束縮回、捲動與還原）。
+  4. `fix2/zoomed-1366x768.png` 與 `fix2/zoomed-1366x650.png`。
 
 ## 一、實作內容
 
@@ -151,3 +150,31 @@
 2. 放大 QR 時 `.pq-live-progress` 原保留空第 3 欄，造成進度條折到計數上方；改設 `grid-template-columns: minmax(150px, auto) minmax(0, 1fr);` 維持並排。
 3. 晴空粉主題的 `button:not(.primary):hover` 會把 QR 按鈕底色染粉；補 `.zuvio button.pq-qr-tile, .zuvio button.pq-qr-tile:hover { background: #fff; }` 確保留白恆為純白。
 4. 緊湊 `.pq-live-head` 間距與字級，使 `1366×768` 預設放大時整列不換行。
+
+## 七、返修二（2026-12-31 12:30，Helium）
+
+### 實作內容
+1. **候考轉開放時保持放大與遮名（零真名閃現）**：
+   - `src/PlatformQuizTeacher.tsx` 將原本的 `qrZoomed` 布林值與 `useEffect([courseId, sittingId, state])` 重設邏輯，改為綁定場次鍵的狀態 `qrZoomState: { key: sittingKey, on: boolean }`，並於 render 當下直接衍生：
+     - `const qrAllowed = state === 'announced' || state === 'open';`
+     - `const qrZoomed = qrAllowed && qrZoomState.key === sittingKey && qrZoomState.on;`
+     - `const effectiveMasked = masked || qrZoomed;`
+   - `announced → open`（時間到自動開放或教師手動按〔開放作答〕）期間，`sittingKey` 相同、`qrAllowed` 皆為 `true`，`qrZoomed` 與 `effectiveMasked` 在**每一次 render**都保持 `true`，不會出現真名閃現，也不會再捲動。
+   - 換場次（`key` 不同）、撤回公告（`→ prepared`）、結束批改（`→ closing`）、公布（`→ released`）時，render 當下即刻收合，並由 `useEffect` 清理狀態與捲動記錄；縮回後遮名恢復教師原本的 `masked` 設定。
+2. **放大後自動捲到定位、縮回還原**：
+   - 點 QR 放大（`zoomQr`）時記錄 `savedScrollYRef.current = window.scrollY` 並標記 `pendingScrollRef.current = true`。
+   - 放大後 `useEffect` 讀取 `.platform-update-banner` 的 `getBoundingClientRect().bottom`（無橫幅時為 `0`），以 `behavior: 'auto'`（無動畫）將場次標題列（開放中為 `.pq-live-head`、候考為 `.pq-teacher-actions`）捲到 `bannerBottom + 8px`。
+   - 縮回（`unzoomQr` 或 `Escape`）時以 `behavior: 'auto'` 還原至 `savedScrollYRef.current`。候考轉開放時 `pendingScrollRef.current` 已為 `false`，不會再次捲動。
+
+### 測試狀態（未執行）
+- **依教師 12:30 指示，本次未執行** `npm run check`、`npm test`、`npm run build`、`quiz:emulator` 與整套瀏覽器檢查；以下案例已寫入 `tests/platform-quiz-inline-qr.test.ts`，留待 Claude 看完程式後一併執行（**未執行，不列為通過**）：
+  - 候考放大 QR 後「自動開放」（隱藏 65 秒觸發重讀）與「手動開放」兩種流程，掛 `MutationObserver` 逐次檢查均無真名露出、QR 維持放大、不再次捲動、縮回後恢復原本未勾遮名。
+  - 換場次與結束測驗時自動縮回 QR。
+  - 放大後標題列捲至視窗頂端附近、縮回後還原原本 `scrollY`。
+- macOS／個人路徑自查（`src/PlatformQuizTeacher.tsx`、`tests/platform-quiz-inline-qr.test.ts`）：`CLEAN`（0 命中）。
+
+### 獨立截圖量測（`fix2/`，34 人假資料、18 人作答中、左欄收起，只點一下 QR 不手動捲動）
+- `fix2/zoomed-1366x768.png`（`scrollY=228`）：`head` `82..126`、`qrImg` `155..555`（400×400）、`clock` `181..241`、`now` `243..273`、`counts` `201..261`、`activeCard` `300..648`、`attentionCard` `300..596`；**18/18 遮名學生按鈕完整可見（`clippedChips: 0`、`overflowPx: 0`）**。
+- `fix2/zoomed-1366x650.png`（`scrollY=302`）：`head` `8..52`、`qrImg` `81..481`（400×400）、`clock` `107..167`、`now` `169..199`、`counts` `127..187`、`activeCard` `226..574`、`attentionCard` `226..522`；**18/18 遮名學生按鈕完整可見（`clippedChips: 0`、`overflowPx: 0`）**。
+- 兩張截圖皆已親眼檢視：完整 QR、倒數、現在時間、人數、需要注意、作答中 18 人、`已交卷 14` 與 `點一下縮回` 全數清楚可見、零裁切。
+- 截圖保存至 2027-01-07。

@@ -31,11 +31,12 @@ test(
       Date.now = () => serverNow() + SKEW_MS;
 
       const state = {
-        quizState: mode === 'announced' ? 'announced' : 'open',
+        quizState: mode === 'announced' || mode === 'auto-open-mask' || mode === 'manual-open-mask' ? 'announced' : 'open',
         baseSeconds: 300,
-        opensAt: mode === 'announced' ? BASE_SERVER + 900_000 : 0,
+        opensAt: mode === 'announced' || mode === 'auto-open-mask' || mode === 'manual-open-mask' ? BASE_SERVER + 900_000 : 0,
         deadline: BASE_SERVER + 720_000,
         teacherGets: 0,
+        sittingId: '${SITTING_ID}',
       };
       (window as any).__TEST_STATE__ = state;
       (window as any).__SERVER_NOW__ = serverNow;
@@ -89,8 +90,31 @@ test(
             state.baseSeconds = req.seconds;
             return { ok: true };
           }
+          if (name === 'quizControl' && req.action === 'open') {
+            state.quizState = 'open';
+            state.opensAt = 0;
+            return { ok: true };
+          }
+          if (name === 'quizControl' && req.action === 'end') {
+            state.quizState = 'released';
+            return { ok: true };
+          }
+          if (name === 'quizControl' && req.action === 'withdraw') {
+            state.quizState = 'prepared';
+            state.opensAt = 0;
+            return { ok: true };
+          }
           return { ok: true };
         },
+      };
+      const [activeSittingId, setActiveSittingId] = React.useState('${SITTING_ID}');
+      (window as any).__SWITCH_SITTING__ = (id: string) => {
+        state.sittingId = id;
+        setActiveSittingId(id);
+      };
+      (window as any).__TRIGGER_AUTO_OPEN__ = () => {
+        state.quizState = 'open';
+        state.opensAt = 0;
       };
 
       if (mode === 'rebuild-clock') {
@@ -138,11 +162,20 @@ test(
         createRoot(document.getElementById('root')!).render(
           <main className="zuvio"><ExamCenterSummary api={ecApi} courseId="${COURSE_ID}" notify={() => {}} live={makeupLive} /></main>,
         );
+      } else if (mode === 'scroll-check') {
+        createRoot(document.getElementById('root')!).render(
+          <main className="zuvio" style={{ padding: 16 }}>
+            <div style={{ height: 320 }}>頂部佔位內容</div>
+            <PlatformQuizTeacher api={api} live={live} courseId="${COURSE_ID}" className="合成甲班"
+              sittingId={activeSittingId} reload={() => {}} back={() => {}} report={() => null} />
+            <div style={{ height: 600 }}>底部佔位內容</div>
+          </main>,
+        );
       } else {
         createRoot(document.getElementById('root')!).render(
           <main className="zuvio" style={{ padding: 16 }}>
             <PlatformQuizTeacher api={api} live={live} courseId="${COURSE_ID}" className="合成甲班"
-              sittingId="${SITTING_ID}" reload={() => {}} back={() => {}} report={() => null} />
+              sittingId={activeSittingId} reload={() => {}} back={() => {}} report={() => null} />
           </main>,
         );
       }
@@ -290,6 +323,96 @@ test(
       });
       assert.ok(Math.abs(shownSec - expectedSec) <= 1, `rebuild 延遲 5 秒後校時誤差過大：shown=${shownSec}, expected=${expectedSec}`);
       await ctx3.close();
+
+      // 4. 返修二：候考放大後「自動開放」與「手動開放」兩種，轉換過程逐次 MutationObserver 皆不可露出真名、QR 維持放大、且自動開放不再捲動
+      for (const openMode of ['auto-open-mask', 'manual-open-mask'] as const) {
+        const ctx4 = await browser.newContext({ viewport: { width: 1366, height: 768 } });
+        const p4 = await ctx4.newPage();
+        await p4.goto(baseUrl + '?mode=' + openMode);
+        await p4.locator('[data-quiz-teacher="prepare"]').waitFor({ timeout: 10000 });
+        await p4.getByRole('button', { name: '放大 QR' }).click();
+        await p4.locator('.pq-qr-pane').waitFor();
+        await p4.evaluate(`(() => {
+          window.__LEAKED_REAL_NAMES__ = [];
+          const realNames = ['王小明', '陳小華', '林小美'];
+          const check = () => {
+            const txt = document.querySelector('.pq-teacher')?.textContent || '';
+            for (const n of realNames) {
+              if (txt.includes(n)) window.__LEAKED_REAL_NAMES__.push(n);
+            }
+          };
+          check();
+          const obs = new MutationObserver(check);
+          obs.observe(document.body, { childList: true, subtree: true, characterData: true });
+          window.__STOP_LEAK_OBS__ = () => obs.disconnect();
+        })()`);
+        const scrollAfterZoom = await p4.evaluate(() => window.scrollY);
+        if (openMode === 'manual-open-mask') {
+          p4.once('dialog', (d) => void d.accept());
+          await p4.getByRole('button', { name: /開放作答|提早開放/ }).click();
+        } else {
+          await p4.evaluate(`window.__TRIGGER_AUTO_OPEN__()`);
+          await p4.evaluate(`(() => {
+            let hidden = true;
+            Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden });
+            document.dispatchEvent(new Event('visibilitychange'));
+            window.__SHIFT_DATE_NOW__(65000);
+            hidden = false;
+            document.dispatchEvent(new Event('visibilitychange'));
+          })()`);
+        }
+        await p4.locator('.pq-live').waitFor({ timeout: 10000 });
+        await p4.waitForTimeout(200);
+        const leaked = await p4.evaluate(`(() => { window.__STOP_LEAK_OBS__(); return window.__LEAKED_REAL_NAMES__; })()`);
+        assert.deepEqual(leaked, [], `${openMode} 轉開放過程不可露出真名`);
+        assert.equal(await p4.locator('.pq-qr-pane').count(), 1, `${openMode} 轉開放後 QR 須維持放大`);
+        assert.equal(await p4.locator('.pq-live-mask input[type="checkbox"]').isChecked(), true);
+        assert.equal(await p4.evaluate(() => window.scrollY), scrollAfterZoom, `${openMode} 候考轉開放不可再捲動`);
+        // 縮回後恢復原本未勾遮名
+        await p4.getByRole('button', { name: '縮小 QR' }).click();
+        assert.equal(await p4.locator('.pq-live-mask input[type="checkbox"]').isChecked(), false);
+        await p4.locator('.pq-chip-active', { hasText: '陳小華' }).waitFor();
+        await ctx4.close();
+      }
+
+      // 5. 返修二：換場次與結束測驗時自動縮回
+      const ctx5 = await browser.newContext({ viewport: { width: 1366, height: 768 } });
+      const p5 = await ctx5.newPage();
+      await p5.goto(baseUrl + '?mode=open');
+      await p5.locator('.pq-live').waitFor({ timeout: 10000 });
+      await p5.getByRole('button', { name: '放大 QR' }).click();
+      await p5.locator('.pq-qr-pane').waitFor();
+      await p5.evaluate(`window.__SWITCH_SITTING__('16d0d163-f284-4608-905d-19106c699999')`);
+      await p5.waitForTimeout(150);
+      assert.equal(await p5.locator('.pq-qr-pane').count(), 0, '換場次應自動縮回 QR');
+
+      await p5.getByRole('button', { name: '放大 QR' }).click();
+      await p5.locator('.pq-qr-pane').waitFor();
+      p5.once('dialog', (d) => void d.accept());
+      await p5.getByRole('button', { name: '結束測驗', exact: true }).click();
+      await p5.locator('[data-quiz-teacher="results"]').waitFor({ timeout: 10000 });
+      assert.equal(await p5.locator('.pq-qr-pane').count(), 0, '結束測驗應自動縮回 QR');
+      await ctx5.close();
+
+      // 6. 返修二：放大時自動捲到場次標題列頂端附近（避開更新橫幅），縮回時還原原本捲動位置
+      const ctx6 = await browser.newContext({ viewport: { width: 1366, height: 650 } });
+      const p6 = await ctx6.newPage();
+      await p6.goto(baseUrl + '?mode=scroll-check');
+      await p6.locator('.pq-live').waitFor({ timeout: 10000 });
+      await p6.evaluate(() => window.scrollTo(0, 120));
+      await p6.waitForTimeout(100);
+      const scrollBefore = await p6.evaluate(() => window.scrollY);
+      assert.equal(scrollBefore, 120);
+      await p6.getByRole('button', { name: '放大 QR' }).click();
+      await p6.locator('.pq-qr-pane').waitFor();
+      await p6.waitForTimeout(100);
+      const headTopAfter = await p6.evaluate(() => Math.round(document.querySelector('.pq-live-head')!.getBoundingClientRect().top));
+      assert.ok(headTopAfter >= 0 && headTopAfter <= 24, `放大後標題列應貼近視窗頂端，實際 top=${headTopAfter}`);
+      await p6.getByRole('button', { name: '縮小 QR' }).click();
+      await p6.waitForTimeout(100);
+      const scrollRestored = await p6.evaluate(() => window.scrollY);
+      assert.equal(scrollRestored, scrollBefore, '縮回後應還原原本的捲動位置');
+      await ctx6.close();
     } finally {
       await browser.close();
       server.close();

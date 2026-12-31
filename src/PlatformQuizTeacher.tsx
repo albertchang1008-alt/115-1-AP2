@@ -256,7 +256,13 @@ export function PlatformQuizTeacher({ api, live = quizLive, courseId, className 
   const [extendFor, setExtendFor] = useState<string | null>(null);
   const [masked, setMasked] = useState(false);
   const [showDone, setShowDone] = useState(false);
-  const [qrZoomed, setQrZoomed] = useState(false);
+  const sittingKey = `${courseId}\u0000${sittingId}`;
+  const [qrZoomState, setQrZoomState] = useState<{ key: string; on: boolean }>({ key: sittingKey, on: false });
+  const quizHeaderRef = useRef<HTMLDivElement | null>(null);
+  const liveHeadRef = useRef<HTMLDivElement | null>(null);
+  const savedScrollYRef = useRef<number | null>(null);
+  const pendingScrollRef = useRef(false);
+  const restoreScrollRef = useRef(false);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
   const [selected, setSelected] = useState<string[]>([]);
@@ -312,13 +318,56 @@ export function PlatformQuizTeacher({ api, live = quizLive, courseId, className 
   const stream = useQuizMonitor(live, courseId, sittingId, subscribed);
   const monitor = data && subscribed && stream.monitor && stream.monitor.ctl >= data.monitor.ctl ? stream.monitor : data?.monitor;
   const state = monitor?.state || data?.quiz.state;
-  useEffect(() => { setQrZoomed(false); }, [courseId, sittingId, state]);
+  const qrAllowed = state === 'announced' || state === 'open';
+  const qrZoomed = qrAllowed && qrZoomState.key === sittingKey && qrZoomState.on;
+  const zoomQr = useCallback(() => {
+    savedScrollYRef.current = window.scrollY;
+    pendingScrollRef.current = true;
+    restoreScrollRef.current = false;
+    setQrZoomState({ key: sittingKey, on: true });
+  }, [sittingKey]);
+  const unzoomQr = useCallback(() => {
+    pendingScrollRef.current = false;
+    restoreScrollRef.current = true;
+    setQrZoomState({ key: sittingKey, on: false });
+  }, [sittingKey]);
+  useEffect(() => {
+    if (qrZoomState.key !== sittingKey || !qrAllowed) {
+      pendingScrollRef.current = false;
+      restoreScrollRef.current = false;
+      savedScrollYRef.current = null;
+      if (qrZoomState.key !== sittingKey || qrZoomState.on) {
+        setQrZoomState({ key: sittingKey, on: false });
+      }
+    }
+  }, [sittingKey, qrAllowed, qrZoomState.key, qrZoomState.on]);
+  useEffect(() => {
+    if (qrZoomed && pendingScrollRef.current) {
+      pendingScrollRef.current = false;
+      const targetEl = state === 'open' ? liveHeadRef.current : quizHeaderRef.current;
+      if (targetEl) {
+        const banner = document.querySelector('.platform-update-banner');
+        const bannerBottom = banner ? Math.max(0, banner.getBoundingClientRect().bottom) : 0;
+        const targetTop = targetEl.getBoundingClientRect().top + window.scrollY - bannerBottom - 8;
+        window.scrollTo({ top: Math.max(0, targetTop), behavior: 'auto' });
+      }
+      return;
+    }
+    if (!qrZoomed && restoreScrollRef.current) {
+      restoreScrollRef.current = false;
+      const saved = savedScrollYRef.current;
+      savedScrollYRef.current = null;
+      if (saved !== null) {
+        window.scrollTo({ top: saved, behavior: 'auto' });
+      }
+    }
+  }, [qrZoomed, state]);
   useEffect(() => {
     if (!qrZoomed) return;
-    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') setQrZoomed(false); };
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') unzoomQr(); };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [qrZoomed]);
+  }, [qrZoomed, unzoomQr]);
   useVisibleInterval(() => setNow(readServerClock(clockRef.current)), 1000, state === 'open' || state === 'announced' || state === 'prepared');
   // 預定時間到了就重讀；後端會在讀取時開放。教師電腦時鐘偏快時，每 3 秒再試一次。
   const scheduledAt = state === 'announced' ? data?.quiz.opensAt || 0 : 0;
@@ -398,7 +447,7 @@ export function PlatformQuizTeacher({ api, live = quizLive, courseId, className 
   };
   const clockWarning = clockWarningText(clockSnap);
   return <div className="pq-teacher" data-ui data-quiz-teacher={pre ? 'prepare' : state === 'released' ? 'results' : 'monitor'}>
-    <div className="pq-teacher-actions">
+    <div ref={quizHeaderRef} className="pq-teacher-actions">
       <button type="button" onClick={back}>{returnText}</button>
       {state !== 'open' && <h3>{examTitle}・{sittingLabel}</h3>}
     </div>
@@ -419,7 +468,7 @@ export function PlatformQuizTeacher({ api, live = quizLive, courseId, className 
           </dl>
           {state === 'announced' && !qrZoomed && (
             <div className="pq-live-qr">
-              <InlineQrButton courseId={courseId} sittingId={sittingId} zoomed={false} onToggle={() => setQrZoomed(true)} />
+              <InlineQrButton courseId={courseId} sittingId={sittingId} zoomed={false} onToggle={zoomQr} />
             </div>
           )}
         </div>
@@ -497,7 +546,7 @@ export function PlatformQuizTeacher({ api, live = quizLive, courseId, className 
       </section>
       {state === 'announced' && qrZoomed && (
         <aside className="pq-qr-pane" aria-label="掃描進入小考">
-          <InlineQrButton courseId={courseId} sittingId={sittingId} zoomed onToggle={() => setQrZoomed(false)} />
+          <InlineQrButton courseId={courseId} sittingId={sittingId} zoomed onToggle={unzoomQr} />
         </aside>
       )}
     </div>}
@@ -516,7 +565,7 @@ export function PlatformQuizTeacher({ api, live = quizLive, courseId, className 
       const remaining = quizDuration(remainingSeconds);
       const attention = pendingRows.length + awayRows.length + repeatRows.length;
       return <section className="pq-live" data-quiz-live>
-        <div className="pq-live-head">
+        <div ref={liveHeadRef} className="pq-live-head">
           <h3>{examTitle}・{sittingLabel}</h3>
           <span className="pq-live-pill">{resolvedClass}</span>
           <span className="pq-live-pill">{monitor.round ? '補考第 ' + monitor.round + ' 輪' : '開放中'}</span>
@@ -568,7 +617,7 @@ export function PlatformQuizTeacher({ api, live = quizLive, courseId, className 
               </div>
               {!qrZoomed && (
                 <div className="pq-live-qr">
-                  <InlineQrButton courseId={courseId} sittingId={sittingId} zoomed={false} onToggle={() => setQrZoomed(true)} />
+                  <InlineQrButton courseId={courseId} sittingId={sittingId} zoomed={false} onToggle={zoomQr} />
                 </div>
               )}
             </div>
@@ -621,7 +670,7 @@ export function PlatformQuizTeacher({ api, live = quizLive, courseId, className 
           </div>
           {qrZoomed && (
             <aside className="pq-qr-pane" aria-label="掃描進入小考">
-              <InlineQrButton courseId={courseId} sittingId={sittingId} zoomed onToggle={() => setQrZoomed(false)} />
+              <InlineQrButton courseId={courseId} sittingId={sittingId} zoomed onToggle={unzoomQr} />
             </aside>
           )}
         </div>
