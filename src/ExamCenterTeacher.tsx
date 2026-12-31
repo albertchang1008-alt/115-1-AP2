@@ -61,13 +61,15 @@ export function ExamCenterSummary({ api, courseId, notify, live = quizLive, pres
     setLoading(true);
     setError('');
     try {
-      let res = await api.call<SummaryResponse>(rebuild ? 'examCenterRebuild' : 'examCenterSummary', { courseId, classId });
-      const summaryServerAt = !rebuild ? res.serverAt : undefined;
-      if (!rebuild && (!res.summary.updatedAt || !res.summary.students)) res = await api.call<SummaryResponse>('examCenterRebuild', { courseId, classId });
-      setClockSnap((old) => {
-        if (rebuild && res.serverAt === undefined) return old;
-        return captureServerClock(res.serverAt ?? summaryServerAt);
-      });
+      const first = await api.call<SummaryResponse>(rebuild ? 'examCenterRebuild' : 'examCenterSummary', { courseId, classId });
+      if (!rebuild || first.serverAt !== undefined) {
+        setClockSnap(captureServerClock(first.serverAt));
+      }
+      let res = first;
+      if (!rebuild && (!first.summary.updatedAt || !first.summary.students)) {
+        res = await api.call<SummaryResponse>('examCenterRebuild', { courseId, classId });
+        if (res.serverAt !== undefined) setClockSnap(captureServerClock(res.serverAt));
+      }
       setData(res);
       if (!keepPicked) setPicked(new Set());
     } catch (e) {

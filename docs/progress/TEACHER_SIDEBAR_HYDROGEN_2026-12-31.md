@@ -1,19 +1,18 @@
-# 教師端側欄收合與色系／字級移位報告（2026-12-31，Hydrogen）
+# 教師端側欄收合與色系／字級移位報告（2026-12-31，Hydrogen／Helium 返修）
 
 ## 給 Claude 的摘要
-- 分支與基準：`feature/teacher-sidebar`（worktree `.worktrees/teacher-sidebar`），第一段 `954c8938`（Claude 已審過），本次接續完成補充任務 A／B／C／D。
-- 上線順序提醒：**須先部署 `quizTeacherGet`、`examCenterSummary` 兩支函式，再發布網站**（舊後端缺 `serverAt` 時前端亦安全相容，沿用本機時間不報錯不提示）。
-- 改動檔案（本段新增）：`src/serverClock.ts`、`src/platformQuizApi.ts`、`src/PlatformQuizTeacher.tsx`、`src/ExamCenterTeacher.tsx`、`src/platform-quiz.css`、`src/style.css`、`functions/src/platformQuiz.ts`、`functions/src/examCenter.ts`、`functions/tests/exam-center.test.cjs`、`tests/preview.test.ts`、`tests/server-clock.test.ts`、`tests/teacher-sidebar-browser.test.ts`。未改 rules、indexes、資料結構、點名與學生計時、版號。
-- 檢查結果：`npm run check` 全過 — 後端建置 113 函式、`npm test` 524/524 PASS、`npm run build` PASS（3.97s）、`functions` 220/220 PASS、`readability:check` 17/17 PASS（4864 screens、0 issues）；`quiz:emulator` 與 `quiz:auto-open` 皆 PASS。
-- 補充驗證：A 時鐘快／慢 2 分皆 0 秒誤差且提示正確（QR 投影不提示）、差 10 秒與無 `serverAt` 不提示、中途調回本機時間不跳動、隱藏 65 秒重呼 1 次；B QR 投影 20/20 視窗完整無捲動；C 學生首頁 4 組 `changes: {}`；D 夜間 `.metric` 對比 8.52–12.80:1、切換兩次保留編輯與捲動且重整還原。
-- 截圖：第一段 38 張＋補充 34 張（student-diff 8＋qr-matrix 20＋clock 3＋metrics 3），全假資料，存至 2027-01-07。
-- 偏離／做不到／未驗：未在實體教室電腦睡眠喚醒、真實手機掃 QR 或實體投影機實測；`platform-quiz.css` 已修畢 `.pq-qr-overlay`，`metric` 夜間白卡已修畢。
+- 分支與接續：`feature/teacher-sidebar`（worktree `.worktrees/teacher-sidebar`），接續 `954c8938`（第一段）與 `51e60c37`（補充任務），本次由 Helium 完成 11:36 教師定案返修 A–F。
+- 上線順序提醒：**須先部署 `quizTeacherGet`、`examCenterSummary` 兩支函式，再發布網站**（後端在本次返修未再更動）。
+- 返修改動檔案：`src/PlatformQuizTeacher.tsx`、`src/ExamCenterTeacher.tsx`、`src/platform-quiz.css`、`tests/platform-quiz-routes.test.ts`、`tests/platform-quiz-inline-qr.test.ts`（新增）、`scripts/platform-quiz-browser.mjs`。未動後端、學生端、點名、版號。
+- 檢查結果：`npm run check` 全過 — 後端建置 113 函式、`npm test` **525/525 PASS**、`npm run build` PASS（3.93s）、`functions` **220/220 PASS**、`readability:check` **17/17 PASS**（4864 screens、0 issues）；`platform-quiz-browser.mjs` **57/57 PASS**、`quiz:emulator` **PASS**。
+- QR 解碼與截圖：20 張完整教師頁截圖（含收合側欄與頂端列、34 人假資料），存於 `課程平台-驗收證據/2026-12-31/teacher-sidebar/helium-fix/`（保存至 2027-01-07）；OpenCV 解碼 10 張放大 QR，**10/10 與學生連結完全相符**。
+- 誠實說明差異／未驗：①`1366×768` 放大 QR 時，實機保留既有「試務中心」標題、分頁列與返回鈕（佔上方約 280px），故 `scrollH=996`（需略捲才能看到最底列 3 顆學生名、`已交卷 14` 與 `點一下縮回`）；`1920×1080` 可完整一屏（`6×3`）。②未在真實手機掃 QR、實體投影機與真實睡眠喚醒環境實測。
 - 建議 Claude 抽查 5 項：
-  1. `src/serverClock.ts`、`PlatformQuizTeacher.tsx`、`ExamCenterTeacher.tsx` 的單調時鐘推算、隱藏 60 秒重校與誤差提示位置。
-  2. `functions/src/platformQuiz.ts`、`functions/src/examCenter.ts` 只補 `serverAt: Date.now()` 未增 Firestore 讀寫。
-  3. `src/platform-quiz.css` `.pq-qr-overlay` 樣式與 `qr-1146x575-xlarge-open.png`、`qr-390x844-xlarge-open.png`。
-  4. `src/style.css` 學生首頁作用域還原與夜間 `.metric` 修正（`theme-night-metrics-expanded.png`）。
-  5. `tests/server-clock.test.ts`、`tests/teacher-sidebar-browser.test.ts` 與 `functions/tests/exam-center.test.cjs` 斷言。
+  1. `src/PlatformQuizTeacher.tsx`：`InlineQrButton`（4 格留白）、`effectiveMasked` 自動遮名、`preserveEdits` 背景重讀保護、`useEffect` 切換場次／狀態重設放大。
+  2. `src/ExamCenterTeacher.tsx`：`examCenterSummary` 回傳當下立即擷取 `serverAt`（不等 `examCenterRebuild`）。
+  3. `src/platform-quiz.css`：移除 `.pq-qr-overlay`、新增 `.zuvio:has(.pq-live)` 展開全寬與 `≤1023px` 單列排版、純白 QR 底色覆寫。
+  4. `tests/platform-quiz-inline-qr.test.ts`、`tests/platform-quiz-routes.test.ts`、`scripts/platform-quiz-browser.mjs`。
+  5. `helium-fix/1366x768-default-open-normal.png`、`helium-fix/1366x768-default-open-zoomed.png`、`helium-fix/1920x1080-default-open-zoomed.png` 與 `pq-browser/teacher-qr-1920.png`。
 
 ## 一、實作內容
 
@@ -116,3 +115,39 @@
 - `npm run quiz:auto-open`：exit 0 PASS。
 - macOS／個人路徑自查（含新增與修改檔）：`CLEAN`（0 命中）。
 - 截圖總計保存至 2027-01-07（`/Users/HHC/Documents/ChatGPT/課程平台-驗收證據/2026-12-31/teacher-sidebar/`）。
+
+## 六、返修（2026-12-31 11:36 教師定案版，Helium）
+
+### 實作項目（A–F）
+- **A. QR 原地放大（開放中）**：移除〔放大 QR〕獨立按鈕，改由 `InlineQrButton` 將 100px QR 本身做成按鈕（`aria-expanded`、「放大 QR／縮小 QR」），下方小字「點一下放大／點一下縮回」。放大後移至右側獨立欄 `.pq-qr-pane`，左側保留剩餘時間、進度、需要注意與作答中。尺寸採 `clamp(400px, 52vh, 640px)`（1366×768 為 **400px**，1920×1080 為 **562px**）；`≤1023px` 時 QR 自成一列、寬度不超出畫面（390×844 為 328px）。四周留白由 3 格改為 **4 格**（`qr.createDataURL(scale, scale * 4)`，放大用 `scale=10`）。離開該場或 `state` 改變時重設回平常，不存 localStorage。
+- **B. 候考（已公告、未開放）**：移除〔投影 QR〕，改放同款 `InlineQrButton`（待公告 `prepared` 時仍不顯示）；自動開放時間、倒數、作答時長與〔複製學生連結〕皆保留。
+- **C. 放大時自動遮名**：以 `const effectiveMasked = masked || qrZoomed;` 衍生控制所有 `displayName(id)`（含候考應考名冊、需要注意、作答中、已交卷與個別延長面板）。放大期間〔遮名〕核取方塊勾選且停用並註明「（QR 放大時自動）」；候考同步顯示「遮名（QR 放大時自動）」；縮回後還原教師原本的勾選狀態。
+- **D. 現在時間**：開放中在倒數下方顯示 `現在 HH:mm:ss`（台灣時間 24 小時制、`aria-live="off"`、字級 18px 小於倒數 60px），候考於資訊格顯示 `現在 HH:mm:ss`（`aria-live="off"`），兩者皆吃既有的伺服器校正時間每秒更新。
+- **E. 移除舊投影畫面**：刪除 `QrOverlay` 元件、`bigQr` 狀態與所有 `.pq-qr-overlay` 樣式；更新 `tests/platform-quiz-routes.test.ts` 與 `scripts/platform-quiz-browser.mjs` 改驗原地放大、自動遮名、`aria-expanded` 與 `Escape` 縮回。
+- **F. 兩項錯誤修正**：
+  1. `PlatformQuizTeacher.tsx`：`read(preserveEdits = false)` 透過 `lastServerRef` 比對前一次伺服器值；隱藏 60 秒回來校時與到點重讀（`due`）傳 `true`，**不覆蓋未儲存的限時或開放時間**；無未儲存編輯時正常更新；教師按儲存／公告／開放等動作維持 `read(false)`。
+  2. `ExamCenterTeacher.tsx`：`load()` 在 `examCenterSummary` 回傳當下立即 `captureServerClock(first.serverAt)`，不再等到 `examCenterRebuild` 跑完才擷取。
+
+### 與對照圖並排比對（`1366×768`，左欄收起，34 人假資料）
+- `1366x768-default-open-normal.png` vs `mockup/A_平常.png`：
+  - **一致**：左欄收合 64px、頂端列色系／字級、上方狀態卡右側 100px QR＋「點一下放大」、倒數下方 `現在 HH:mm:ss`、`需要注意` 與 `作答中 18`（8 欄 × 3 列）。
+  - **實機多出的既有元素**：保留「試務中心」標題、五個分頁鈕、「← 示範甲班的小考」返回鈕、頂端列〔預覽前台〕與「已登入」、〔關閉監看〕〔重新整理〕、`全部切出紀錄`、`點名字可個別延長`。
+- `1366x768-default-open-zoomed.png` vs `mockup/C_點QR放大_400px.png`：
+  - **一致**：右側獨立白框 400×400px QR＋「點一下縮回」、自動勾選 `遮名（QR 放大時自動）`、全部姓名遮為 `王O明`、左側剩餘時間與進度條並排。
+  - **差異與誠實說明**：①因實機保留外層「試務中心」標題＋分頁列＋返回鈕（約 280px），`1366×768` 放大時總高度 `scrollH=996px`（需略向下捲才能看到最底列 3 顆學生名、`已交卷 14` 列與「點一下縮回」）；`1920×1080` 下整頁 `1140px`，左欄為 `6×3` 與對照圖幾乎相同。②`1366×768` 左欄 `作答中 18` 為 `5 欄 × 4 列`（示意圖無外層 padding 為 `6×3`）。③`54` 人示範 `pq-browser/teacher-qr-1920.png` 中，5 字合成名 `合OOO4` 在 `170–210px` 寬的 `需要注意` 欄會折 2 行（一般 3 字中文名如 `王O明` 不折行）。
+
+### QR 解碼與驗證結果
+- OpenCV `cv2.QRCodeDetector` 解碼 10 張放大 QR 截圖（`1920×1080`、`1366×768` 預設／特大、`1146×575`、`390×844` × 候考／開放中）：**10/10 皆與學生連結完全相符**（`helium-fix/helium-metrics.json`）。
+- 全部 20 張截圖零水平溢出。
+- `tests/platform-quiz-inline-qr.test.ts`：**PASS**（點擊／Enter／Esc 放大縮回、400px／562px 尺寸下限、自動遮名含個別延長與候考名冊、未勾與已勾兩種還原、電腦快 2 分鐘仍顯示正確台灣時間、`aria-live="off"`、隱藏 65 秒後重呼校時且保留未儲存限時與開放時間、儲存後照現況更新、`examCenterRebuild` 延遲 5 秒時校時誤差 ≤1 秒）。
+- `tests/platform-quiz-routes.test.ts`：**PASS**。
+- `scripts/platform-quiz-browser.mjs`：**57/57 measuredScreens PASS**、`problems: []`。
+- `npm run quiz:emulator`：**exit 0 PASS**。
+- `npm run check`（`CHROME_PATH`）：exit 0 — 後端建置 113 函式、`npm test` **525/525 PASS**、`npm run build` PASS（3.93s）、`functions` **220/220 PASS**、`readability:check` **17/17 PASS**（4864 screens、0 issues）。
+- macOS／個人路徑自查：`CLEAN`（0 命中）。
+
+### 自修清單（返修期間）
+1. `src/zuvio-exams.css` 原設 `.zuvio { max-width: 1100px; }`，使寬螢幕放大 QR 時右側出現大塊空白且左欄被擠成 2 欄；於 `src/platform-quiz.css` 補 `.zuvio:has(.pq-live), .zuvio:has(.pq-pre-body.qr-zoomed) { max-width: none; }` 恢復完整寬度。
+2. 放大 QR 時 `.pq-live-progress` 原保留空第 3 欄，造成進度條折到計數上方；改設 `grid-template-columns: minmax(150px, auto) minmax(0, 1fr);` 維持並排。
+3. 晴空粉主題的 `button:not(.primary):hover` 會把 QR 按鈕底色染粉；補 `.zuvio button.pq-qr-tile, .zuvio button.pq-qr-tile:hover { background: #fff; }` 確保留白恆為純白。
+4. 緊湊 `.pq-live-head` 間距與字級，使 `1366×768` 預設放大時整列不換行。
