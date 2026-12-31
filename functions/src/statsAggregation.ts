@@ -1,6 +1,5 @@
 import { HttpsError } from 'firebase-functions/v2/https';
 import { onCall } from './callable';
-import { onSchedule } from 'firebase-functions/v2/scheduler';
 import { FieldPath, type Firestore } from 'firebase-admin/firestore';
 import {
   forClass,
@@ -277,41 +276,5 @@ export function createAggregationHandlers(
       nextCursor: cursor + done.length < tasks.length ? cursor + done.length : null,
     };
   });
-  const dailyStats = onSchedule(
-    { ...options, timeoutSeconds: 540, schedule: '10 3 * * *', timeZone: 'Asia/Taipei' },
-    async () => {
-      const deadline = Date.now() + 480000,
-        courses = await readPages(() => db.collection('courses'), 500);
-      const results: any[] = [];
-      for (const doc of courses) {
-        const c = doc.data();
-        if (c.archived || !c.published) continue;
-        for (const cl of c.published.classIds || []) {
-          if (isTestClass(cl)) continue;
-          const job = db.doc(`courses/${doc.id}/jobs/stats_${encodeURIComponent(cl)}`);
-          if (Date.now() >= deadline) {
-            await job.set({
-              updatedAt: Date.now(),
-              pending: true,
-              error: '執行時間不足，等待下輪／教師立即更新',
-            });
-            continue;
-          }
-          try {
-            const roster = await statsRoster(db, rosterQuery, doc.id, c, cl, true),
-              date = taipeiDay(dayStart(taipeiDay(Date.now())) - 86400000);
-            await writeUsageDay(db, doc.id, cl, forClass(c.published, cl), roster.students, date);
-            await buildCompletion(db, doc.id, c, cl, rosterQuery);
-            await job.set({ updatedAt: Date.now(), date, pending: false, error: '' });
-            results.push({ courseId: doc.id, classId: cl, ok: true });
-          } catch (e) {
-            await job.set({ updatedAt: Date.now(), pending: true, error: String(e) });
-            results.push({ courseId: doc.id, classId: cl, ok: false });
-          }
-        }
-      }
-      console.log('dailyStats', JSON.stringify(results));
-    },
-  );
-  return { getCompletionDaily, rebuildStats, dailyStats };
+  return { getCompletionDaily, rebuildStats };
 }

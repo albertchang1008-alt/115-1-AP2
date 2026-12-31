@@ -1674,7 +1674,7 @@ export const { recordPlatformOpen, getClassPlatformUsage, getStudentPlatformUsag
   db, (req, courseId, teacher, cached) => access(req, courseId, teacher, cached ? learningAccessCache : undefined), rosterQuery, options,
 );
 
-export const { getCompletionDaily, rebuildStats, dailyStats } = createAggregationHandlers(db, access, rosterQuery, options);
+export const { getCompletionDaily, rebuildStats } = createAggregationHandlers(db, access, rosterQuery, options);
 
 const classroomAccess = (req: any, courseId: string, teacherOnly = false) =>
   access(req, courseId, teacherOnly, learningAccessCache, true);

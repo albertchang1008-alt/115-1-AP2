@@ -148,15 +148,10 @@ const summary = await h.getCompletionSummary.run(req());
 assert.equal(summary.source, 'completionBoard');
 assert.equal(summary.enabledStudents, 1);
 const { taipeiDay } = require('../functions/lib/shared/usageStats.js');
-await h.dailyStats.run({ scheduleTime: new Date().toISOString() });
-const date = taipeiDay(Date.now() - 86400000),
-  ref = db.doc(`courses/${cid}/usageDaily/A_${date.replaceAll('-', '')}`),
-  one = (await ref.get()).data();
-await h.dailyStats.run({ scheduleTime: new Date().toISOString() });
-const two = (await ref.get()).data();
-delete one.generatedAt;
-delete two.generatedAt;
-assert.deepEqual(one, two);
+// 03:10 排程已移除：只有教師執行「補算」才會寫每日資料。
+assert.equal(h.dailyStats, undefined);
+const date = taipeiDay(Date.now() - 86400000);
+assert.equal((await db.doc(`courses/${cid}/usageDaily/A_${date.replaceAll('-', '')}`).get()).exists, true);
 await db
   .doc(`courses/${cid}/research/r`)
   .set({
