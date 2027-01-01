@@ -8,6 +8,7 @@ import { joinScene, splitScene } from '../../shared/scene';
 import { readBankQuestions } from './bankReader';
 import { safeCode } from '../../shared/model';
 import { quizSittingId, resultVisible, type QuizControl } from '../../shared/platformQuiz';
+import { PRESENCE_STUDENT_MESSAGES, presenceStudentBlock } from '../../shared/quizPresence';
 import type { ZExamView } from '../../shared/zuvio';
 import { importUnitTitle } from '../../shared/examImport';
 import type { ClassSummary } from '../../shared/examCenter';
@@ -115,11 +116,24 @@ export function createPrescriptionHandlers(db: Firestore, access: CallAccess, op
     return { order: new Map(units.map((u, i) => [u.id, i])), title: new Map(units.map((u) => [u.id, u.title || u.id])) };
   };
 
-  /** 是否看得到本場結果（與 quizGet 同一判斷）。 */
+  /** 是否看得到本場結果（與 quizGet 同一判斷，含考完簽到／不在場規則）。 */
   async function visibility(courseId: string, c: any, quiz: QuizControl, sittingId: string, session: Session, uid: string) {
     const moodEnabled = c.features?.zuvioMood === true;
     const moodRecorded = moodEnabled && session.moodRequired ? (await moodRef(courseId, quiz, sittingId, uid).get()).exists : false;
-    return resultVisible(quiz, session, { moodEnabled, moodRecorded, now: Date.now() });
+    return resultVisible(quiz, session, {
+      moodEnabled, moodRecorded, attendanceEnabled: c.features?.attendance === true, studentId: session.studentId, now: Date.now(),
+    });
+  }
+
+  /** 已開立的處方若後來變成待確認或被教師標〔不在場〕，一樣不可回傳分數、錯題數或詳解（即使點名功能關閉，不在場仍阻擋）。 */
+  async function assertPresenceAllowed(courseId: string, c: any, d: RxDoc) {
+    if (d.round !== 0) return;
+    const quiz = (await quizRef(courseId, d.sittingId).get()).data() as QuizControl | undefined;
+    const block = presenceStudentBlock(quiz?.presence, d.round, d.studentId, {
+      attendanceEnabled: c.features?.attendance === true,
+      now: Date.now(),
+    });
+    if (block) reject(PRESENCE_STUDENT_MESSAGES[block]);
   }
 
   async function buildDoc(courseId: string, c: any, sittingId: string, quiz: QuizControl, session: Session, paper: Paper): Promise<RxDoc | null> {
@@ -179,14 +193,18 @@ export function createPrescriptionHandlers(db: Firestore, access: CallAccess, op
     const { courseId, sittingId } = ids(req.data);
     const { p, c } = await authenticate(req, courseId);
     const own = await ownDoc(p, courseId, sittingId);
-    if (own.d) return { prescription: studentView(own.d) };
+    if (own.d) {
+      await assertPresenceAllowed(courseId, c, own.d);
+      return { prescription: studentView(own.d) };
+    }
     const ref = quizRef(courseId, sittingId);
     const quiz = (await ref.get()).data() as QuizControl | undefined;
     if (!quiz) reject('找不到小考', 'not-found');
     if (p.classId !== quiz.classId) reject('此小考不屬於你目前的班級', 'permission-denied');
     const session = (await ref.collection('sessions').doc(p.studentId).get()).data() as Session | undefined;
     if (!session || session.uid !== p.uid || session.studentId !== p.studentId || session.classId !== quiz.classId) reject('你沒有這場小考的作答紀錄', 'permission-denied');
-    if (!(await visibility(courseId, c, quiz, sittingId, session, p.uid)).visible) reject('老師結算後才會開立錯題處方籤');
+    const vis = await visibility(courseId, c, quiz, sittingId, session, p.uid);
+    if (!vis.visible) reject(vis.presenceBlock ? PRESENCE_STUDENT_MESSAGES[vis.presenceBlock] : '老師結算後才會開立錯題處方籤');
     const paper = (await ref.collection('private').doc('paper').get()).data() as Paper | undefined;
     if (!paper) reject('考卷資料不完整，請告訴老師');
     const doc = await buildDoc(courseId, c, sittingId, quiz, session, paper);
@@ -210,15 +228,33 @@ export function createPrescriptionHandlers(db: Firestore, access: CallAccess, op
   };
   const limitOf = (v: any) => (v === undefined ? 10 : Number.isSafeInteger(v) && v >= 1 && v <= RX_LIST_LIMIT ? v as number : reject(`每頁筆數需為 1～${RX_LIST_LIMIT}`, 'invalid-argument'));
 
-  async function openedPage(courseId: string, p: any, cursor: Cursor | undefined, limit: number) {
+  async function openedPage(courseId: string, c: any, p: any, cursor: Cursor | undefined, limit: number) {
     let q = db.collection(`courses/${courseId}/prescriptions`).where('uid', '==', p.uid)
       .orderBy('openedAt', 'desc').orderBy(FieldPath.documentId(), 'desc');
     if (cursor) q = q.startAfter(cursor.at, cursor.id);
     const snap = await q.limit(limit).get();
-    const items = snap.docs.map((doc) => {
-      const d = doc.data() as RxDoc;
-      return { sittingId: d.sittingId, title: d.title, label: d.label, openedAt: d.openedAt, wrongCount: d.wrongCount, status: d.status, submittedAt: d.submissions?.at(-1) || 0 };
-    });
+    const rawDocs = snap.docs.map((doc) => doc.data() as RxDoc);
+    let visibleDocs = rawDocs;
+    if (rawDocs.length) {
+      const round0 = rawDocs.filter((d) => d.round === 0);
+      if (round0.length) {
+        const attendanceEnabled = c.features?.attendance === true;
+        const qSnaps = await db.getAll(...round0.map((d) => quizRef(courseId, d.sittingId)));
+        const blocked = new Set<string>();
+        const now = Date.now();
+        qSnaps.forEach((s, i) => {
+          const quiz = s.data() as QuizControl | undefined;
+          const d = round0[i];
+          if (presenceStudentBlock(quiz?.presence, d.round, d.studentId, { attendanceEnabled, now })) {
+            blocked.add(d.sittingId);
+          }
+        });
+        visibleDocs = rawDocs.filter((d) => !(d.round === 0 && blocked.has(d.sittingId)));
+      }
+    }
+    const items = visibleDocs.map((d) => ({
+      sittingId: d.sittingId, title: d.title, label: d.label, openedAt: d.openedAt, wrongCount: d.wrongCount, status: d.status, submittedAt: d.submissions?.at(-1) || 0,
+    }));
     const last = snap.docs.at(-1);
     return { items, next: snap.docs.length === limit && last ? { at: (last.data() as RxDoc).openedAt, id: last.id } : null };
   }
@@ -271,7 +307,7 @@ export function createPrescriptionHandlers(db: Firestore, access: CallAccess, op
     const { p, c } = await authenticate(req, courseId);
     if (!studentKey(p.studentId)) reject('帳號資料不完整', 'permission-denied');
     const out: { opened?: unknown[]; candidates?: unknown[]; next: { opened?: Cursor | null; candidates?: Cursor | null } } = { next: {} };
-    if (kind !== 'candidates') { const r = await openedPage(courseId, p, cursor, limit); out.opened = r.items; out.next.opened = r.next; }
+    if (kind !== 'candidates') { const r = await openedPage(courseId, c, p, cursor, limit); out.opened = r.items; out.next.opened = r.next; }
     if (kind !== 'opened') { const r = await candidatePage(courseId, c, p, cursor, limit); out.candidates = r.items; out.next.candidates = r.next; }
     return out;
   });
@@ -290,21 +326,30 @@ export function createPrescriptionHandlers(db: Firestore, access: CallAccess, op
       if (d.classId !== quiz.classId || d.sittingId !== sittingId || d.studentId !== studentId) reject('處方與場次不符', 'permission-denied');
       return { prescription: teacherView(d) };
     }
-    const { p } = await authenticate(req, courseId);
+    const { p, c } = await authenticate(req, courseId);
     const { d } = await ownDoc(p, courseId, sittingId);
     if (!d) reject('尚未開立處方籤', 'not-found');
+    await assertPresenceAllowed(courseId, c, d);
     return { prescription: studentView(d) };
   });
 
   const prescriptionCopied = onCall('prescriptionCopied', { ...options, ...studentBurstOptions }, async (req) => {
     const { courseId, sittingId } = ids(req.data);
-    const { p } = await authenticate(req, courseId);
+    const { p, c } = await authenticate(req, courseId);
     if (!studentKey(p.studentId)) reject('帳號資料不完整', 'permission-denied');
     const ref = rxRef(courseId, sittingId, p.studentId);
     return db.runTransaction(async (tx) => {
       const d = (await tx.get(ref)).data() as RxDoc | undefined;
       if (!d) reject('尚未開立處方籤', 'not-found');
       if (d.uid !== p.uid) reject('這不是你的處方籤', 'permission-denied');
+      if (d.round === 0) {
+        const quiz = (await tx.get(quizRef(courseId, sittingId))).data() as QuizControl | undefined;
+        const block = presenceStudentBlock(quiz?.presence, d.round, d.studentId, {
+          attendanceEnabled: c.features?.attendance === true,
+          now: Date.now(),
+        });
+        if (block) reject(PRESENCE_STUDENT_MESSAGES[block]);
+      }
       const opts = validOptions(req.data?.options, d.plan.type);
       if (!opts) reject('選項格式錯誤', 'invalid-argument');
       if (d.plan.tooLong) reject('這份處方內容太長，請告訴老師');
@@ -316,7 +361,7 @@ export function createPrescriptionHandlers(db: Firestore, access: CallAccess, op
 
   const prescriptionSubmit = onCall('prescriptionSubmit', { ...options, ...studentBurstOptions }, async (req) => {
     const { courseId, sittingId } = ids(req.data);
-    const { p } = await authenticate(req, courseId);
+    const { p, c } = await authenticate(req, courseId);
     const handout = typeof req.data?.handout === 'string' ? req.data.handout.replace(/\r\n?/g, '\n').trim() : '';
     const cause = typeof req.data?.cause === 'string' ? req.data.cause.replace(/\r\n?/g, '\n').trim() : '';
     const requestId = req.data?.requestId;
@@ -330,6 +375,14 @@ export function createPrescriptionHandlers(db: Firestore, access: CallAccess, op
       const d = (await tx.get(ref)).data() as RxDoc | undefined;
       if (!d) reject('尚未開立處方籤', 'not-found');
       if (d.uid !== p.uid) reject('這不是你的處方籤', 'permission-denied');
+      if (d.round === 0) {
+        const quiz = (await tx.get(quizRef(courseId, sittingId))).data() as QuizControl | undefined;
+        const block = presenceStudentBlock(quiz?.presence, d.round, d.studentId, {
+          attendanceEnabled: c.features?.attendance === true,
+          now: Date.now(),
+        });
+        if (block) reject(PRESENCE_STUDENT_MESSAGES[block]);
+      }
       // 重送（含 A→B→A 的延遲 A）：不改內容，回目前版本讓前端改顯示最新講義。
       if (d.lastRequestId === requestId || (d.submitIds || []).includes(requestId))
         return { duplicate: true, submissions: d.submissions || [], submitCount: submitCountOf(d), handout: d.handout || '', cause: d.cause || '' };

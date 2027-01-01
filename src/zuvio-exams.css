@@ -1,7 +1,7 @@
 .zuvio { max-width: 1100px; }
 .zuvio .z-badge { background: #fff4e0; color: #8a4b00; border-radius: 999px; padding: 2px 12px; font-size: 14px; margin-left: 12px; }
-.zuvio .z-tabs { display: flex; gap: 8px; margin: 12px 0; }
-.zuvio .z-tabs button { padding: 8px 18px; border-radius: 8px; border: 1px solid #cfd5dd; background: #fff; cursor: pointer; font: inherit; }
+.zuvio .z-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+.zuvio .z-tabs button { padding: 8px 18px; border-radius: 8px; border: 1px solid #cfd5dd; background: #fff; cursor: pointer; font: inherit; white-space: nowrap; flex-shrink: 0; }
 .zuvio .z-tabs button.active { background: #e8f0fb; border-color: #1a5fb4; color: #0d3f7a; font-weight: 600; }
 .zuvio .z-card { background: #fff; border: 1px solid #e1e5ea; border-radius: 12px; padding: 14px 18px; margin-bottom: 14px; }
 .zuvio .z-card h3 { margin: 0 0 8px; font-size: 18px; }

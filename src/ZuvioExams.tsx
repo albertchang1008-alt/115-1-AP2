@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { allocate, drawItems, optionOrderFor, parseZuvioMatrix, type ZPoolEntry, type ZExamView, type ZItem } from '../shared/zuvio';
 import { fakeZuvioExport } from '../shared/zuvioSample';
 import { readXlsxFirstSheetMatrix } from './pptImportFiles';
@@ -16,6 +16,8 @@ import { ExamPaperPreview } from './ExamPaperPreview';
 import { cachedImages } from './SceneBox';
 import { isImportUnit } from '../shared/examImport';
 import { ExamCenterExport, ExamCenterSummary } from './ExamCenterTeacher';
+import { captureServerClock, readServerClock, shouldResyncAfterHidden, type ServerClockSnapshot } from './serverClock';
+import { useVisibleInterval } from './useVisibleInterval';
 
 type Tab = 'classes' | 'make' | 'exams' | 'report' | 'summary' | 'export';
 const uuid = () => (crypto as any).randomUUID?.() || 'x' + Math.random().toString(16).slice(2);
@@ -33,21 +35,23 @@ function download(name: string, text: string) {
 const fileName = (t: string) => t.replace(/[\\/:*?"<>|]/g, '_') + '.csv';
 
 /** 後台分頁入口：預覽模式用示範資料，正式模式走教師限定 callable；api 物件只建一次 */
-export function ZuvioTab({ api, courseId, notify, moodEnabled = true, classDirectory, prescriptionEnabled = false }: {
-  api: API; courseId: string; notify: (m: string) => void; moodEnabled?: boolean; prescriptionEnabled?: boolean;
+export function ZuvioTab({ api, courseId, courseTitle, classNames, notify, moodEnabled = true, attendanceEnabled = false, classDirectory, prescriptionEnabled = false }: {
+  api: API; courseId: string; courseTitle?: string; classNames?: Record<string, string>; notify: (m: string) => void; moodEnabled?: boolean; attendanceEnabled?: boolean; prescriptionEnabled?: boolean;
   classDirectory?: ReturnType<typeof quizClassDirectory>;
 }) {
   const z = useMemo(() => (api.preview ? sampleZuvioApi(SAMPLE_POOL) : cloudZuvioApi(api, courseId)), [api, courseId]);
   const directory = useMemo(() => classDirectory ?? quizClassDirectory(api, courseId), [api, courseId, classDirectory]);
-  return <ZuvioExams api={z} notify={notify} moodEnabled={moodEnabled} platform={!api.preview ? { api, courseId, directory, prescriptionEnabled } : undefined} />;
+  return <ZuvioExams api={z} notify={notify} moodEnabled={moodEnabled} platform={!api.preview ? { api, courseId, courseTitle, classNames, attendanceEnabled, directory, prescriptionEnabled } : undefined} />;
 }
 
 export default function ZuvioExams({ api, notify = () => {}, moodEnabled = true, platform }: {
   api: ZuvioApi; notify?: (m: string) => void; moodEnabled?: boolean;
-  platform?: { api: API; courseId: string; directory: ReturnType<typeof quizClassDirectory>; prescriptionEnabled?: boolean };
+  platform?: { api: API; courseId: string; courseTitle?: string; classNames?: Record<string, string>; attendanceEnabled?: boolean; directory: ReturnType<typeof quizClassDirectory>; prescriptionEnabled?: boolean };
 }) {
   const directory = platform?.directory;
-  type ActiveSitting = { sittingId: string; examId?: string; classId?: string; from: TeacherQuizOrigin; row?: ListedQuiz };
+  type ActiveSitting = { sittingId: string; examId?: string; classId?: string; from: TeacherQuizOrigin; row?: ListedQuiz; autoOpenSignin?: boolean };
+  const [listBusyKey, setListBusyKey] = useState('');
+  const [listSigninError, setListSigninError] = useState('');
   const initialRoute = platform ? parseTeacherQuizHash(location.hash) : null;
   const route = initialRoute && (!initialRoute.courseId || initialRoute.courseId === platform?.courseId) ? initialRoute : null;
   const [tab, setTab] = useState<Tab>((route?.subTab as Tab | undefined) || (platform ? 'classes' : 'make'));
@@ -69,6 +73,9 @@ export default function ZuvioExams({ api, notify = () => {}, moodEnabled = true,
   const [resolveError, setResolveError] = useState('');
   const [resolveRetry, setResolveRetry] = useState(0);
   const [revision, setRevision] = useState(0);
+  const clockRef = useRef<ServerClockSnapshot | null>(null);
+  const hiddenAtRef = useRef<{ mono: number; local: number } | null>(null);
+  const [listNow, setListNow] = useState(Date.now);
   const resolvedSittingClassId = activeSitting?.classId || activeSitting?.row?.sitting.classIds[0] || classId;
   const className = classes?.find((item) => item.classId === (activeSitting ? resolvedSittingClassId : classId))?.name
     || (activeSitting ? resolvedSittingClassId : classId);
@@ -170,9 +177,16 @@ export default function ZuvioExams({ api, notify = () => {}, moodEnabled = true,
     if (tab !== 'classes' || !platformApi || !classId) return;
     let alive = true;
     setLoadError('');
-    api.listClassExams(classId)
-      .then((result) => {
+    const loadList = api.listClassExamsWithClock
+      ? api.listClassExamsWithClock(classId)
+      : api.listClassExams(classId).then((result) => ({ exams: result, serverAt: undefined }));
+    loadList
+      .then((res) => {
         if (!alive) return;
+        const snap = captureServerClock(res.serverAt);
+        clockRef.current = snap;
+        setListNow(readServerClock(snap));
+        const result = res.exams;
         setExams({ classId, list: result });
         const viewingNonPlatform = activeSitting && (!activeSitting.row || activeSitting.row.exam.answerMode !== 'platform');
         if (!viewingNonPlatform && result.some((exam) => exam.answerMode === 'platform')) {
@@ -182,6 +196,25 @@ export default function ZuvioExams({ api, notify = () => {}, moodEnabled = true,
       .catch((error) => { if (alive) setLoadError(error.message); });
     return () => { alive = false; };
   }, [tab, api, platformApi, classId, revision, activeSitting?.sittingId, activeSitting?.row?.exam.answerMode]);
+  useVisibleInterval(
+    () => setListNow(readServerClock(clockRef.current)),
+    15_000,
+    tab === 'classes' && !activeSitting && Boolean(classId),
+  );
+  useEffect(() => {
+    if (!platformApi || tab !== 'classes' || activeSitting || !classId) return;
+    const onVisibility = () => {
+      if (document.hidden) {
+        hiddenAtRef.current = { mono: performance.now(), local: Date.now() };
+        return;
+      }
+      const hiddenAt = hiddenAtRef.current;
+      hiddenAtRef.current = null;
+      if (shouldResyncAfterHidden(hiddenAt)) reloadDirectory();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, [platformApi, tab, activeSitting, classId]);
   const selectClass = (id: string) => {
     setExams(undefined);
     setLoadError('');
@@ -194,13 +227,15 @@ export default function ZuvioExams({ api, notify = () => {}, moodEnabled = true,
     setTab(next);
     syncHash(next, next === 'classes' ? classId : '', next === 'exams' ? openExam : '');
   };
-  const openSittingFromClass = (nextRow: ListedQuiz) => {
+  const openSittingFromClass = (nextRow: ListedQuiz, autoOpenSignin = false) => {
+    setListSigninError('');
     const next: ActiveSitting = {
       sittingId: nextRow.sitting.id,
       examId: nextRow.exam.id,
       classId: classId || nextRow.sitting.classIds[0],
       from: 'classes',
       row: nextRow,
+      ...(autoOpenSignin ? { autoOpenSignin: true } : {}),
     };
     setActiveSitting(next);
     syncHash('classes', next.classId || '', next.examId || '', next);
@@ -268,7 +303,33 @@ export default function ZuvioExams({ api, notify = () => {}, moodEnabled = true,
         {loadError && <p className="z-warn" role="alert">{loadError} <button type="button" onClick={reloadDirectory}>重新整理</button></p>}
         {!loadError && (classId ? !list : !classes) && <p role="status">{classId ? '讀取小考…' : '載入中…'}</p>}
         <QuizClassDirectory classes={classes} exams={list} selected={classId}
-          select={selectClass} open={openSittingFromClass} back={() => selectClass('')} />
+          attendanceEnabled={platform.attendanceEnabled}
+          busyKey={listBusyKey}
+          signinError={listSigninError}
+          now={listNow}
+          select={selectClass} open={openSittingFromClass} back={() => selectClass('')}
+          onOpenSignin={(row) => openSittingFromClass(row, true)}
+          onDismissSignin={async (row) => {
+            try {
+              await platform.api.call('quizPresenceDismiss', { courseId: platform.courseId, sittingId: row.sitting.id });
+              reloadDirectory();
+            } catch (e) {
+              setListSigninError((e as Error).message || '操作失敗，請重試');
+            }
+          }}
+          onCancelAbsent={async (row, studentId) => {
+            const key = `${row.sitting.id}:${studentId}`;
+            setListBusyKey(key);
+            setListSigninError('');
+            try {
+              await platform.api.call('quizPresenceMark', { courseId: platform.courseId, sittingId: row.sitting.id, studentIds: [studentId], mark: 'present' });
+              reloadDirectory();
+            } catch (e) {
+              setListSigninError((e as Error).message || '取消失敗，請重試');
+            } finally {
+              setListBusyKey('');
+            }
+          }} />
       </>}
       {resolvingActiveSitting && activeSitting && (
         <section className="z-card" role={resolveError ? 'alert' : 'status'}>
@@ -288,7 +349,11 @@ export default function ZuvioExams({ api, notify = () => {}, moodEnabled = true,
           key={activeSitting.sittingId}
           api={platform.api}
           courseId={platform.courseId}
+          courseTitle={platform.courseTitle}
           className={className}
+          classNames={platform.classNames}
+          attendanceEnabled={platform.attendanceEnabled}
+          autoOpenSignin={activeSitting.autoOpenSignin}
           row={activeSitting.row}
           sittingId={activeSitting.sittingId}
           backOrigin={activeSitting.from}
@@ -1142,6 +1207,9 @@ export function Report({ api, initial, moodEnabled = true, classScope, sittingSc
           {platform && platformStats && (
             <section className="z-card pq-teacher pq-score-report">
               <h3>成績分布</h3>
+              {!!full?.excludedByPresenceCount && (
+                <p className="muted" role="status">已排除未到場 {full.excludedByPresenceCount} 人（不計入平均、中位數與完成人數）。</p>
+              )}
               <div className="z-metrics">
                 <div className="z-metric">平均 <b>{platformStats.mean ?? '—'}</b></div>
                 <div className="z-metric">中位數 <b>{platformStats.median ?? '—'}</b></div>
@@ -1189,6 +1257,9 @@ export function Report({ api, initial, moodEnabled = true, classScope, sittingSc
           {analysisOn && hasResults && analysis && (
             <section className="z-card">
               <h3>甲表：整卷統計與信度（{rep.students} {sel.length > 1 ? '人次' : '人'}）</h3>
+              {!!full?.excludedByPresenceCount && (
+                <p className="muted" role="status">試題分析（甲表、乙表）含未到場 {full.excludedByPresenceCount} 人；上方成績分布與作答人數已排除未到場 {full.excludedByPresenceCount} 人。</p>
+              )}
               {analysis.summary.lowSample && <p className="z-warn">作答人數少於 30 人，統計結果僅供參考。</p>}
               {analysis.summary.kr20Low && <p className="z-warn">KR-20 低於 0.50，整卷內部一致性偏低，請留意乙表異常題。</p>}
               <div className="z-metrics">

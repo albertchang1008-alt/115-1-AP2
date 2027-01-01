@@ -6,6 +6,7 @@ import {
 } from '../shared/platformQuiz';
 import type { MoodCode } from '../shared/zuvioExt';
 import type { QuizInbox } from '../shared/examCenter';
+import type { QuizPresenceDetail, QuizPresenceSummary } from '../shared/quizPresence';
 import { currentWindowClaim } from './singleWindow';
 
 /** 即時監看讀取的切出事件上限（#73，原 80 筆在人多時會漏掉較早的離開）。需與 firestore.rules 一致。 */
@@ -56,9 +57,31 @@ export interface QuizTeacherView {
   quiz: QuizControl;
   monitor: QuizMonitor;
   serverAt?: number;
-  scores?: { studentId: string; score: number; makeup: number; extendedSeconds: number; blankStart: boolean; multiWindow?: number }[];
+  scores?: { studentId: string; score: number; makeup: number; extendedSeconds: number; blankStart: boolean; multiWindow?: number; presenceAbsent?: boolean }[];
   /** 結束後（closing／released）才有：本場全部切出事件。 */
   events?: LiveLeaveEvent[];
+}
+export interface PresenceAttendanceMeta {
+  id: string;
+  date: string;
+  period: number;
+  status: 'open' | 'closed';
+  startedAt: number;
+  closedAt?: number;
+  endsAt: number;
+  reopenedAt?: number;
+  reopenCount?: number;
+  confirmedAt?: number;
+  canReopen: boolean;
+}
+export interface QuizPresenceView {
+  enabled: boolean;
+  hasData?: boolean;
+  matchTimedOut?: boolean;
+  presence: QuizPresenceDetail | null;
+  summary: QuizPresenceSummary | null;
+  attendanceSessions: PresenceAttendanceMeta[];
+  serverAt: number;
 }
 /** 帳號單一視窗開啟時，寫入要帶上這個視窗的登記，後端才能拒絕被取代的舊視窗。 */
 function windowField() {

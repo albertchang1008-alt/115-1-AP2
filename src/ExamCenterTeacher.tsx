@@ -172,8 +172,9 @@ export function ExamCenterSummary({ api, courseId, notify, live = quizLive, pres
                   {dayOff && <small className="ec-dayoff">當天缺席</small>}
                 </td>;
                 if (v.kind === 'pending') return <td key={s.id} className="ec-pending">補考中</td>;
-                if (v.kind === 'makeup') return <td key={s.id} className="ec-makeup">{v.score}<small>補 {hhmm(v.submittedAt)}</small>{v.blank && <small>全卷空白</small>}</td>;
-                return <td key={s.id}>{v.score}{v.blank && <small>全卷空白</small>}</td>;
+                if (v.kind === 'presence_absent') return <td key={s.id} className="ec-absent">未到場</td>;
+                if (v.kind === 'makeup') return <td key={s.id} className="ec-makeup">{v.score}<small>補 {hhmm(v.submittedAt)}</small>{v.blank && <small>全卷空白</small>}{v.pendingSignin && <small className="ec-dayoff">待確認</small>}</td>;
+                return <td key={s.id}>{v.score}{v.blank && <small>全卷空白</small>}{v.pendingSignin && <small className="ec-dayoff">待確認</small>}</td>;
               })}
             </tr>)}
           </tbody>

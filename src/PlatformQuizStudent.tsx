@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Clock, ClipboardCheck } from 'lucide-react';
 import { inAppBrowserName } from '../shared/attendance';
 import { formatCountdown, formatOpensAt, quizHash, type QuizQuestion, type QuizSignal, type QuizStudentView } from '../shared/platformQuiz';
+import { PRESENCE_STUDENT_MESSAGES } from '../shared/quizPresence';
 import { MOOD_STUDENT_STATES, type MoodCode } from '../shared/zuvioExt';
 import { sceneLabel, splitScene } from '../shared/scene';
 import type { API } from './service';
@@ -136,15 +137,32 @@ export function QuizStudentCard({
       <p>{feedback}</p>
       <button className="primary" type="button" onClick={primary}>繼續</button>
     </>}
-    {screen === 'submitted' && <>
-      <h2><ClipboardCheck aria-hidden="true" size={20} /> {view.session ? '已交卷' : '小考已結束'}</h2>
-      <p>{view.session ? '老師結束小考後，系統批改完成就會公布成績。' : '本次作答時間已結束。'}</p>
-      {view.session && prescription && <p>{RX_WAITING_TEXT}</p>}
-      <div className="pq-actions">
-        <button type="button" onClick={secondary}>重新檢查</button>
-        {primary && <button type="button" onClick={primary}>回到課程</button>}
-      </div>
-    </>}
+    {screen === 'submitted' && (() => {
+      const block = view.presenceBlock;
+      const blockMsg = block ? (view.presenceMessage || PRESENCE_STUDENT_MESSAGES[block]) : '';
+      const heading = !view.session ? '小考已結束'
+        : block === 'absent' ? '未到場考試'
+        : block === 'computing' ? '成績整理中'
+        : block === 'signed_waiting_close' ? '已簽到'
+        : block === 'pending' || block === 'waiting_signin' ? '等待簽到'
+        : '已交卷';
+      return <>
+        <h2><ClipboardCheck aria-hidden="true" size={20} /> {heading}</h2>
+        {block ? (
+          <p className={block === 'absent' ? 'pq-error' : 'pq-presence-msg'} role={block === 'absent' ? 'alert' : 'status'}>{blockMsg}</p>
+        ) : (
+          <p>{view.session ? '老師結束小考後，系統批改完成就會公布成績。' : '本次作答時間已結束。'}</p>
+        )}
+        {view.postExamSigninHint && (!block || block === 'waiting_signin' || block === 'pending') && (
+          <p className="pq-signin-hint">請先留在座位，老師收卷後會開放簽到；還沒簽到的人要掃碼。</p>
+        )}
+        {view.session && prescription && !block && <p>{RX_WAITING_TEXT}</p>}
+        <div className="pq-actions">
+          <button type="button" onClick={secondary}>重新檢查</button>
+          {primary && <button type="button" onClick={primary}>回到課程</button>}
+        </div>
+      </>;
+    })()}
     {screen === 'released' && view.result && <>
       <h2>小考成績</h2>
       <p className="pq-score">{view.result.score}／{view.result.max} 分</p>
@@ -322,6 +340,13 @@ function QuizRun({ api, courseId, sittingId, deep, signal, retry, recheck, close
     document.addEventListener('visibilitychange', resync);
     return () => document.removeEventListener('visibilitychange', resync);
   }, [scheduled, refresh]);
+  // 收卷後「成績整理中」最多 30 秒：逾時自動重查一次，不永久卡住，也不做輪詢。
+  const computing = view?.presenceBlock === 'computing';
+  useEffect(() => {
+    if (!computing) return;
+    const timer = setTimeout(() => { if (!document.hidden) void refresh(); }, 31_000);
+    return () => clearTimeout(timer);
+  }, [computing, refresh]);
   const taking = deep && view?.session?.state === 'active';
   // 開始作答後先把情境圖片依序抓好，換題時不必等；抓不到就留給該題顯示重試。
   const taskQuestions = taking ? view?.questions : undefined;
@@ -429,9 +454,10 @@ function QuizRun({ api, courseId, sittingId, deep, signal, retry, recheck, close
   ) : null;
   if (!deep && ['released', 'submitted'].includes(screen)) {
     if (!view.session) return null;
+    const blockMsg = view.presenceBlock ? (view.presenceMessage || PRESENCE_STUDENT_MESSAGES[view.presenceBlock]) : '';
     return <section className="pq-student" data-ui>
       <h1>{view.title}</h1>
-      <p>{view.moodRequired ? '請完成交卷後的情緒簽到。' : view.result ? '小考成績已公布。' : '已交卷。'}</p>
+      <p>{view.moodRequired ? '請完成交卷後的情緒簽到。' : view.result ? '小考成績已公布。' : blockMsg || '已交卷。'}</p>
       <button type="button" className="primary" onClick={open}>{view.moodRequired ? '情緒簽到' : view.result ? '查看成績' : '查看小考'}</button>
     </section>;
   }

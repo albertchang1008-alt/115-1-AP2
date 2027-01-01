@@ -51,6 +51,7 @@ const expected = [
   'zuvioClassDirectory', 'zuvioIssueBatchToken', 'zuvioCreateSittingBatch', 'zuvioAddExamClasses', 'zuvioDeleteSitting', 'zuvioDeleteExam',
   'quizGet', 'quizImage', 'zuvioExamImage', 'quizRecentMood', 'quizStart', 'quizSave',
   'quizMood', 'quizLeave', 'quizTeacherGet', 'quizControl', 'quizExpireDue',
+  'quizPresenceGet', 'quizPresenceMark', 'quizPresenceDismiss',
   'examCenterMakeup', 'examCenterSummary', 'examCenterRebuild', 'examCenterExport', 'claimWindow', 'windowDisplaced',
   'prescriptionOpen', 'prescriptionList', 'prescriptionGet', 'prescriptionCopied', 'prescriptionSubmit', 'prescriptionTeacherList', 'prescriptionTeacherBatchGet',
   'attendanceGroups', 'attendanceGroupsSave', 'attendanceGroupsDelete',

@@ -1,5 +1,10 @@
 import type { MoodCode } from './zuvioExt';
 import type { Scene } from './scene';
+import {
+  presenceStudentBlock,
+  type QuizPresenceControl,
+  type QuizPresenceStudentBlock,
+} from './quizPresence';
 
 export type QuizState = 'prepared' | 'announced' | 'open' | 'closing' | 'released';
 export type QuizSignal = { sittingId: string; state: QuizState; deadline: number; opensAt?: number };
@@ -37,6 +42,8 @@ export interface QuizControl {
   rosterLive?: boolean;
   /** 開放後尚待背景補做的事（名冊補入、考前練習快取）。 */
   followUp?: boolean;
+  /** 考完簽到比對的精簡控制狀態（學生端不可直接讀）。 */
+  presence?: QuizPresenceControl;
 }
 
 /** 預定開放時間最多可排到幾天後。 */
@@ -84,22 +91,39 @@ export function formatOpensAt(at: number) {
 /** 情緒快篩補填期限：該輪公布後 30 分鐘。 */
 export const MOOD_WINDOW = 30 * 60_000;
 
-export interface ResultVisibility { released: boolean; moodRequired: boolean; visible: boolean }
+export interface ResultVisibility {
+  released: boolean;
+  moodRequired: boolean;
+  presenceBlock?: Exclude<QuizPresenceStudentBlock, null>;
+  visible: boolean;
+}
 
 /**
  * 學生看得到本場逐題對錯與詳解的條件（小考結果頁與錯題處方籤共用，不可另寫一套）。
  * session.state 必須是資料庫裡的狀態，不可用畫面推算的 expired。
  */
 export function resultVisible(
-  quiz: Pick<QuizControl, 'releasedRound' | 'releasedAt'> & { releasedAtByRound?: Record<string, number> },
-  session: { round: number; state: 'active' | 'submitted' | 'expired'; moodRequired?: boolean },
-  ctx: { moodEnabled: boolean; moodRecorded: boolean; now: number },
+  quiz: Pick<QuizControl, 'releasedRound' | 'releasedAt' | 'presence'> & { releasedAtByRound?: Record<string, number> },
+  session: { round: number; state: 'active' | 'submitted' | 'expired'; moodRequired?: boolean; studentId?: string },
+  ctx: { moodEnabled: boolean; moodRecorded: boolean; now: number; attendanceEnabled?: boolean; studentId?: string },
 ): ResultVisibility {
   const released = session.round <= quiz.releasedRound && session.state !== 'active';
   const at = quiz.releasedAtByRound?.[session.round] || quiz.releasedAt;
   const moodRequired = ctx.moodEnabled && session.moodRequired === true && !ctx.moodRecorded &&
     (session.state === 'submitted' || (released && ctx.now < at + MOOD_WINDOW));
-  return { released, moodRequired, visible: released && !moodRequired };
+  const studentId = ctx.studentId ?? session.studentId ?? '';
+  const block = released && !moodRequired && studentId
+    ? presenceStudentBlock(quiz.presence, session.round, studentId, {
+        attendanceEnabled: ctx.attendanceEnabled === true,
+        now: ctx.now,
+      })
+    : null;
+  return {
+    released,
+    moodRequired,
+    ...(block ? { presenceBlock: block } : {}),
+    visible: released && !moodRequired && !block,
+  };
 }
 
 export interface QuizMonitorStudent {
@@ -160,6 +184,11 @@ export interface QuizStudentView {
   session?: { state: 'active' | 'submitted' | 'expired'; seq: number; answers: Record<string, string> };
   questions?: QuizQuestion[];
   moodRequired?: boolean;
+  /** 考完簽到狀態造成的遮分數原因（不帶分數與詳解）。 */
+  presenceBlock?: Exclude<QuizPresenceStudentBlock, null>;
+  presenceMessage?: string;
+  /** 僅在課程開啟點名且為 round 0 時為 true，提示已交卷學生留在座位等簽到。 */
+  postExamSigninHint?: boolean;
   result?: {
     score: number;
     max: number;

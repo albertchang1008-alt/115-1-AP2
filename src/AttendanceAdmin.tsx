@@ -49,7 +49,7 @@ type Session = {
   deletedReason?: string;
   notified?: boolean;
 };
-type LiveData = {
+export type LiveData = {
   session: Session;
   now: number;
   remainingMs: number;
@@ -62,8 +62,8 @@ type LiveData = {
   nextTokenAt: number;
 };
 type Live = { session: null } | LiveData;
-type LiveSnapshot = LiveData & { receivedAt: number };
-type Projection = { session?: Session; live?: LiveSnapshot };
+export type LiveSnapshot = LiveData & { receivedAt: number };
+export type Projection = { session?: Session; live?: LiveSnapshot };
 type RosterRow = {
   email: string;
   studentId: string;
@@ -129,7 +129,7 @@ const clock = (ms: number) => {
   const s = Math.max(0, Math.ceil(ms / 1000));
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 };
-const classLabel = (course: Course, ids: string[]) =>
+const classLabel = (course: Pick<Course, 'classNames'>, ids: string[]) =>
   ids.map((id) => course.classNames?.[id] || id).join('、');
 function saveFile(filename: string, data: Blob) {
   const a = document.createElement('a');
@@ -164,7 +164,7 @@ function StatusPill({ status }: { status: AttendanceStatus }) {
 const LIVE_POLL_MS = 5000;
 type LiveAction = () => Promise<unknown>;
 
-function LiveView({
+export function LiveView({
   api,
   course,
   notify,
@@ -172,11 +172,16 @@ function LiveView({
   initial,
   onBack,
   inFlight,
-}: Props & {
+  backLabel = '← 班級列表',
+}: {
+  api: API;
+  course: Pick<Course, 'id' | 'title' | 'classNames'>;
+  notify: (s: string) => void;
   onEnded: (session?: Session) => void;
   initial: Projection;
   onBack: () => void;
   inFlight: MutableRefObject<Promise<void> | undefined>;
+  backLabel?: string;
 }) {
   const [live, setLive] = useState<LiveSnapshot | null>(initial.live || null);
   const [now, setNow] = useState(() => performance.now());
@@ -345,7 +350,7 @@ function LiveView({
   return (
     <div>
       <button type="button" onClick={onBack}>
-        ← 班級列表
+        {backLabel}
       </button>
       <div className="att-proj-fit" ref={stage}>
         <section className="att-proj" aria-label="投影畫面">

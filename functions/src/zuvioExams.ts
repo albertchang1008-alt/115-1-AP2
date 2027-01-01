@@ -10,8 +10,9 @@ import { featureAccess } from './features';
 import { liveSignalRef, writeSignalInTx } from './liveSignals';
 import { isTestClass } from '../../shared/answerIntegrity';
 import { createPlatformQuizHandlers, preparedQuiz, assertQuizClassSeparation } from './platformQuiz';
+import { createQuizPresenceHandlers, type RecomputePresenceOptions } from './quizPresence';
 import { createExamCenterHandlers } from './examCenter';
-import { platformScoreDistribution, quizSignalKey } from '../../shared/platformQuiz';
+import { platformScoreDistribution, quizSignalKey, type QuizControl } from '../../shared/platformQuiz';
 import { reservedQuestionIds } from './assessments';
 import { readBankQuestions, readSceneImage, sceneImageRef } from './bankReader';
 import { Question, Unit, chapterActivityKey, chapterName, forClass, isReviewUnit, unitVisibility, safeId, safeCode } from '../../shared/model';
@@ -58,7 +59,11 @@ export function createZuvioHandlers(
   db: Firestore,
   access: (req: any, id: string, teacher?: boolean) => Promise<any>,
   options: any,
-  deps: { now?: () => number } = {},
+  deps: {
+    now?: () => number;
+    presenceTimeoutMs?: number;
+    recomputePresence?: (db: Firestore, courseId: string, sittingId: string, opts: RecomputePresenceOptions) => Promise<any>;
+  } = {},
 ) {
   const nowMs = () => (deps.now ? deps.now() : Date.now());
   const transaction: Firestore['runTransaction'] = (update, options) =>
@@ -295,17 +300,19 @@ export function createZuvioHandlers(
   // ---------- 考卷與場次 ----------
   const zuvioListExams = onCall('zuvioListExams', options, async (req) => {
     const { courseId, c } = await teacher(req);
-    const { classId, includeArchived } = obj(req.data, ['courseId', 'includeArchived', 'classId'], '請求');
+    const { classId, includeArchived, includeServerAt } = obj(req.data, ['courseId', 'includeArchived', 'classId', 'includeServerAt'], '請求');
     if (includeArchived !== undefined && typeof includeArchived !== 'boolean') bad('includeArchived 需為布林');
+    if (includeServerAt !== undefined && typeof includeServerAt !== 'boolean') bad('includeServerAt 需為布林');
     const exams = db.collection(`courses/${courseId}/zuvioExams`);
     if (classId === undefined) {
       const snap = await exams.orderBy('createdAt', 'desc').limit(200).get();
-      return snap.docs.map((d) => summary(d.id, d.data())).filter((e) => includeArchived || !e.archived);
+      const rows = snap.docs.map((d) => summary(d.id, d.data())).filter((e) => includeArchived || !e.archived);
+      return includeServerAt ? { exams: rows, serverAt: Date.now() } : rows;
     }
     if (typeof classId !== 'string' || !c.published?.classIds?.includes(classId)) bad('班級不在發布名單');
     const snap = await exams.where('classIds', 'array-contains', classId).orderBy('createdAt', 'desc')
       .limit(200).select('title', 'createdAt', 'answerMode', 'source', 'archived', 'sittings').get();
-    return snap.docs.flatMap((d) => {
+    const rows = snap.docs.flatMap((d) => {
       const e = d.data();
       if (e.archived && !includeArchived) return [];
       const sittings = (e.sittings || []).filter((s: any) => s.classIds.includes(classId)).map((s: any) => ({
@@ -313,10 +320,12 @@ export function createZuvioHandlers(
         ...(s.startsAt === undefined ? {} : { startsAt: s.startsAt }),
         ...(s.platformState ? { platformState: s.platformState } : {}),
         ...(s.opensAt ? { opensAt: s.opensAt } : {}),
+        ...(s.presence ? { presence: s.presence } : {}),
         ...(s.results ? { results: { matched: s.results.matched, revision: s.results.revision, average: s.results.average ?? null } } : {}),
       }));
       return [{ id: d.id, title: e.title, createdAt: e.createdAt, answerMode: e.answerMode || 'zuvio', ...(e.source ? { source: e.source } : {}), sittings }];
     });
+    return includeServerAt ? { exams: rows, serverAt: Date.now() } : rows;
   });
 
   const zuvioGetExam = onCall('zuvioGetExam', options, async (req) => {
@@ -1793,6 +1802,20 @@ export function createZuvioHandlers(
     });
   }
 
+  /** 讀取平台場次中被教師標記〔不在場〕（成績不採計）的學號集合；每場最多 1 次讀取。 */
+  async function platformAbsentMap(courseId: string, sittings: any[]): Promise<Map<string, Set<string>>> {
+    const out = new Map<string, Set<string>>();
+    const platformSittings = sittings.filter((s: any) => s?.platformState);
+    if (!platformSittings.length) return out;
+    const refs = platformSittings.map((s: any) => db.doc(`courses/${courseId}/platformQuizzes/${s.id}`));
+    const snaps = await db.getAll(...refs);
+    snaps.forEach((snap, i) => {
+      const absentIds = (snap.data() as QuizControl | undefined)?.presence?.absentIds;
+      if (absentIds?.length) out.set(platformSittings[i].id, new Set(absentIds));
+    });
+    return out;
+  }
+
   // ---------- 報表 ----------
   async function sittingResults(ref: FirebaseFirestore.DocumentReference, s: any) {
     if (!s?.results) return new Map<string, ZResult>();
@@ -1835,7 +1858,24 @@ export function createZuvioHandlers(
     const { view, masked } = await buildView(courseId, e, maskedSet);
     const maskedView = maskView(view, masked);
     const maskedKey = sha([...masked].sort().join(','));
-    const maps = await Promise.all(sittings.map((s: any) => sittingResults(ref, s)));
+    const rawMaps = await Promise.all(sittings.map((s: any) => sittingResults(ref, s)));
+    const absentBySitting = await platformAbsentMap(courseId, sittings);
+    // 試題分析不排除未到場學生；統計、平均、分布、情緒與考前分析均排除不在場者（規格第 5 之二節）。
+    const allForAnalysis = rawMaps.flatMap((m) => [...m.values()]).filter((r) => !req.data.classId || r.classId === req.data.classId);
+    let excludedByPresenceCount = 0;
+    const maps = sittings.map((s: any, idx: number) => {
+      const absent = absentBySitting.get(s.id);
+      if (!absent?.size) return rawMaps[idx];
+      const filtered = new Map<string, ZResult>();
+      for (const [studentId, row] of rawMaps[idx]) {
+        if (absent.has(studentId)) {
+          if (!req.data.classId || row.classId === req.data.classId) excludedByPresenceCount++;
+          continue;
+        }
+        filtered.set(studentId, row);
+      }
+      return filtered;
+    });
     const all = maps.flatMap((m) => [...m.values()]).filter((r) => !req.data.classId || r.classId === req.data.classId);
     const titles = new Map((c.published?.units || []).map((u: Unit) => [u.id, u.title]));
     const report = examReport(maskedView, all, (u) => (titles.get(u) as string) || importUnitTitle(u));
@@ -1851,10 +1891,11 @@ export function createZuvioHandlers(
 
     const analysis =
       sittings.length === 1 && !req.data.classId
-        ? await ensureSittingAnalysis(ref, sittings[0], maskedView, maskedKey, all)
-        : analyzeExam(maskedView, all);
+        ? await ensureSittingAnalysis(ref, sittings[0], maskedView, maskedKey, allForAnalysis)
+        : analyzeExam(maskedView, allForAnalysis);
+    const presenceMeta = excludedByPresenceCount > 0 ? { excludedByPresenceCount, analysisIncludesAbsent: true } : {};
     if (!c.features?.zuvioMood)
-      return { report, compare, moodEnabled: false, analysis, ...(platformStats ? { platformStats } : {}) };
+      return { report, compare, moodEnabled: false, analysis, ...(platformStats ? { platformStats } : {}), ...presenceMeta };
     const unitIds = [...new Set((e.items || []).map((it: ZItem) => it.unitId))] as string[];
     const questionIds = (e.items || []).map((it: ZItem) => it.questionId) as string[];
     const [prepResList, moodList] = await Promise.all([
@@ -1952,7 +1993,7 @@ export function createZuvioHandlers(
     }
     const moodSummary = summarizeMoodResults(maskedView, moodPairs, threshold, prevMoods, laterPairs);
     const preExamDetail = summarizePreExamReport(maskedView, preExamRows);
-    return { report, compare, moodEnabled: true, analysis, moodSummary, preExamCounts, preExamDetail, preExamIncomplete, ...(platformStats ? { platformStats } : {}) };
+    return { report, compare, moodEnabled: true, analysis, moodSummary, preExamCounts, preExamDetail, preExamIncomplete, ...(platformStats ? { platformStats } : {}), ...presenceMeta };
   });
 
   const zuvioCareList = onCall('zuvioCareList', options, async (req) => {
@@ -1975,12 +2016,14 @@ export function createZuvioHandlers(
     const targetItemCount = (e.items || []).length;
     const targetMaxScore = targetItemCount * (e.score || 1);
 
-    const [curRes, curPrepRes, curMoodObj, allExamsSnap] = await Promise.all([
+    const [curRes, curPrepRes, curMoodObj, allExamsSnap, curAbsentMap] = await Promise.all([
       sittingResults(ref, targetSitting),
       ensureSittingPrep(courseId, c, ref, targetSitting, unitIds, questionIds),
       sittingMoods(courseId, examId, sittingId),
       db.collection(`courses/${courseId}/zuvioExams`).get(),
+      platformAbsentMap(courseId, [targetSitting]),
     ]);
+    const curAbsent = curAbsentMap.get(sittingId);
     const curPrep = curPrepRes.students;
     const preExamIncomplete = curPrepRes.incomplete;
 
@@ -2027,6 +2070,7 @@ export function createZuvioHandlers(
     const histData: Array<{
       cs: (typeof candidateSittings)[number];
       resMap: Map<string, ZResult>;
+      absentSet?: Set<string>;
       moodMap: Map<string, MoodCode>;
       hItemCount: number;
       hMaxScore: number;
@@ -2034,13 +2078,14 @@ export function createZuvioHandlers(
     for (let i = 0; i < neededHistory.length; i += 10) {
       const batch = await Promise.all(
         neededHistory.slice(i, i + 10).map(async (cs) => {
-          const [resMap, moodObj] = await Promise.all([
+          const [resMap, moodObj, histAbsentMap] = await Promise.all([
             sittingResults(cs.examRef, cs.sitting),
             sittingMoods(courseId, cs.examId, cs.sitting.id),
+            platformAbsentMap(courseId, [cs.sitting]),
           ]);
           const hItemCount = (cs.exam.items || []).length;
           const hMaxScore = hItemCount * (cs.exam.score || 1);
-          return { cs, resMap, moodMap: moodObj.byStudentId, hItemCount, hMaxScore };
+          return { cs, resMap, absentSet: histAbsentMap.get(cs.sitting.id), moodMap: moodObj.byStudentId, hItemCount, hMaxScore };
         }),
       );
       histData.push(...batch);
@@ -2050,7 +2095,8 @@ export function createZuvioHandlers(
     const inputs = Object.values(curPrep)
       .filter((rec) => !req.data.classId || rec.classId === req.data.classId)
       .map((rec) => {
-        const res = curRes.get(rec.studentId);
+        const isPresenceAbsent = curAbsent?.has(rec.studentId) === true;
+        const res = isPresenceAbsent ? undefined : curRes.get(rec.studentId);
         const pct = res ? calcScorePercentage(res.correct, targetItemCount, res.score, targetMaxScore) : null;
         const eligibleHist = histData
           .filter((h) => (h.cs.sitting.classIds || []).includes(rec.classId))
@@ -2068,9 +2114,10 @@ export function createZuvioHandlers(
           coverage: rec.coverage,
           hasWrongInExam: res ? res.correct < targetItemCount : false,
           preExamIncomplete,
+          ...(isPresenceAbsent ? { presenceAbsent: true } : {}),
           ...(res?.makeup ? { makeup: res.makeup } : {}),
           recentHistory: eligibleHist.map((h) => {
-            const hRes = h.resMap.get(rec.studentId);
+            const hRes = h.absentSet?.has(rec.studentId) ? undefined : h.resMap.get(rec.studentId);
             const hPct = hRes ? calcScorePercentage(hRes.correct, h.hItemCount, hRes.score, h.hMaxScore) : null;
             return {
               score: hRes?.score ?? null,
@@ -2110,6 +2157,7 @@ export function createZuvioHandlers(
     const maskedView = maskView(view, masked);
     const maskedKey = sha([...masked].sort().join(','));
     const maps = await Promise.all(sittings.map((s: any) => sittingResults(ref, s)));
+    const absentBySitting = await platformAbsentMap(courseId, sittings);
     const all = maps.flatMap((m) => [...m.values()]).filter((r) => !req.data.classId || r.classId === req.data.classId);
 
     if (kind === 'itemAnalysis') {
@@ -2140,6 +2188,7 @@ export function createZuvioHandlers(
     const maxScore = itemCount * (maskedView.score || 1);
     const rows = sittings.flatMap((s: any, idx: number) => {
       const resMap = maps[idx];
+      const absentSet = absentBySitting.get(s.id);
       const prepMap = prepList[idx];
       const moodMap = moodList[idx].byStudentId;
       const subAtMap = moodList[idx].submittedAtByStudentId;
@@ -2147,8 +2196,10 @@ export function createZuvioHandlers(
       return [...allStudentIds]
         .map((studentId) => {
           const prep = prepMap[studentId];
-          const res = resMap.get(studentId);
-          const classId = res?.classId || prep?.classId || '';
+          const rawRes = resMap.get(studentId);
+          const isAbsent = absentSet?.has(studentId) === true;
+          const res = isAbsent ? undefined : rawRes;
+          const classId = rawRes?.classId || prep?.classId || '';
           if (req.data.classId && classId !== req.data.classId) return null;
           return {
             ...(deidentified
@@ -2169,6 +2220,7 @@ export function createZuvioHandlers(
             answers: res?.answers || {},
             itemPreExam: prep?.itemStatuses || {},
             ...(res?.makeup ? { makeup: res.makeup } : {}),
+            ...(isAbsent ? { presenceAbsent: true } : {}),
           };
         })
         .filter((x): x is NonNullable<typeof x> => !!x);
@@ -2182,6 +2234,7 @@ export function createZuvioHandlers(
 
   return {
     ...centerOf().callables,
+    ...createQuizPresenceHandlers(db, access, options, deps),
     ...createPlatformQuizHandlers(db, access, options, {
       async paper(courseId, exam, course) {
         const { view, explanations, masked } = await buildView(courseId, exam, await protectedIds(courseId, course));
@@ -2198,7 +2251,7 @@ export function createZuvioHandlers(
         analysis: analyzeExam(paper, results), computedAt: now,
       }),
       cleanup: (ref, sittingId, revision) => cleanup(ref.collection('results'), sittingId, revision),
-    }),
+    }, { presenceTimeoutMs: deps.presenceTimeoutMs, recomputePresence: deps.recomputePresence }),
     zuvioPool,
     zuvioCreateExam,
     zuvioListExams,
