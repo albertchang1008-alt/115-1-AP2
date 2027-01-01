@@ -241,11 +241,11 @@ test('第一段路由與開考流程：教師誤點學生連結不跳首頁、�
     await page.locator('[data-quiz-teacher="prepare"]').waitFor();
     assert.ok(await page.getByText('16 分 30 秒').first().isVisible());
 
-    // 2. 待公告（prepared）只顯示「預覽學生等待畫面」與作答時長，不顯示預估截止、複製連結、投影 QR；390 預設與特大通過
+    // 2. 待公告（prepared）只顯示「預覽學生等待畫面」與作答時長，不顯示預估截止、複製連結、放大 QR；390 預設與特大通過
     await page.getByText('作答時長：16 分 30 秒').waitFor();
     assert.equal(await page.getByText(/現在開放將於/).count(), 0);
     assert.equal(await page.getByRole('button', { name: '複製學生連結' }).count(), 0);
-    assert.equal(await page.getByRole('button', { name: '投影 QR' }).count(), 0);
+    assert.equal(await page.getByRole('button', { name: '放大 QR' }).count(), 0);
     for (const scale of ['default', 'xlarge'] as const) {
       await page.evaluate((s) => document.documentElement.style.setProperty('--font-scale', s === 'xlarge' ? '1.3' : '1'), scale);
       const overflowPrep = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
@@ -273,14 +273,21 @@ test('第一段路由與開考流程：教師誤點學生連結不跳首頁、�
     await page.getByRole('button', { name: '公告給學生' }).waitFor();
     assert.equal(await page.getByRole('button', { name: '公告給學生' }).isDisabled(), false);
 
-    // 2b. 公告後（announced）才出現複製連結與投影 QR；開放後才出現實際截止
+    // 2b. 公告後（announced）才出現複製連結與小 QR（點一下原地放大並自動遮名，Esc 縮回）；開放後才出現實際截止
     await page.getByRole('button', { name: '公告給學生' }).click();
     await page.getByRole('button', { name: '開放作答' }).waitFor();
     await page.getByRole('button', { name: '複製學生連結' }).waitFor();
-    await page.getByRole('button', { name: '投影 QR' }).click();
-    await page.getByRole('dialog', { name: '掃描進入小考' }).waitFor();
-    assert.equal(await page.getByRole('dialog').getByRole('link', { name: '進入小考' }).count(), 0);
+    const smallQr = page.getByRole('button', { name: '放大 QR' });
+    assert.equal(await smallQr.getAttribute('aria-expanded'), 'false');
+    await smallQr.click();
+    const bigQr = page.getByRole('button', { name: '縮小 QR' });
+    await bigQr.waitFor();
+    assert.equal(await bigQr.getAttribute('aria-expanded'), 'true');
+    await page.locator('.pq-qr-pane').waitFor();
+    await page.getByText('遮名（QR 放大時自動）').waitFor();
     await page.keyboard.press('Escape');
+    assert.equal(await page.locator('.pq-qr-pane').count(), 0);
+    assert.equal(await page.getByRole('button', { name: '放大 QR' }).getAttribute('aria-expanded'), 'false');
     assert.equal(await page.getByText(/現在開放將於/).count(), 0);
 
     await page.getByRole('button', { name: '開放作答' }).click();

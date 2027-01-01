@@ -132,19 +132,57 @@ small {
   margin-bottom: 12px;
 }
 .app {
+  --sidebar-width: 244px;
   display: flex;
   min-height: 100vh;
 }
 .sidebar {
-  width: 244px;
+  width: var(--sidebar-width);
   position: fixed;
   inset: 0 auto 0 0;
   background: var(--nav);
   color: white;
   display: flex;
   flex-direction: column;
-  padding: 32px 20px 20px;
+  padding: 24px 20px 20px;
   z-index: 20;
+}
+.sidebar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.sidebar-collapse {
+  flex: 0 0 auto;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  color: #b7d2df;
+}
+.sidebar-collapse:hover {
+  background: #1b3b4d;
+  border-color: transparent;
+  color: white;
+}
+.sidebar-tooltip {
+  position: fixed;
+  z-index: 65;
+  transform: translateY(-50%);
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid #42677c;
+  background: #0f2431;
+  color: #fff;
+  font-size: calc(14px * var(--font-scale, 1));
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 6px 20px #0004;
 }
 .brand {
   display: flex;
@@ -189,6 +227,9 @@ nav button {
   font-size: calc(14px * var(--font-scale, 1));
   gap: 14px;
 }
+nav button svg {
+  flex-shrink: 0;
+}
 nav button svg:last-child:not(:first-child) {
   margin-left: auto;
 }
@@ -218,16 +259,25 @@ nav button.active {
 .sidebar-settings.active {
   background: #294a5e;
 }
+.sidebar-settings.active {
+  box-shadow: inset 3px 0 #72afd8;
+}
+.sidebar-settings svg { flex-shrink: 0; }
 .sidebar-settings svg:last-child:not(:first-child) { margin-left: auto; }
 .sidebar-bottom {
   flex: 0 0 auto;
   margin-top: auto;
   display: flex;
-  gap: 10px;
+  gap: 8px;
   align-items: center;
-  padding-top: 24px;
+  padding-top: 20px;
   border-top: 1px solid #294553;
   font-size: calc(13px * var(--font-scale, 1));
+}
+.sidebar-identity {
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
 }
 .sidebar-bottom small {
   display: block;
@@ -235,12 +285,14 @@ nav button.active {
   font-size: calc(10px * var(--font-scale, 1));
 }
 .sidebar-bottom button {
+  flex: 0 0 auto;
   padding: 6px;
   background: transparent;
   border: 0;
   color: #9db6c3;
 }
 .avatar {
+  flex: 0 0 auto;
   width: 34px;
   height: 34px;
   background: #3c5a6c;
@@ -250,31 +302,44 @@ nav button.active {
   color: #d7e8f2;
 }
 .app > main {
-  margin-left: 244px;
+  margin-left: var(--sidebar-width);
   min-width: 0;
   flex: 1;
 }
 .topbar {
-  height: 76px;
-  background: #fff;
+  min-height: 76px;
+  height: auto;
+  background: var(--surface);
   border-bottom: 1px solid var(--line);
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  padding: 0 38px;
-  gap: 16px;
+  padding: 12px 38px;
+  gap: 10px 16px;
 }
 .breadcrumb,
 .top-actions {
   display: flex;
   align-items: center;
-  gap: 13px;
+  gap: 10px 12px;
   font-size: calc(13px * var(--font-scale, 1));
   color: #80929f;
+  min-width: 0;
+  max-width: 100%;
+}
+.top-actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  margin-left: auto;
 }
 .breadcrumb b {
   font-weight: 500;
   color: #344f60;
+}
+:root[data-theme='night'] .breadcrumb,
+:root[data-theme='night'] .breadcrumb b {
+  color: var(--ink);
 }
 .statuschip {
   background: #edf3f7;
@@ -329,7 +394,7 @@ nav button.active {
   margin-bottom: 26px;
 }
 .metric {
-  background: white;
+  background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 10px;
   padding: 22px 24px;
@@ -1284,18 +1349,17 @@ dd {
   }
 }
 @media (max-width: 1150px) {
-  .sidebar {
-    width: 215px;
-    padding: 26px 14px;
+  .app {
+    --sidebar-width: 215px;
   }
-  .app > main {
-    margin-left: 215px;
+  .sidebar {
+    padding: 22px 14px 18px;
   }
   .workspace {
     padding: 24px;
   }
   .topbar {
-    padding: 0 24px;
+    padding: 12px 24px;
   }
   .metricgrid {
     gap: 12px;
@@ -1325,8 +1389,63 @@ dd {
     gap: 8px;
   }
 }
+@media (min-width: 851px) {
+  .app.sidebar-collapsed {
+    --sidebar-width: 64px;
+  }
+  .app.sidebar-collapsed .sidebar {
+    padding: 12px 8px 14px;
+  }
+  .app.sidebar-collapsed .sidebar-head {
+    flex-direction: column-reverse;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+  .app.sidebar-collapsed .brand {
+    justify-content: center;
+    gap: 0;
+  }
+  .app.sidebar-collapsed :is(.brand-text, .workspace-label, .sidebar-label, .sidebar-chevron, .sidebar-identity) {
+    display: none;
+  }
+  .app.sidebar-collapsed nav {
+    align-items: center;
+    overflow-x: hidden;
+  }
+  .app.sidebar-collapsed nav button,
+  .app.sidebar-collapsed .sidebar-settings,
+  .app.sidebar-collapsed .sidebar-bottom button,
+  .app.sidebar-collapsed .sidebar-collapse {
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0;
+    justify-content: center;
+    gap: 0;
+    flex-shrink: 0;
+  }
+  .app.sidebar-collapsed .sidebar-settings {
+    margin: 10px auto 0;
+  }
+  .app.sidebar-collapsed .sidebar-bottom {
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    padding-top: 10px;
+  }
+  .app.sidebar-collapsed .avatar {
+    cursor: default;
+  }
+  .app.sidebar-collapsed .avatar:focus-visible {
+    outline: 3px solid #6aaaf077;
+    outline-offset: 2px;
+  }
+}
 @media (max-width: 850px) {
   .sidebar {
+    width: 215px;
     transform: translateX(-100%);
     transition: transform 0.2s;
   }
@@ -1334,18 +1453,31 @@ dd {
     transform: translateX(0);
     box-shadow: 10px 0 40px #0003;
   }
+  .sidebar-collapse,
+  .sidebar-tooltip {
+    display: none;
+  }
   .app > main {
     margin-left: 0;
   }
   .mobile-toggle {
     display: inline-flex;
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0;
   }
   .topbar {
-    height: 65px;
-    padding: 0 18px;
+    min-height: 65px;
+    height: auto;
+    padding: 10px 18px;
   }
   .breadcrumb {
     display: none;
+  }
+  .top-actions {
+    flex: 1 1 200px;
+    justify-content: flex-start;
+    margin-left: 0;
   }
   .workspace {
     padding: 22px 18px;
@@ -1652,16 +1784,18 @@ dd {
 :root[data-theme='blossom'] :is(.sidebar .brand small, .workspace-label, .sidebar-bottom small) { color: #64748b; }
 :root[data-theme='blossom'] nav button,
 :root[data-theme='blossom'] .sidebar-settings,
+:root[data-theme='blossom'] .sidebar-collapse,
 :root[data-theme='blossom'] .sidebar-bottom button {
   background: transparent;
   border-color: transparent;
   color: #475569;
 }
-:root[data-theme='blossom'] :is(nav button:hover, nav button.active, .sidebar-settings:hover, .sidebar-settings.active) {
+:root[data-theme='blossom'] :is(nav button:hover, nav button.active, .sidebar-settings:hover, .sidebar-settings.active, .sidebar-collapse:hover) {
   background: #fdf2f8;
   color: #db2777;
   box-shadow: inset 3px 0 #db2777;
 }
+:root[data-theme='blossom'] .sidebar-collapse:hover { box-shadow: none; }
 :root[data-theme='blossom'] .sidebar-settings { border: 1px solid #fce7f3; }
 :root[data-theme='blossom'] .sidebar-bottom { border-top-color: #fce7f3; }
 :root[data-theme='blossom'] .avatar { background: #f3e8ff; color: #7e22ce; }
@@ -1754,8 +1888,9 @@ dd {
 :root:is([data-theme='blossom-rose'], [data-theme='blossom-violet']) .sidebar { background: #fff; color: var(--ink); border-right: 1px solid var(--line); }
 :root:is([data-theme='blossom-rose'], [data-theme='blossom-violet']) :is(.sidebar .brand, .sidebar-bottom, .sidebar-bottom strong) { color: var(--ink); }
 :root:is([data-theme='blossom-rose'], [data-theme='blossom-violet']) :is(.sidebar .brand svg, nav button.active, .sidebar-settings.active) { color: var(--blue); }
-:root:is([data-theme='blossom-rose'], [data-theme='blossom-violet']) :is(nav button, .sidebar-settings, .sidebar-bottom button) { background: transparent; border-color: transparent; color: #475569; }
-:root:is([data-theme='blossom-rose'], [data-theme='blossom-violet']) :is(nav button:hover, nav button.active, .sidebar-settings:hover, .sidebar-settings.active) { background: var(--soft); box-shadow: inset 3px 0 var(--blue); }
+:root:is([data-theme='blossom-rose'], [data-theme='blossom-violet']) :is(nav button, .sidebar-settings, .sidebar-collapse, .sidebar-bottom button) { background: transparent; border-color: transparent; color: #475569; }
+:root:is([data-theme='blossom-rose'], [data-theme='blossom-violet']) :is(nav button:hover, nav button.active, .sidebar-settings:hover, .sidebar-settings.active, .sidebar-collapse:hover) { background: var(--soft); box-shadow: inset 3px 0 var(--blue); }
+:root:is([data-theme='blossom-rose'], [data-theme='blossom-violet']) .sidebar-collapse:hover { box-shadow: none; color: var(--blue); }
 :root:is([data-theme='blossom-rose'], [data-theme='blossom-violet']) .sidebar-settings { border: 1px solid var(--line); }
 :root:is([data-theme='blossom-rose'], [data-theme='blossom-violet']) .sidebar-bottom { border-top-color: var(--line); }
 :root:is([data-theme='blossom-rose'], [data-theme='blossom-violet']) .avatar { background: var(--soft); color: var(--blue); }
@@ -1789,11 +1924,13 @@ dd {
 :root[data-theme='blossom'] .progressline > div { background: #0ea5e9; }
 :root[data-theme='night'] { color-scheme: dark; --blue: #85bcff; --nav: #101923; --accent: #e4c37a; --surface: #1d2b38; --page: #121c26; --ink: #ecf2f8; --soft: #293e50; --line: #465b6d; --muted: #b9c9d7; }
 html, body { background: var(--page); color: var(--ink); }
-/* 教師端偏好列不參與工作區版面流，避免多出一列把 sidebar／main 推移。 */
-.prefs-bar { position: fixed; top: 8px; right: 14px; z-index: 130; display: flex; gap: 8px; }
-@media (min-width: 1000px) { .app > main .topbar { padding-right: 460px; } }
+/* 色系／字級隨教師端頂端列或學生端首頁排版流動，不浮蓋內容。 */
+.prefs-bar { display: flex; gap: 8px; }
+.topbar .prefs-bar { flex-wrap: wrap; align-items: center; padding: 0; max-width: 100%; }
 .theme-picker, .fontsize-picker { display: flex; align-items: center; gap: 7px; padding: 5px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--page); font-size: calc(14px * var(--font-scale, 1)); }
 .theme-picker select, .fontsize-picker select { width: auto; padding: 4px; }
+.topbar :is(.theme-picker, .fontsize-picker) { max-width: 100%; min-width: 0; white-space: nowrap; }
+.topbar :is(.theme-picker, .fontsize-picker) select { max-width: 100%; min-width: 0; flex: 0 1 auto; }
 .panel, .modal, .class-card, .explanations section { background: var(--surface); color: var(--ink); }
 input, select, textarea, button, .button { color: var(--ink); background-color: var(--surface); border-color: var(--line); }
 button.primary, .button.primary { background: var(--blue); color: #fff; }
@@ -1820,7 +1957,7 @@ button.primary:hover, .button.primary:hover { color: #fff; }
 :root[data-theme='night'] .progress-item-button:hover { background: var(--soft); border-color: var(--blue); }
 :root[data-theme='night'] .progress-item-action { color: var(--blue); }
 :root[data-theme='night'] :is(h1,h2,h3,h4,label,td,th,summary,.metric strong,.field span) { color: var(--ink); }
-:root[data-theme='night'] :is(.muted,small,.metric small) { color: var(--muted); }
+:root[data-theme='night'] :is(.muted,small,.metric > span,.metric small) { color: var(--muted); }
 /* 2026-09-15：選項按鈕原本跟 .workspace 等整頁區塊共用 var(--page) 當底色，
    結果跟頁面背景幾乎同色、只剩一條細邊框，使用者反映夜間模式按鍵看不清楚。
    改成跟其他按鈕一樣用 var(--surface)（比頁面背景亮一階），並且幫「已選擇但
@@ -2184,12 +2321,9 @@ button.completion-usage strong { text-decoration: underline; text-underline-offs
   .update-student-dialog .actions { bottom: -20px; }
 }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
-/* Keep scrolled-to teacher controls below the fixed appearance preferences. */
-html:has(.prefs-bar) { scroll-padding-top: 80px; }
-.app button, .app select { scroll-margin-top: 80px; }
-@media (max-width: 600px) {
-  .app > main > .topbar { padding-top: 72px; height: auto; min-height: 145px; }
-}
+/* Preserve student home scroll-padding while keeping teacher topbar controls in-flow. */
+html:has(.prefs-bar.student-guide-prefs) { scroll-padding-top: 80px; }
+.app button, .app select { scroll-margin-top: 24px; }
 .update-student-dialog .notice { display: block; }
 .progress-row { flex-wrap: wrap; }
 .progress-row > select { min-width: 132px; flex: 0 0 auto; }

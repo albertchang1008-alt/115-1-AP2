@@ -68,9 +68,6 @@ html[data-platform-update] .previewbar {
 html[data-platform-update] .student-settings-button {
   top: calc(var(--platform-update-height) + 8px + env(safe-area-inset-top));
 }
-html[data-platform-update] .prefs-bar {
-  top: calc(var(--platform-update-height) + 8px);
-}
 @media (max-width: 600px) {
   .platform-update-banner {
     gap: 0;

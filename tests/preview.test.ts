@@ -42,12 +42,18 @@ test('作答與閱讀固定頂部列，並提供學生顯示設定面板', async
   assert.match(css, /\.reading-page \{ position:fixed/);
   assert.match(css, /\.settings-sheet/);
 });
-test('教師偏好列不作為 app grid 的子節點', async () => {
+test('教師色系與字級位於頂端列內且隨頁面捲動，不浮蓋內容', async () => {
   const source = await readFile(new URL('../src/App.tsx', import.meta.url), 'utf8');
   const css = await readFile(new URL('../src/style.css', import.meta.url), 'utf8');
-  assert.match(source, /<>\s*<div className="prefs-bar">/);
-  assert.match(source, /<div className="app">\s*<aside/);
-  assert.match(css, /\.prefs-bar \{ position: fixed/);
+  const topbar = source.slice(source.indexOf('<div className="topbar">'), source.indexOf('<div className="workspace">'));
+  assert.match(topbar, /className="prefs-bar"/);
+  assert.match(topbar, /<ThemePicker \/>/);
+  assert.match(topbar, /<FontSizePicker \/>/);
+  assert.doesNotMatch(source, /<>\s*<div className="prefs-bar">/);
+  assert.match(css, /\.topbar \{[\s\S]*?flex-wrap:\s*wrap;/);
+  assert.match(css, /\.topbar \.prefs-bar \{[^}]*flex-wrap:\s*wrap;/);
+  assert.doesNotMatch(css, /\.prefs-bar \{[^}]*position:\s*fixed/);
+  assert.match(css, /html:has\(\.prefs-bar\.student-guide-prefs\) \{ scroll-padding-top: 80px; \}/);
 });
 test('教師課程編輯器以 Chapter 編輯並提供題目分類排序與舊資料清理', async () => {
   const source = await readFile(new URL('../src/App.tsx', import.meta.url), 'utf8');

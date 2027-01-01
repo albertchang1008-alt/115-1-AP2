@@ -38,7 +38,7 @@ export function createExamCenterHandlers(db: Firestore, options: any, deps: Deps
     const { c, courseId } = await deps.teacher(req);
     const classId = classOf(c, req.data.classId);
     const snap = await summaryRef(courseId, classId).get();
-    return { summary: (snap.data() as ClassSummary | undefined) || emptySummary(classId), className: className(c, classId) };
+    return { summary: (snap.data() as ClassSummary | undefined) || emptySummary(classId), className: className(c, classId), serverAt: Date.now() };
   });
 
   async function currentRows(ref: DocumentReference, s: any) {

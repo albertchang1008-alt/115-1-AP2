@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { API } from './service';
 import type { ClassDirectoryEntry } from './teacherClassDirectories';
 import { quizLive, type QuizLive } from './platformQuizApi';
@@ -10,8 +10,11 @@ import { summarizeQuizLeaves, type QuizMonitor } from '../shared/platformQuiz';
 import type { LiveLeaveEvent } from './platformQuizApi';
 import { exportSheetsWorkbook, zipFiles } from './xlsxWorkbook';
 import { RxTeacherLink } from './Prescription';
+import {
+  captureServerClock, clockWarningText, readServerClock, shouldResyncAfterHidden, type ServerClockSnapshot,
+} from './serverClock';
 
-type SummaryResponse = { summary: ClassSummary; className: string };
+type SummaryResponse = { summary: ClassSummary; className: string; serverAt?: number };
 const hhmm = (ms?: number) => (ms ? formatTime(ms).slice(5, 16).replace('-', '/') : '');
 const errorText = (e: unknown) => (e as { message?: string })?.message || '操作失敗，請重試';
 
@@ -50,23 +53,32 @@ export function ExamCenterSummary({ api, courseId, notify, live = quizLive, pres
   const [windowMinutes, setWindowMinutes] = useState(MAKEUP_WINDOW_DEFAULT / 60);
   const [busy, setBusy] = useState(false);
   const [report, setReport] = useState<string[]>([]);
+  const [clockSnap, setClockSnap] = useState<ServerClockSnapshot | null>(null);
+  const hiddenAtRef = useRef<{ mono: number; local: number } | null>(null);
 
-  const load = useCallback(async (rebuild = false) => {
+  const load = useCallback(async (rebuild = false, keepPicked = false) => {
     if (!classId) return;
     setLoading(true);
     setError('');
     try {
-      let res = await api.call<SummaryResponse>(rebuild ? 'examCenterRebuild' : 'examCenterSummary', { courseId, classId });
-      if (!rebuild && (!res.summary.updatedAt || !res.summary.students)) res = await api.call<SummaryResponse>('examCenterRebuild', { courseId, classId });
+      const first = await api.call<SummaryResponse>(rebuild ? 'examCenterRebuild' : 'examCenterSummary', { courseId, classId });
+      if (!rebuild || first.serverAt !== undefined) {
+        setClockSnap(captureServerClock(first.serverAt));
+      }
+      let res = first;
+      if (!rebuild && (!first.summary.updatedAt || !first.summary.students)) {
+        res = await api.call<SummaryResponse>('examCenterRebuild', { courseId, classId });
+        if (res.serverAt !== undefined) setClockSnap(captureServerClock(res.serverAt));
+      }
       setData(res);
-      setPicked(new Set());
+      if (!keepPicked) setPicked(new Set());
     } catch (e) {
       setError(errorText(e));
     } finally {
       setLoading(false);
     }
   }, [api, courseId, classId]);
-  useEffect(() => { setData(undefined); void load(); }, [load]);
+  useEffect(() => { setData(undefined); setClockSnap(null); void load(); }, [load]);
 
   const summary = data?.summary;
   const sittings = useMemo(() => (summary ? orderedSittings(summary) : []), [summary]);
@@ -110,6 +122,20 @@ export function ExamCenterSummary({ api, courseId, notify, live = quizLive, pres
     for (const map of Object.values(summary?.pending || {})) for (const id of Object.keys(map)) ids.add(id);
     return [...ids];
   }, [summary]);
+  useEffect(() => {
+    if (!pendingSittings.length || !classId) return;
+    const onVisibility = () => {
+      if (document.hidden) {
+        hiddenAtRef.current = { mono: performance.now(), local: Date.now() };
+        return;
+      }
+      const hiddenAt = hiddenAtRef.current;
+      hiddenAtRef.current = null;
+      if (shouldResyncAfterHidden(hiddenAt)) void load(false, true);
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, [pendingSittings.length, classId, load]);
 
   return <section className="z-card ec" aria-labelledby="ec-summary-title">
     <h3 id="ec-summary-title">成績總表與補考</h3>
@@ -166,19 +192,23 @@ export function ExamCenterSummary({ api, courseId, notify, live = quizLive, pres
     </>}
     {pendingSittings.length > 0 && summary && <section className="ec-monitor" aria-labelledby="ec-monitor-title">
       <h4 id="ec-monitor-title">補考監看</h4>
+      {clockWarningText(clockSnap) && <p className="z-warn pq-clock-warn" role="status">{clockWarningText(clockSnap)}</p>}
       {pendingSittings.map((id) => <MakeupMonitor key={id} api={api} courseId={courseId} sittingId={id} summary={summary} live={live}
-        onDone={() => void load()} notify={notify} />)}
+        clock={clockSnap} onDone={() => void load()} notify={notify} />)}
     </section>}
   </section>;
 }
 
-function MakeupMonitor({ api, courseId, sittingId, summary, live, onDone, notify }: {
-  api: API; courseId: string; sittingId: string; summary: ClassSummary; live: QuizLive; onDone: () => void; notify: (m: string) => void;
+function MakeupMonitor({ api, courseId, sittingId, summary, live, clock, onDone, notify }: {
+  api: API; courseId: string; sittingId: string; summary: ClassSummary; live: QuizLive; clock: ServerClockSnapshot | null; onDone: () => void; notify: (m: string) => void;
 }) {
   const [monitor, setMonitor] = useState<QuizMonitor>();
   const [events, setEvents] = useState<LiveLeaveEvent[]>([]);
-  const [now, setNow] = useState(Date.now);
+  const clockRef = useRef<ServerClockSnapshot | null>(clock);
+  clockRef.current = clock;
+  const [now, setNow] = useState(() => readServerClock(clock));
   const [busy, setBusy] = useState(false);
+  useEffect(() => { setNow(readServerClock(clock)); }, [clock]);
   useEffect(() => {
     let stop = () => {};
     let stopEvents = () => {};
@@ -187,7 +217,7 @@ function MakeupMonitor({ api, courseId, sittingId, summary, live, onDone, notify
     try { stopEvents = live.events(courseId, sittingId)(setEvents, () => {}); } catch {}
     return () => { stop(); stopEvents(); };
   }, [live, courseId, sittingId]);
-  useEffect(() => { const id = window.setInterval(() => setNow(Date.now()), 1000); return () => window.clearInterval(id); }, []);
+  useEffect(() => { const id = window.setInterval(() => setNow(readServerClock(clockRef.current)), 1000); return () => window.clearInterval(id); }, []);
   useEffect(() => { if (monitor?.state === 'released') onDone(); }, [monitor?.state, onDone]);
   const meta = summary.sittings[sittingId];
   if (!monitor) return <p role="status">讀取補考狀態…</p>;

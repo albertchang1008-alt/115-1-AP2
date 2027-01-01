@@ -20,7 +20,12 @@ async function platformExam(f, n = 50, count = 3) {
 }
 
 async function control(f, sittingId, action, extra = {}) {
-  const { quiz } = await f.call('quizTeacherGet', f.T, { sittingId });
+  const before = Date.now();
+  const res = await f.call('quizTeacherGet', f.T, { sittingId });
+  const after = Date.now();
+  assert.equal(typeof res.serverAt, 'number');
+  assert.ok(res.serverAt >= before && res.serverAt <= after);
+  const { quiz } = res;
   return f.call('quizControl', f.T, { sittingId, action, ctl: quiz.ctl, round: quiz.round, ...extra });
 }
 
@@ -44,7 +49,12 @@ test('試務中心：結算寫入每班摘要；跨場一起開補考不佔班�
   await runSitting(f, s1.id, [2]);
   await runSitting(f, s2.id, [2]);
   await runSitting(f, s3.id, [3]);
-  const { summary } = await f.call('examCenterSummary', f.T, { classId: '甲' });
+  const summaryBefore = Date.now();
+  const summaryRes = await f.call('examCenterSummary', f.T, { classId: '甲' });
+  const summaryAfter = Date.now();
+  assert.equal(typeof summaryRes.serverAt, 'number');
+  assert.ok(summaryRes.serverAt >= summaryBefore && summaryRes.serverAt <= summaryAfter);
+  const { summary } = summaryRes;
   assert.equal(Object.keys(summary.sittings).length, 3);
   assert.equal(cellView(summary, 'T002', s1.id).kind, 'absent');
   assert.equal(cellView(summary, 'T001', s1.id).kind, 'done');
@@ -93,7 +103,12 @@ test('補考：作答鎖一次一份、個人計時、全部交卷自動結算�
   const inboxAfterS1 = f.db.data.get('courses/C/quizInbox/s2@ctcn.edu.tw');
   assert.equal(Boolean(inboxAfterS1?.items?.[s1.id]), false, '補考交卷後從個人收件匣移除');
   assert.equal(Boolean(inboxAfterS1?.items?.[s2.id]), true);
-  const { summary } = await f.call('examCenterSummary', f.T, { classId: '甲' });
+  const summaryBefore = Date.now();
+  const summaryRes = await f.call('examCenterSummary', f.T, { classId: '甲' });
+  const summaryAfter = Date.now();
+  assert.equal(typeof summaryRes.serverAt, 'number');
+  assert.ok(summaryRes.serverAt >= summaryBefore && summaryRes.serverAt <= summaryAfter);
+  const { summary } = summaryRes;
   const cell = cellView(summary, 'T002', s1.id);
   assert.equal(cell.kind, 'makeup');
   assert.ok(cell.startedAt && cell.submittedAt >= cell.startedAt);
@@ -147,7 +162,12 @@ test('補考輪教師提早結束：清掉收件匣與作答鎖；總表仍顯�
   assert.equal(f.db.data.get(`courses/C/platformQuizzes/${s1.id}`).state, 'released');
   for (const i of [2, 3]) assert.deepEqual(Object.keys(f.db.data.get(`courses/C/quizInbox/s${i}@ctcn.edu.tw`).items), []);
   assert.equal(f.db.data.has('courses/C/quizLocks/T002'), false);
-  const { summary } = await f.call('examCenterSummary', f.T, { classId: '甲' });
+  const summaryBefore = Date.now();
+  const summaryRes = await f.call('examCenterSummary', f.T, { classId: '甲' });
+  const summaryAfter = Date.now();
+  assert.equal(typeof summaryRes.serverAt, 'number');
+  assert.ok(summaryRes.serverAt >= summaryBefore && summaryRes.serverAt <= summaryAfter);
+  const { summary } = summaryRes;
   assert.equal(cellView(summary, 'T002', s1.id).kind, 'makeup', '已開始的人以最後存檔收卷');
   assert.equal(cellView(summary, 'T003', s1.id).kind, 'absent', '沒開始的人回到缺考，可再補');
 });

@@ -55,6 +55,7 @@ export const quizLive: QuizLive = {
 export interface QuizTeacherView {
   quiz: QuizControl;
   monitor: QuizMonitor;
+  serverAt?: number;
   scores?: { studentId: string; score: number; makeup: number; extendedSeconds: number; blankStart: boolean; multiWindow?: number }[];
   /** 結束後（closing／released）才有：本場全部切出事件。 */
   events?: LiveLeaveEvent[];
